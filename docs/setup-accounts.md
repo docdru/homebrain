@@ -42,7 +42,7 @@ bypass forward auth and rely on the service's own login. The gateway does the sa
 |---|---|
 | RustiCal | an app token of the brain's RustiCal account |
 | Seafile | the brain's Seafile login (email and password) through `/api2/auth-token/` |
-| GitQuire wiki | a git deploy key (GitQuire signs people in through GitHub or Forgejo, not Authelia) |
+| GitQuire wiki | the brain's own Forgejo user (signed up through Authelia), with an access token for git |
 
 **If a service is behind forward auth for the brain too**, let the gateway authenticate to
 Authelia with a header. Configure the authz endpoint your proxy uses with the
@@ -89,21 +89,40 @@ only send `PROPFIND`, `REPORT` and `GET`, which keeps the brain read-only.
 4. `secrets/seafile`: `<login email>:<password>`; in `access.yaml`, the library id (from the
    library's URL, `/library/<id>/…`).
 
-## GitQuire wiki (the brain's own)
+## GitQuire wiki (the brain's own), through Forgejo
 
-1. Create a private repository for the brain's wiki (e.g. `homebrain-wiki`) on the Git host your
-   GitQuire uses, give the family write access, and add it as a wiki in GitQuire.
-2. Create a deploy key that can push to this one repository:
+GitQuire signs people in with their Forgejo account, and Forgejo signs people in through
+Authelia. The brain works the same way: its Authelia user becomes a Forgejo user, and Forgejo
+repository permissions decide which wikis it can reach, like for any family member.
 
-   ```sh
-   ssh-keygen -t ed25519 -N "" -C homebrain-wiki -f secrets/wiki_deploy_key
-   ssh-keyscan github.com > secrets/wiki_known_hosts      # or your Forgejo host
-   ```
-
-   Add `secrets/wiki_deploy_key.pub` to the repository's deploy keys with write access.
-3. Create the pages the brain uses, for example `Todos/Family.md` with a task list. The brain
+1. **Create the brain's Forgejo user**: sign in to Forgejo once as `homebrain` through Authelia.
+   Forgejo creates the account on first sign-in, as it did for the family.
+2. **Create its wiki**: a repository such as `family/homebrain-wiki`. Give `homebrain` **Write**
+   access (Settings → Collaborators) and the family write access as usual. A Forgejo
+   administrator adds it in GitQuire with **Add a wiki**, like any other wiki.
+3. **Share more, or not**: add `homebrain` as a collaborator on other wiki repositories only if
+   it should see them. (The MVP only reads and writes its own wiki; reading shared wikis is a
+   next step.)
+4. **Create a token for git**: signed in to Forgejo as `homebrain`, open **Settings →
+   Applications** and create an access token with **Specific repositories** (only the brain's
+   wiki) and repository **Read and write** (`write:repository`). The brain's account signs in
+   through Authelia and has no Forgejo password, and git over HTTPS needs a password or a token,
+   so the token is the git login. Limiting it to one repository means a leaked token cannot
+   touch other wikis even if the account can.
+5. `secrets/forgejo`: `homebrain:<token>`. In `access.yaml`, set `wiki.repo` to the repository's
+   `https://` clone URL and `author_email` to the user's Forgejo no-reply address
+   (`homebrain@noreply.<your Forgejo host>` by default), so commits show as the brain's user.
+6. Create the pages the brain uses, for example `Todos/Family.md` with a task list. The brain
    writes `Briefs/…`, `Notes/Inbox.md` and the todo pages, and nothing outside the
    `writable_prefixes` in `access.yaml`.
 
 GitQuire pulls about every 30 seconds, so the brain's pages appear within a minute, and the
-family's edits reach the brain the same way. Commits are authored as "Home Brain".
+family's edits reach the brain the same way.
+
+If Forgejo's git paths sit behind Authelia forward auth, set `wiki.behind_authelia: true` and use
+the `HeaderProxyAuthorization` setup above; the gateway then sends the Authelia login in
+`Proxy-Authorization` and the token in `Authorization`. With Forgejo using Authelia only for
+sign-in (OIDC), which is the usual setup, git over HTTPS needs nothing from Authelia.
+
+Later, the same `homebrain` user can sign in to GitQuire and create a GitQuire agent token, if we
+want the brain to use GitQuire's MCP tools (search, views, comments) instead of plain git.
