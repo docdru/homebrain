@@ -1,8 +1,10 @@
 """The brain's own GitQuire wiki, through git.
 
-GitQuire keeps each wiki in a git repository and pulls about every 30 seconds, so pages pushed
-here appear in the wiki shortly after. The gateway holds a clone of only the brain's wiki and
-pushes with a deploy key that works for that one repository.
+GitQuire keeps each wiki in a git repository on its Git host (Forgejo) and pulls about every
+30 seconds, so pages pushed here appear in the wiki shortly after. The gateway clones only the
+brain's wiki and pushes as the brain's own Forgejo user, with an access token limited to that
+repository. The token is handed to git through the environment for each call, so it is never
+written into the clone's config or shown in a process list.
 """
 
 import asyncio
@@ -12,7 +14,8 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-from ..config import Secrets, WikiConfig, is_safe_relative_path
+from ..config import AccessConfig, Secrets, WikiConfig, is_safe_relative_path
+from ..http import authelia_headers, basic
 
 PULL_INTERVAL_SECONDS = 20
 MAX_PAGE_BYTES = 512 * 1024
@@ -27,8 +30,10 @@ class PathRefused(Exception):
 
 
 class WikiConnector:
-    def __init__(self, config: WikiConfig, secrets: Secrets, workdir: Path) -> None:
-        self.config = config
+    def __init__(self, access: AccessConfig, secrets: Secrets, workdir: Path) -> None:
+        assert access.wiki is not None
+        self.access = access
+        self.config: WikiConfig = access.wiki
         self.secrets = secrets
         self.dir = workdir
         self._lock = asyncio.Lock()
@@ -47,11 +52,23 @@ class WikiConnector:
             "GIT_COMMITTER_NAME": self.config.author_name,
             "GIT_COMMITTER_EMAIL": self.config.author_email,
         }
-        if self.config.deploy_key:
+        headers: list[str] = []
+        if self.config.credential:
+            user, token = self.secrets.user_and_password(self.config.credential)
+            headers.append(f"Authorization: {basic(user, token)}")
+        for name, value in authelia_headers(self.access, self.secrets,
+                                            self.config.behind_authelia).items():
+            headers.append(f"{name}: {value}")
+        if headers:
+            env["GIT_CONFIG_COUNT"] = str(len(headers))
+            for i, header in enumerate(headers):
+                env[f"GIT_CONFIG_KEY_{i}"] = "http.extraHeader"
+                env[f"GIT_CONFIG_VALUE_{i}"] = header
+        if self.config.ssh_key:
             if self._ssh_dir is None:
                 self._ssh_dir = Path(tempfile.mkdtemp(prefix="wiki-ssh-"))
                 key = self._ssh_dir / "key"
-                key.write_text(self.secrets.get(self.config.deploy_key) + "\n")
+                key.write_text(self.secrets.get(self.config.ssh_key) + "\n")
                 key.chmod(0o600)
                 hosts = self._ssh_dir / "known_hosts"
                 hosts.write_text(self.secrets.get(self.config.known_hosts or "") + "\n")

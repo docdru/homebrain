@@ -36,15 +36,22 @@ class CalendarConfig(Strict):
 
 
 class WikiConfig(Strict):
-    # The brain's own wiki repository. Use a deploy key that can push to this one repository.
+    # The brain's own wiki repository on the Git host behind GitQuire (e.g. Forgejo), as an
+    # https:// URL. The brain's own Forgejo account (signed in through Authelia) needs write
+    # access to it.
     repo: str
     branch: str = "main"
-    # Secret file with the private SSH deploy key. Not needed for file:// repos (tests).
-    deploy_key: str | None = None
-    # Secret file with known_hosts lines for the git host.
+    # Secret file holding "<forgejo user>:<access token>" of the brain's account. Make the token
+    # with "Specific repositories" and write:repository, so it reaches only the brain's wiki.
+    credential: str | None = None
+    # Alternative to credential for ssh:// or git@ URLs: an SSH key of the brain's account
+    # (or a deploy key) and known_hosts lines for the host.
+    ssh_key: str | None = None
     known_hosts: str | None = None
+    behind_authelia: bool = False
     author_name: str = "Home Brain"
-    author_email: str = "homebrain@example.org"
+    # Use the account's Forgejo no-reply address so Forgejo links commits to the brain's user.
+    author_email: str = "homebrain@noreply.example.org"
     # The brain may only write Markdown pages under these folders.
     writable_prefixes: list[str] = ["Briefs/", "Notes/", "Todos/"]
 
@@ -176,12 +183,23 @@ def check_secrets(config: AccessConfig, secrets: Secrets) -> None:
         if config.files.behind_authelia and not config.authelia:
             raise ConfigError("files are behind Authelia but no authelia credential is set")
     if config.wiki:
-        if config.wiki.deploy_key:
-            secrets.get(config.wiki.deploy_key)
-            if not config.wiki.known_hosts:
-                raise ConfigError("wiki.deploy_key needs wiki.known_hosts")
-        if config.wiki.known_hosts:
-            secrets.get(config.wiki.known_hosts)
+        wiki = config.wiki
+        remote = wiki.repo.lower()
+        if remote.startswith("http://"):
+            raise ConfigError("wiki.repo must use https://, not http://")
+        if remote.startswith("https://"):
+            if not wiki.credential:
+                raise ConfigError("an https:// wiki.repo needs wiki.credential")
+            secrets.user_and_password(wiki.credential)
+        elif wiki.credential:
+            raise ConfigError("wiki.credential is only used with an https:// wiki.repo")
+        if wiki.ssh_key:
+            secrets.get(wiki.ssh_key)
+            if not wiki.known_hosts:
+                raise ConfigError("wiki.ssh_key needs wiki.known_hosts")
+            secrets.get(wiki.known_hosts)
+        if wiki.behind_authelia and not config.authelia:
+            raise ConfigError("the wiki is behind Authelia but no authelia credential is set")
     ids = [c.id for c in config.calendars]
     if len(ids) != len(set(ids)):
         raise ConfigError("calendar ids must be unique")

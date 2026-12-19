@@ -17,13 +17,14 @@ calendars:
     behind_authelia: false
 
 wiki:
-  # The brain's own GitQuire wiki repository. The deploy key can push to this one repo only.
-  repo: git@github.com:example/homebrain-wiki.git
+  # The brain's own GitQuire wiki repository on Forgejo. The brain pushes as its own Forgejo
+  # user (signed up through Authelia), with an access token limited to this repository.
+  repo: https://git.example.org/family/homebrain-wiki.git
   branch: main
-  deploy_key: wiki_deploy_key
-  known_hosts: wiki_known_hosts
+  credential: forgejo                # secrets/forgejo: homebrain:<access token>
+  behind_authelia: false
   author_name: Home Brain
-  author_email: homebrain@example.org
+  author_email: homebrain@noreply.git.example.org   # Forgejo's no-reply address for the user
   writable_prefixes: [Briefs/, Notes/, Todos/]
 
 files:

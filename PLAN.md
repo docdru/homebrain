@@ -56,7 +56,7 @@ Why OrbStack: it uses the least memory and CPU of the three on Apple silicon, st
                  brain_net (internal, no route out)            egress_net
 ┌──────────────┐        ┌───────────────────────────┐
 │    brain     │  HTTP  │          gateway          │──► RustiCal (CalDAV, read only)
-│              ├───────►│  credentials + access     │──► brain's wiki repo (git, deploy key) ──► GitQuire
+│              ├───────►│  credentials + access     │──► brain's wiki repo on Forgejo (git) ──► GitQuire
 │ no secrets   │        │  rules + audit log        │──► Seafile (brain's own library)
 │ no internet  │        │                           │──► signal-cli-rest-api ──► Signal
 │ SQLite state │        │  typed JSON API only      │──► Ollama (LLM, native on the Mac)
@@ -100,9 +100,9 @@ One YAML file, `config/access.yaml` (git-ignored), with a committed `config/acce
 - The CalDAV client can only send `PROPFIND`, `REPORT` and `GET`. Read-only holds by construction, not only by rule, because RustiCal has no documented read-only sharing.
 - Every request is written to an append-only audit log (time, route, decision, no content).
 
-### Why the wiki is written through git, not the GitQuire MCP
+### The wiki: the brain's own Forgejo user, through git
 
-GitQuire stores each wiki in a git repository and pulls about every 30 seconds, so a push from the gateway shows up in the wiki within a minute. The gateway keeps a clone of **only the brain's wiki repository** and pushes with a **deploy key for that one repository**. That is a tighter limit than a GitQuire agent token, which reaches every wiki its account can open on that host. It also needs no Git host account for the brain and has no Authelia question (see below). Typed links and properties are plain Markdown and frontmatter, so nothing is lost. If we later want the brain to use GitQuire's MCP tools (search, views, comments), the gateway can add that behind the same API.
+GitQuire stores each wiki in a git repository on Forgejo and pulls about every 30 seconds, so a push from the gateway shows up in the wiki within a minute. Forgejo signs people in through Authelia, so the brain's Authelia user is also its Forgejo user, and Forgejo permissions decide which wiki repositories it can reach, as for any family member. The gateway clones only the brain's wiki and pushes over HTTPS as that user, with a Forgejo access token limited to that one repository ("Specific repositories", `write:repository`). The account has no Forgejo password because it signs in through Authelia, and git needs a password or a token, so the token is its git login. Typed links and properties are plain Markdown and frontmatter, so nothing is lost. If we later want GitQuire's MCP tools (search, views, comments), the same user can create a GitQuire agent token and the gateway can add that behind the same API.
 
 ### Brain design
 
@@ -145,7 +145,7 @@ The brain gets its own Authelia user, like a family member, and the family share
 |---|---|---|
 | RustiCal (CalDAV) | DAV clients, phones included, cannot complete a forward-auth login, so DAV paths are normally not behind it | Basic auth with an **app token** RustiCal issues to the brain's account (it signs in to RustiCal through Authelia via OIDC once to create it) |
 | Seafile API | Seafile's desktop and mobile clients cannot send extra headers and fail behind forward auth (open feature request on the Seafile forum). The web API (`/api2/`, `/api/v2.1/`, `/seafhttp/`) needs either a bypass rule or header auth at Authelia | Seafile's **own login** (`/api2/auth-token/`) with the brain's Seafile username and password. If the brain's Seafile account was created through Authelia OIDC, set a Seafile password for it once in the admin panel |
-| GitQuire | GitQuire signs people in with GitHub or Forgejo, not Authelia | Git push with a **deploy key** on the brain's wiki repo, no GitQuire login at all |
+| GitQuire (Forgejo) | GitQuire signs people in through Forgejo, and Forgejo through Authelia (OIDC). Git over HTTPS does not go through the login page | Git push as the brain's **own Forgejo user** (created by its first Authelia sign-in), with an access token limited to its wiki repository |
 | Signal | not a web service | none |
 
 **Optional: let the gateway pass Authelia itself.** Authelia's authz endpoints can accept credentials in a header. Configure the endpoint with the `HeaderProxyAuthorization` strategy (reads `Proxy-Authorization`) ahead of `CookieSession`, and set `authelia.credential` in `access.yaml`. The gateway then sends the brain's Authelia user and password in `Proxy-Authorization` to every service marked `behind_authelia: true`, while the service's own credentials stay in `Authorization`. Do not use the default `HeaderAuthorization` strategy for these hosts: it reads the same `Authorization` header that Seafile tokens and DAV app tokens use. Header logins only satisfy `one_factor`, which matches the rule above. If you prefer not to change the endpoint, bypass rules for the API paths work too, because the services check their own credentials there.
@@ -155,7 +155,7 @@ The brain gets its own Authelia user, like a family member, and the family share
 ### MVP (this pull request)
 
 - Repo skeleton, `.gitignore`, CI (ruff, tests, gitleaks, `docker compose config`, isolation test), Dependabot, `SECURITY.md`.
-- Gateway: config and secrets loading, audit log, read-only CalDAV with recurrence expansion, wiki over git with a deploy key, Seafile library, Signal send and receive with allowlists and a daily cap, LLM proxy with a model allowlist.
+- Gateway: config and secrets loading, audit log, read-only CalDAV with recurrence expansion, wiki over git as the brain's Forgejo user, Seafile library, Signal send and receive with allowlists and a daily cap, LLM proxy with a model allowlist.
 - Brain: morning brief (configurable time, catch-up after sleep), wiki page per brief, chat commands, notes and todos in the wiki, document summaries from the Seafile inbox folder.
 - Docs: `docs/setup-mac.md`, `docs/setup-signal.md`, `docs/setup-accounts.md`.
 - Tests use fake upstreams (HTTP mocks and a local bare git repo); no real data and no real model in CI.
@@ -166,7 +166,7 @@ The brain gets its own Authelia user, like a family member, and the family share
 1. **Eval set** of 20–30 fixture cases, including German letters and injection attempts, and a runner to compare models on the Air.
 2. **Contacts and birthdays** (CardDAV, read only, name and birthday only).
 3. **Weather** (Open-Meteo, location in private config) and **town pages** (fixed URL list, change detection).
-4. **Reading family wikis** read-only, if wanted, through a read-only mirror.
+4. **Reading family wikis** the family shares with the brain's Forgejo user, read-only through the gateway.
 5. **Shopping list** once its API is known.
 6. **Email**: a separate mailbox for the brain that the family forwards to, treated as untrusted input.
 7. **Dedicated hardware**: `compose.gpu.yaml`, a larger model chosen with the same evals, host firewall, backups of the brain's SQLite and Signal volumes.
@@ -211,7 +211,7 @@ Stack: Python 3.13, `uv` workspace, FastAPI + `httpx`, `icalendar` + `recurring-
 
 ## 9. Still open
 
-- Whether the family wants the brain to read any family wiki, not just its own.
+- Which family wikis, if any, to share with the brain's Forgejo user for reading.
 
 ## 10. Sources checked
 

@@ -44,7 +44,7 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
                listen_signal: bool = True) -> FastAPI:
     audit = AuditLog(data_dir / "audit" / "audit.jsonl")
     calendars = CalendarConnector(config, secrets, transport)
-    wiki = WikiConnector(config.wiki, secrets, data_dir / "wiki") if config.wiki else None
+    wiki = WikiConnector(config, secrets, data_dir / "wiki") if config.wiki else None
     files = SeafileConnector(config, secrets, transport) if config.files else None
     signal = (SignalConnector(config.signal, data_dir / "signal", audit, transport)
               if config.signal else None)
