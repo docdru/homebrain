@@ -1,0 +1,4 @@
+# Used by CI's isolation test. Points at nothing real.
+llm:
+  url: ${OLLAMA_URL}
+  models: [test-model]

@@ -1,0 +1,53 @@
+# Register the brain's Signal number
+
+The brain uses its own number (a second SIM) through `signal-cli-rest-api`. Register it once;
+the keys stay in the `signal_data` volume. Back that volume up: losing it means registering
+again.
+
+Set `NUMBER` to the brain's number in international format, e.g. `NUMBER=+49…`.
+
+1. Start Signal alone, reachable only from this computer:
+
+   ```sh
+   docker compose -f compose.yaml -f compose.signal-setup.yaml up -d signal
+   ```
+
+2. Solve a captcha at https://signalcaptchas.org/registration/generate.html and copy the
+   `signalcaptcha://…` link it gives you. Then request the SMS code:
+
+   ```sh
+   curl -X POST -H 'Content-Type: application/json' \
+     -d '{"captcha": "signalcaptcha://…"}' "http://127.0.0.1:8080/v1/register/$NUMBER"
+   ```
+
+3. Enter the code from the SMS:
+
+   ```sh
+   curl -X POST "http://127.0.0.1:8080/v1/register/$NUMBER/verify/123456"
+   ```
+
+4. Give it a name the family recognises:
+
+   ```sh
+   curl -X PUT -H 'Content-Type: application/json' -d '{"name": "Home Brain"}' \
+     "http://127.0.0.1:8080/v1/profiles/$NUMBER"
+   ```
+
+5. From a family phone, add the brain's number to the family group. Let the brain fetch the
+   invitation, then list its groups and copy the group's `id` (it starts with `group.`):
+
+   ```sh
+   curl "http://127.0.0.1:8080/v1/receive/$NUMBER" > /dev/null
+   curl "http://127.0.0.1:8080/v1/groups/$NUMBER"
+   ```
+
+6. Put the number, the group id and the family members' numbers (`senders`) into
+   `config/access.yaml`, then start everything normally. This closes the port again and switches
+   Signal to `json-rpc` mode, which the gateway listens to:
+
+   ```sh
+   docker compose up -d
+   ```
+
+Only messages from the listed `senders`, in that group, reach the brain. It only ever posts to
+that group, at most `max_per_day` messages a day.

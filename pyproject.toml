@@ -1,0 +1,41 @@
+[project]
+name = "homebrain"
+version = "0.1.0"
+description = "A privacy-focused, locally hosted family assistant"
+requires-python = ">=3.13"
+license = "MPL-2.0"
+
+[tool.uv.workspace]
+members = ["contracts", "gateway", "brain"]
+
+[tool.uv.sources]
+homebrain-contracts = { workspace = true }
+gateway = { workspace = true }
+brain = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "gateway",
+    "brain",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "respx>=0.22",
+    "ruff>=0.8",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "ASYNC"]
+ignore = ["S101", "S603", "S607"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S105", "S106", "S108"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["gateway/tests", "brain/tests"]
+pythonpath = ["gateway/tests", "brain/tests"]

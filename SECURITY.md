@@ -1,0 +1,17 @@
+# Security
+
+Home Brain is built so that a confused or manipulated model can do very little harm: the brain
+holds no credentials and can reach only the gateway, and the gateway offers a short list of
+typed routes that read family calendars and write only to the brain's own wiki, its own file
+library and the family group chat. See PLAN.md, sections 3 and 8.
+
+## Reporting a problem
+
+Please use GitHub's private vulnerability reporting on this repository ("Security" tab, "Report
+a vulnerability"). Do not open a public issue for security problems.
+
+## Never put these in an issue, pull request or log you share
+
+- anything from `secrets/`, `.env` or `config/access.yaml`
+- phone numbers, Signal group ids, addresses, names of family members
+- real calendar entries, wiki pages, documents or chat messages

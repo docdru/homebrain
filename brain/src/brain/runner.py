@@ -1,0 +1,75 @@
+"""The main loop: the morning brief on schedule, and chat messages as they come."""
+
+import asyncio
+import logging
+from datetime import datetime, timedelta
+
+from . import chat
+from .brief import compose, deliver
+from .gateway_client import Gateway
+from .llm import Llm
+from .settings import Settings
+from .store import Store
+
+log = logging.getLogger(__name__)
+
+POLL_SECONDS = 5
+
+
+def brief_due(now: datetime, settings: Settings, last: str | None) -> str | None:
+    """'send', 'skip' (missed the cut-off) or None."""
+    today = now.date().isoformat()
+    if last == today or now.time() < settings.brief_time:
+        return None
+    return "send" if now.time() < settings.brief_cutoff else "skip"
+
+
+class Runner:
+    def __init__(self, settings: Settings, gw: Gateway, store: Store) -> None:
+        self.settings = settings
+        self.gw = gw
+        self.store = store
+        self.llm = Llm(gw, settings.model)
+
+    async def tick_brief(self, now: datetime) -> None:
+        decision = brief_due(now, self.settings, self.store.get("last_brief"))
+        if decision is None:
+            return
+        today = now.date()
+        if decision == "skip":
+            log.info("missed the brief for %s (past the cut-off); skipping", today)
+            self.store.set("last_brief", today.isoformat())
+            return
+        brief = await compose(self.gw, self.llm, self.settings, self.store, today)
+        scheduled = datetime.combine(today, self.settings.brief_time, now.tzinfo)
+        if now - scheduled > timedelta(minutes=15):
+            brief.text = "(Sent late, the computer was asleep.)\n\n" + brief.text
+        await deliver(self.gw, self.settings, self.store, brief)
+        self.store.set("last_brief", today.isoformat())
+        log.info("brief for %s sent", today)
+
+    async def tick_chat(self) -> None:
+        after = int(self.store.get("inbox_after", "0") or 0)
+        for msg in await self.gw.inbox(after):
+            try:
+                reply = await chat.handle(msg, self.gw, self.llm, self.settings, self.store)
+                if reply:
+                    await self.gw.send(reply)
+            except Exception as exc:  # noqa: BLE001 - one bad message must not stop the loop
+                log.warning("message %s: %s", msg.id, exc)
+                try:
+                    await self.gw.send("Sorry, that did not work. Try again later.")
+                except Exception:  # noqa: BLE001, S110
+                    pass
+            self.store.set("inbox_after", str(msg.id))
+
+    async def run_forever(self) -> None:
+        log.info("brain running; brief at %s %s", self.settings.brief_time, self.settings.tz)
+        while True:
+            now = datetime.now(self.settings.tz)
+            for job in (self.tick_brief(now), self.tick_chat()):
+                try:
+                    await job
+                except Exception as exc:  # noqa: BLE001 - retry on the next tick
+                    log.warning("%s", exc)
+            await asyncio.sleep(POLL_SECONDS)
