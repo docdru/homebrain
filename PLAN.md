@@ -83,8 +83,8 @@ Read:
 
 Write, each limited to brain-owned targets:
 
-- `PUT /v1/wiki/pages/{path}`, `POST /v1/wiki/pages/{path}/append`: only inside the brain's wiki, only `.md`, only under the configured prefixes
-- `PUT /v1/files/text?path=`: only inside the brain's library, only under the configured folders
+- `PUT /v1/wiki/pages/{path}`, `POST /v1/wiki/append/{path}`: only inside the brain's wiki, only `.md`, only under the configured prefixes
+- `PUT /v1/files/text?path=`: only inside the brain's library, only `.md` and `.txt`, only under the configured folders (default `/Brain/`)
 - `POST /v1/messages`: only to the family group, rate limited
 
 Model: `POST /v1/llm/chat/completions`, a pass-through to Ollama's OpenAI-compatible API with a model allowlist.
@@ -176,7 +176,7 @@ The brain gets its own Authelia user, like a family member, and the family share
 ```
 homebrain/
 ├── PLAN.md  README.md  SECURITY.md  LICENSE
-├── compose.yaml  compose.gpu.yaml  compose.signal-setup.yaml
+├── compose.yaml  compose.gpu.yaml  compose.signal-setup.yaml  compose.ci.yaml
 ├── .env.example
 ├── config/access.example.yaml
 ├── secrets/                  # git-ignored except README.md

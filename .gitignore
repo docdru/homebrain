@@ -1,0 +1,23 @@
+# Private configuration and secrets: never in git.
+.env
+config/access.yaml
+secrets/*
+!secrets/README.md
+local/
+evals/private/
+
+# Runtime data
+*.sqlite
+*.sqlite-journal
+*.log
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/

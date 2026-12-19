@@ -1,0 +1,6 @@
+# CI only: start gateway and brain with a config that needs no secrets.
+services:
+  gateway:
+    volumes:
+      - ./config/ci/access.yaml:/config/access.yaml:ro
+      - ./config/ci/secrets:/run/secrets:ro

@@ -1,0 +1,65 @@
+# Home Brain on the Mac: gateway, brain and Signal. Ollama runs natively on the host.
+# For a Linux box with a GPU, set COMPOSE_FILE=compose.yaml:compose.gpu.yaml in .env.
+name: homebrain
+
+x-hardening: &hardening
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+
+services:
+  gateway:
+    <<: *hardening
+    build: {context: ., dockerfile: gateway/Dockerfile}
+    image: homebrain-gateway
+    environment:
+      TZ: ${BRAIN_TZ:-UTC}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+    volumes:
+      - ./config/access.yaml:/config/access.yaml:ro
+      - ./secrets:/run/secrets:ro
+      - gateway_data:/data
+    networks: [brain_net, egress_net]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
+  brain:
+    <<: *hardening
+    build: {context: ., dockerfile: brain/Dockerfile}
+    image: homebrain-brain
+    environment:
+      GATEWAY_URL: http://gateway:8000
+      BRAIN_TZ: ${BRAIN_TZ:-UTC}
+      BRIEF_TIME: ${BRIEF_TIME:-07:00}
+      BRIEF_CUTOFF: ${BRIEF_CUTOFF:-12:00}
+      BRAIN_MODEL: ${BRAIN_MODEL:-qwen3.5:9b}
+      BRAIN_NAME: ${BRAIN_NAME:-Brain}
+      TODO_PAGES: ${TODO_PAGES:-Todos/Family.md}
+      NOTES_PAGE: ${NOTES_PAGE:-Notes/Inbox.md}
+      FILES_INBOX: ${FILES_INBOX-/Inbox/}
+    volumes:
+      - brain_data:/data
+    networks: [brain_net]
+    depends_on:
+      gateway: {condition: service_healthy}
+
+  signal:
+    image: bbernhard/signal-cli-rest-api:0.102
+    restart: unless-stopped
+    environment:
+      MODE: json-rpc
+    volumes:
+      - signal_data:/home/.local/share/signal-cli
+    networks: [egress_net]
+
+networks:
+  # No route out: the brain can reach the gateway and nothing else.
+  brain_net:
+    internal: true
+  egress_net: {}
+
+volumes:
+  gateway_data:
+  brain_data:
+  signal_data:
