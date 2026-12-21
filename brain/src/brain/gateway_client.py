@@ -53,6 +53,17 @@ class Gateway:
         route = f"/v1/shared-wikis/{shared}/search" if shared else "/v1/wiki/search"
         return WikiSearchResult.model_validate((await self._get(route, q=query)).json()).hits
 
+    async def shared_list(self, wiki: str) -> list[str]:
+        return WikiList.model_validate(
+            (await self._get(f"/v1/shared-wikis/{wiki}/list")).json()).paths
+
+    async def shared_page(self, wiki: str, path: str) -> str | None:
+        resp = await self.http.get(f"/v1/shared-wikis/{wiki}/pages/{path}")
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        return WikiPage.model_validate(resp.json()).content
+
     async def shared_tasks(self, wiki: str) -> list[WikiHit]:
         """Open '- [ ]' lines from a wiki shared read-only with the brain."""
         resp = await self._get(f"/v1/shared-wikis/{wiki}/tasks")

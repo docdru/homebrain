@@ -4,14 +4,15 @@ Commands are parsed by code, never by the model. The model only writes answers t
 addressed to the brain by name, from a facts block, with no tools.
 """
 
+import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from homebrain_contracts import InboundMessage
 
-from . import reminders, shared_todos, wikisearch
+from . import pagelookup, reminders, shared_todos, wikisearch
 from . import todos as todo_mod
 from .facts import gather, render
 from .gateway_client import Gateway
@@ -83,6 +84,28 @@ def parse(text: str, name: str, private: bool = False) -> Command | None:
     return None
 
 
+HISTORY_TURNS = 8
+HISTORY_MINUTES = 30
+
+
+def _conversation(msg: InboundMessage) -> str:
+    return "history:group" if msg.in_group else f"history:{msg.sender_id or msg.sender}"
+
+
+def recent(store: Store, msg: InboundMessage, now: datetime) -> list[dict[str, str]]:
+    """The last exchanges with the brain in this chat, from the last half hour."""
+    turns = json.loads(store.get(_conversation(msg), "[]") or "[]")
+    cutoff = (now - timedelta(minutes=HISTORY_MINUTES)).timestamp()
+    return [t for t in turns if t.get("t", 0) >= cutoff][-HISTORY_TURNS:]
+
+
+def remember(store: Store, msg: InboundMessage, reply: str, now: datetime) -> None:
+    turns = recent(store, msg, now)
+    turns += [{"t": now.timestamp(), "who": msg.sender, "text": msg.text[:500]},
+              {"t": now.timestamp(), "who": "you", "text": reply[:500]}]
+    store.set(_conversation(msg), json.dumps(turns[-HISTORY_TURNS:]))
+
+
 async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
                  store: Store) -> str | None:
     """Handle one message; return the reply text, or None to stay quiet."""
@@ -90,6 +113,14 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
     if cmd is None:
         return None
     now = datetime.now(settings.tz)
+    reply = await _answer(cmd, msg, gw, llm, settings, store, now)
+    if reply:
+        remember(store, msg, reply, now)
+    return reply
+
+
+async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
+                  settings: Settings, store: Store, now: datetime) -> str | None:
     if cmd.kind == "help":
         return HELP.format(name=settings.name)
     if cmd.kind == "note":
@@ -140,6 +171,11 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
     except Exception as exc:  # noqa: BLE001
         log.warning("shared todos: %s", exc)
         checklist = []
+    history = recent(store, msg, now)
+    # The page a question names (a path or a GitQuire link), also from a follow-up like
+    # "please check" right after it.
+    named_pages = await pagelookup.find(
+        gw, " ".join([*(t["text"] for t in history if t["who"] != "you"), cmd.text]))
     context = (f"Now: {now:%A %d %B %Y %H:%M}\n\n{render(facts, settings.tz, days=7)}\n\n"
                f"Recent notes:\n{recent_notes or '- none'}\n\n"
                "Matching lines from the wikis ([own] is yours, others are the family's):\n"
@@ -147,6 +183,17 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
                + "\n\nOpen checklist items in the family's wikis (mention only those that fit "
                "the question; a note on a list says when it matters):\n"
                + ("\n".join(f"- {line}" for line in checklist) or "- none"))
+    try:
+        readable = (await gw.capabilities()).shared_wikis
+    except Exception:  # noqa: BLE001
+        readable = []
+    context += ("\n\nFamily wikis you can read: " + (", ".join(readable) or
+                "none (none is configured, so say so if asked about one)"))
+    for label, text in named_pages:
+        context += f"\n\nPage {label} (as asked for):\n{text}"
+    if history:
+        context += "\n\nThis chat so far (oldest first; for follow-up questions):\n" + "\n".join(
+            f"- {t['who']}: {t['text']}" for t in history)
     where = ("one family member in a private Signal chat" if not msg.in_group
              else "in the family's Signal group")
     return await llm.text(QUESTION_SYSTEM.format(name=settings.name, where=where),

@@ -36,6 +36,18 @@ class FakeGateway:
                 {"path": p, "line": line.strip()} for p, text in pages.items()
                 for line in text.splitlines()
                 if line.lstrip().startswith(("- [ ]", "<!--", "[^c-"))]})
+        if path.startswith("/v1/shared-wikis/") and path.endswith("/list"):
+            return httpx.Response(200, json={"paths": sorted(
+                self.shared_pages[path.split("/")[3]])})
+        if path.startswith("/v1/shared-wikis/") and "/pages/" in path:
+            wiki, page = path.split("/")[3], path.split("/pages/", 1)[1]
+            page = page if page.endswith(".md") else page + ".md"
+            if page not in self.shared_pages[wiki]:
+                return httpx.Response(404)
+            return httpx.Response(200, json={"path": page,
+                                             "content": self.shared_pages[wiki][page]})
+        if path == "/v1/wiki/list":
+            return httpx.Response(200, json={"paths": sorted(self.pages)})
         if path == "/v1/wiki/search" or path.startswith("/v1/shared-wikis/"):
             pages = (self.pages if path == "/v1/wiki/search"
                      else self.shared_pages[path.split("/")[3]])
