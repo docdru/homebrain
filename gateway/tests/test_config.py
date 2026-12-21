@@ -23,6 +23,18 @@ calendars:
         load_config(write(tmp_path, "llm:\n  url: ${NOT_SET}\n  models: [m]\n"))
 
 
+def test_env_in_comments_is_ignored(tmp_path, monkeypatch):
+    monkeypatch.delenv("NAME", raising=False)
+    monkeypatch.setenv("OLLAMA_URL", "http://host.docker.internal:11434")
+    cfg = load_config(write(tmp_path, """
+# ${NAME} is replaced from the gateway's environment.
+llm:
+  url: ${OLLAMA_URL}  # not ${NAME} either
+  models: [m]
+"""))
+    assert cfg.llm.url == "http://host.docker.internal:11434"
+
+
 def test_unknown_keys_are_refused(tmp_path):
     with pytest.raises(ConfigError):
         load_config(write(tmp_path, "calendars: []\nshell: {allow: true}\n"))
