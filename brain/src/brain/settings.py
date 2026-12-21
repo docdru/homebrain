@@ -12,6 +12,13 @@ def _time(value: str) -> time:
     return time(int(hours), int(minutes or 0))
 
 
+def _choice(value: str, allowed: set[str]) -> str:
+    v = value.strip().lower()
+    if v not in allowed:
+        raise ValueError(f"{v!r} is not one of {sorted(allowed)}")
+    return v
+
+
 def _list(value: str) -> list[str]:
     return [v.strip() for v in value.split(",") if v.strip()]
 
@@ -35,6 +42,11 @@ class Settings:
     briefs_prefix: str = "Briefs/"
     files_inbox: str | None = "/Inbox/"
     max_docs_per_brief: int = 5
+    # Open items in shared (read-only) wikis. "todos" and the brief list items from pages
+    # under these prefixes ("family:Lists/" or "Lists/" for every shared wiki; "*" = all).
+    shared_todo_pages: list[str] = field(default_factory=list)
+    # Items with a due date in shared wikis: "all" pages, only the "listed" ones, or "off".
+    shared_due: str = "all"
     # Page in the brain's wiki where "remind: …" adds action items.
     reminders_page: str = "Notes/Reminders.md"
     # Reminders without a time of day are posted at this time on their day.
@@ -65,4 +77,6 @@ class Settings:
             max_docs_per_brief=int(env.get("MAX_DOCS_PER_BRIEF", "5")),
             reminders_page=env.get("REMINDERS_PAGE", cls.reminders_page),
             reminder_time=_time(env.get("REMINDER_TIME", "09:00")),
+            shared_todo_pages=_list(env.get("SHARED_TODO_PAGES", "")),
+            shared_due=_choice(env.get("SHARED_DUE", "all"), {"all", "listed", "off"}),
         )

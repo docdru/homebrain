@@ -11,7 +11,7 @@ from datetime import datetime
 
 from homebrain_contracts import InboundMessage
 
-from . import reminders, wikisearch
+from . import reminders, shared_todos, wikisearch
 from . import todos as todo_mod
 from .facts import gather, render
 from .gateway_client import Gateway
@@ -104,9 +104,15 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
             text = await gw.wiki_page(page)
             if text:
                 open_todos.extend(t for t in todo_mod.parse(page, text) if not t.done)
+        try:
+            open_todos.extend((await shared_todos.collect(gw, settings))[0])
+        except Exception as exc:  # noqa: BLE001
+            log.warning("shared todos: %s", exc)
         if not open_todos:
             return "No open todos."
-        lines = [f"• {t.text}" for t in open_todos[:20]]
+        lines = [f"• {t.text}" + (f" ({t.page.removesuffix('.md')})"
+                                  if shared_todos.is_shared(t.page) else "")
+                 for t in open_todos[:20]]
         if len(open_todos) > 20:
             lines.append(f"… and {len(open_todos) - 20} more")
         return "Open todos:\n" + "\n".join(lines)

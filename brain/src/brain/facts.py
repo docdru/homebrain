@@ -9,6 +9,7 @@ from homebrain_contracts import Event
 from pydantic import BaseModel, Field
 
 from . import reminders as reminders_mod
+from . import shared_todos
 from . import todos as todo_mod
 from .gateway_client import Gateway
 from .llm import Llm, LlmError
@@ -75,6 +76,11 @@ async def gather(gw: Gateway, llm: Llm, settings: Settings, store: Store, day: d
             continue
         if text:
             facts.open_todos.extend(t for t in todo_mod.parse(page, text) if not t.done)
+    try:
+        facts.open_todos.extend((await shared_todos.collect(gw, settings))[0])
+    except Exception as exc:  # noqa: BLE001
+        log.warning("shared todos: %s", exc)
+        facts.problems.append("family wiki todos unavailable")
     try:
         end_day = day + timedelta(days=days)
         facts.reminders = sorted(
@@ -173,7 +179,9 @@ def render(facts: Facts, tz: ZoneInfo, days: int = 2) -> str:
             lines.append(f"- {when}: {r.text}")
     lines.append("")
     lines.append(f"Open todos ({len(facts.open_todos)}):")
-    lines.extend(f"- {t.text}" for t in facts.open_todos[:15])
+    lines.extend(f"- {t.text}" + (f" ({t.page.removesuffix('.md')})"
+                                  if shared_todos.is_shared(t.page) else "")
+                 for t in facts.open_todos[:15])
     if len(facts.open_todos) > 15:
         lines.append(f"- … and {len(facts.open_todos) - 15} more")
     if facts.documents:

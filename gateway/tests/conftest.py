@@ -30,7 +30,9 @@ def family_remote(tmp_path: Path) -> Path:
     git("clone", str(bare), str(seed), cwd=tmp_path)
     (seed / "Haushalt").mkdir()
     (seed / "Haushalt" / "Müllabfuhr.md").write_text(
-        "# Müllabfuhr\n\nGelbe Tonne: jeden zweiten Dienstag.\n")
+        "# Müllabfuhr\n\nGelbe Tonne: jeden zweiten Dienstag.\n\n"
+        "- [ ] Tonne putzen due: 2026-12-23\n- [x] Kalender holen\n"
+        "```\n- [ ] not a task, code\n```\n")
     git("add", ".", cwd=seed)
     git("commit", "-m", "seed", cwd=seed)
     git("push", "origin", "HEAD:main", cwd=seed)
