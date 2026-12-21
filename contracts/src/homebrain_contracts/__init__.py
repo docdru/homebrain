@@ -97,6 +97,8 @@ class InboundMessage(BaseModel):
     text: str
     timestamp: int
     in_group: bool
+    # Opaque, stable id of the sender for a private reply (not a phone number or UUID).
+    sender_id: str = ""
 
 
 class Inbox(BaseModel):
@@ -105,6 +107,9 @@ class Inbox(BaseModel):
 
 class OutboundMessage(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
+    # None: the family group. Otherwise the sender_id of an inbound message, for a private
+    # reply; the gateway maps it back to that person and refuses anything else.
+    to: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class Capabilities(BaseModel):
