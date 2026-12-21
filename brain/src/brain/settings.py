@@ -30,6 +30,10 @@ class Settings:
     briefs_prefix: str = "Briefs/"
     files_inbox: str | None = "/Inbox/"
     max_docs_per_brief: int = 5
+    # The brain's own calendar id at the gateway; None turns reminders off.
+    own_calendar: str | None = "brain"
+    # All-day reminders alert at this time on the day.
+    all_day_alert: time = time(9, 0)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -47,4 +51,6 @@ class Settings:
             briefs_prefix=env.get("BRIEFS_PREFIX", cls.briefs_prefix),
             files_inbox=env.get("FILES_INBOX", "/Inbox/") or None,
             max_docs_per_brief=int(env.get("MAX_DOCS_PER_BRIEF", "5")),
+            own_calendar=env.get("OWN_CALENDAR", "brain") or None,
+            all_day_alert=_time(env.get("ALL_DAY_ALERT", "09:00")),
         )

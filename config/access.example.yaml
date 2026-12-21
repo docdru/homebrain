@@ -16,6 +16,15 @@ calendars:
     hide_fields: [description]       # never leaves the gateway
     behind_authelia: false
 
+own_calendar:
+  # The brain's own calendar: the only calendar it may write to (reminders). Created by the
+  # brain's RustiCal user and shared with the family so their phones show it.
+  id: brain
+  url: https://dav.example.org/caldav/principal/homebrain/reminders/
+  credential: rustical
+  behind_authelia: false
+  max_new_per_day: 20
+
 wiki:
   # The brain's own GitQuire wiki repository on Forgejo. The brain pushes as its own Forgejo
   # user (signed up through Authelia), with an access token limited to this repository.

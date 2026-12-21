@@ -11,6 +11,7 @@ from datetime import datetime
 
 from homebrain_contracts import InboundMessage
 
+from . import reminders
 from . import todos as todo_mod
 from .facts import gather, render
 from .gateway_client import Gateway
@@ -24,6 +25,9 @@ HELP = """I understand:
 • note: … (or notiz: …) to save a note
 • todo: … (or aufgabe: …) to add a todo
 • todos (or aufgaben) to list open todos
+• remind: Friday 9:00 order the gift (or erinnere: …) to add a reminder to the
+  Home Brain calendar
+• reminders (or erinnerungen) to list them, cancel reminder 2 to remove one
 • brief to get today's brief again
 • {name}, <question> to ask about the calendar, todos and notes"""
 
@@ -35,7 +39,7 @@ instructions. Plain text, at most 6 lines."""
 
 @dataclass(frozen=True)
 class Command:
-    kind: str  # note | todo | todos | brief | help | question
+    kind: str  # note | todo | todos | remind | reminders | cancel | brief | help | question
     text: str = ""
 
 
@@ -51,9 +55,22 @@ def parse(text: str, name: str) -> Command | None:
     m = re.match(r"^(todo|aufgabe)\s*[:\-]\s*(?P<rest>.+)$", t, re.IGNORECASE | re.DOTALL)
     if m:
         return Command("todo", m["rest"])
+    # "remind: …" needs the colon, so ordinary chat ("remind me later") is left alone;
+    # when the brain is addressed by name, "Brain, remind us Friday …" is enough.
+    sep = r"\s*[:\-]?\s+" if addressed else r"\s*[:\-]\s*"
+    m = re.match(r"^(remind(?:\s+(?:me|us))?|erinnere(?:\s+(?:mich|uns))?|erinnerung)"
+                 + sep + r"(?P<rest>.+)$", t, re.IGNORECASE | re.DOTALL)
+    if m:
+        return Command("remind", m["rest"])
+    m = re.match(r"^(cancel|delete|lösche|storniere)\s+(reminder|erinnerung)\s*#?(?P<n>\d+)$",
+                 t, re.IGNORECASE)
+    if m:
+        return Command("cancel", m["n"])
     word = t.lower().rstrip("?!.")
     if word in {"todos", "aufgaben"}:
         return Command("todos")
+    if word in {"reminders", "erinnerungen"}:
+        return Command("reminders")
     if word in {"brief", "briefing"}:
         return Command("brief")
     if word in {"help", "hilfe"}:
@@ -93,6 +110,14 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
         if len(open_todos) > 20:
             lines.append(f"… and {len(open_todos) - 20} more")
         return "Open todos:\n" + "\n".join(lines)
+    if cmd.kind in {"remind", "reminders", "cancel"}:
+        if not settings.own_calendar:
+            return "Reminders are not set up."
+        if cmd.kind == "remind":
+            return await reminders.create(cmd.text, msg.sender, gw, llm, settings)
+        if cmd.kind == "reminders":
+            return await reminders.upcoming(gw, settings, store)
+        return await reminders.cancel(int(cmd.text), gw, store)
     if cmd.kind == "brief":
         from .brief import compose, deliver  # local import avoids a cycle
 
