@@ -48,8 +48,10 @@ signal:
   number: "+490000000000"            # the brain's own number (second SIM)
   group_id: "group.AAAA…"            # from GET /v1/groups/<number>, see docs/setup-signal.md
   senders:                           # only these people are listened to
-    "+490000000001": Parent A
-    "+490000000002": Parent B
+    # The member UUIDs from GET /v1/groups/<number>. Phone numbers work too, but with
+    # Signal's phone number privacy, messages often arrive with the UUID only.
+    "00000000-0000-4000-8000-000000000001": Parent A
+    "00000000-0000-4000-8000-000000000002": Parent B
   max_per_day: 30
 
 llm:
