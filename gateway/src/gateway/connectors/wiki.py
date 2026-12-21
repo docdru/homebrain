@@ -9,6 +9,7 @@ written into the clone's config or shown in a process list.
 
 import asyncio
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -19,6 +20,7 @@ from ..http import authelia_headers, basic
 
 PULL_INTERVAL_SECONDS = 20
 MAX_PAGE_BYTES = 512 * 1024
+OPEN_TASK = re.compile(r"^\s*[-*]\s+\[ \]\s+\S")
 
 
 class WikiError(Exception):
@@ -167,6 +169,22 @@ class WikiConnector:
             text = (self.dir / rel).read_text(encoding="utf-8", errors="replace")
             for line in text.splitlines():
                 if needle in line.lower():
+                    hits.append((rel, line.strip()[:300]))
+                    if len(hits) >= limit:
+                        return hits
+        return hits
+
+    async def open_tasks(self, limit: int = 1000) -> list[tuple[str, str]]:
+        """Every open '- [ ]' line on every page, outside code blocks."""
+        hits: list[tuple[str, str]] = []
+        for rel in await self.list_pages():
+            text = (self.dir / rel).read_text(encoding="utf-8", errors="replace")
+            in_fence = False
+            for line in text.splitlines():
+                if line.lstrip().startswith("```"):
+                    in_fence = not in_fence
+                    continue
+                if not in_fence and OPEN_TASK.match(line):
                     hits.append((rel, line.strip()[:300]))
                     if len(hits) >= limit:
                         return hits
