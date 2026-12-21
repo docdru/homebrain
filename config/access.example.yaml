@@ -50,6 +50,9 @@ signal:
   senders:                           # only these people are listened to
     # The member UUIDs from GET /v1/groups/<number>. Phone numbers work too, but with
     # Signal's phone number privacy, messages often arrive with the UUID only.
+    # The name is who the brain thinks is writing ("my todos" are the items that mention
+    # that name's wiki login), so give each person their own name. Listing a person's UUID
+    # and number under the same name is fine.
     "00000000-0000-4000-8000-000000000001": Parent A
     "00000000-0000-4000-8000-000000000002": Parent B
   max_per_day: 30

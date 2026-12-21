@@ -245,12 +245,13 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
                + "\n\nOpen checklist items in the family's wikis (mention only those that fit "
                "the question; a note on a list says when it matters):\n"
                + ("\n".join(f"- {line}" for line in checklist) or "- none"))
-    context += (f"\n\nOpen items assigned to {msg.sender}, the person asking (complete list, "
-                "worked out from the wiki mentions; when they ask about their own todos, these "
-                "are the ones):\n"
-                + ("\n".join(f"- {people.to_display(t.text, settings.people)}"
-                              f"{shared_todos.where(t)}" for t in mine[:MAX_MINE])
-                   or "- none"))
+    shown = [f"- {people.to_display(t.text, settings.people)}{shared_todos.where(t)}"
+             for t in mine[:MAX_MINE]]
+    if len(mine) > MAX_MINE:
+        shown.append(f"- … and {len(mine) - MAX_MINE} more (say so; the list above is not all)")
+    context += (f"\n\nOpen items assigned to {msg.sender}, the person asking ({len(mine)} in "
+                "all, worked out from the wiki mentions; when they ask about their own todos, "
+                "these are the ones):\n" + ("\n".join(shown) or "- none"))
     context += ("\n\nFamily members and their wiki logins (@login in the wiki means that "
                 f"person): {people.describe(settings.people)}")
     context += ("\n\nFamily wikis you can read: " + (", ".join(readable) or

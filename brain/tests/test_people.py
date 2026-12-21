@@ -100,3 +100,17 @@ async def test_question_gets_the_askers_items_worked_out(fake, gw, llm, settings
     assert "Fix the gate Alex" in mine and "Paint" not in mine
     assert "[assigned to: Alex (that is you, the person asking)]" in prompt
     assert "[assigned to: Sam]" in prompt and "@alex" not in prompt.split("Family members")[0]
+
+
+def test_assignees_dedup_ignores_case():
+    assert people.assignees("@Mallory and @mallory, @ALEX @alex", PEOPLE) == ["Mallory", "Alex"]
+
+
+async def test_long_own_list_says_it_is_cut(fake, gw, llm, settings, store):
+    settings = replace(settings, people=PEOPLE)
+    fake.pages["Todos/Family.md"] = "".join(f"- [ ] @alex item {n}\n" for n in range(35))
+    msg = InboundMessage(id=1, sender="Alex", text="Brain, what is on my list?", timestamp=0,
+                         in_group=True)
+    await chat.handle(msg, gw, llm, settings, store)
+    prompt = fake.llm_calls[-1]["messages"][1]["content"]
+    assert "(35 in all" in prompt and "… and 5 more" in prompt

@@ -63,7 +63,7 @@ def assignees(text: str, people: dict[str, str]) -> list[str]:
     for m in MENTION.finditer(_full_names(text, people)):
         who = by_login.get(m[1].lower()) or next(
             (n for n in people if n.lower() == m[1].lower()), m[1])
-        if who not in out:
+        if who.lower() not in {o.lower() for o in out}:
             out.append(who)
     return out
 
