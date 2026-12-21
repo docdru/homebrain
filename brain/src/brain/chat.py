@@ -43,9 +43,10 @@ class Command:
     text: str = ""
 
 
-def parse(text: str, name: str) -> Command | None:
+def parse(text: str, name: str, private: bool = False) -> Command | None:
+    """A private (1:1) message is addressed to the brain without its name."""
     t = text.strip()
-    addressed = False
+    addressed = private
     m = re.match(rf"^@?{re.escape(name)}\b[\s,:]*", t, re.IGNORECASE)
     if m:
         addressed, t = True, t[m.end():].strip()
@@ -83,7 +84,7 @@ def parse(text: str, name: str) -> Command | None:
 async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
                  store: Store) -> str | None:
     """Handle one message; return the reply text, or None to stay quiet."""
-    cmd = parse(msg.text, settings.name)
+    cmd = parse(msg.text, settings.name, private=not msg.in_group)
     if cmd is None:
         return None
     now = datetime.now(settings.tz)

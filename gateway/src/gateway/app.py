@@ -297,12 +297,16 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         if signal is None:
             raise deny("messages.send", 404, "no messaging configured")
         try:
-            await signal.send_to_group(body.text)
+            signal.recipient(body.to)
+        except SendRefused as exc:
+            raise deny("messages.send", 403, str(exc), private=True) from exc
+        try:
+            await signal.send(body.text, to=body.to)
         except SendRefused as exc:
             raise deny("messages.send", 429, str(exc)) from exc
         except httpx.HTTPError as exc:
             raise upstream_failed("messages.send", exc) from exc
-        audit.record("messages.send", True, chars=len(body.text))
+        audit.record("messages.send", True, chars=len(body.text), private=body.to is not None)
         return {"status": "sent"}
 
     # --- model --------------------------------------------------------------------------

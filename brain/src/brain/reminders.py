@@ -100,8 +100,8 @@ async def create(text: str, sender: str, gw: Gateway, llm: Llm, settings: Settin
     await gw.wiki_append(settings.reminders_page, to_line(planned, sender),
                          f"Reminder from {sender}")
     at = planned.at or settings.reminder_time
-    return (f"Reminder set: {planned.title}, {describe(planned.day, at)}. I'll post it here "
-            f"then. It is in {settings.reminders_page.removesuffix('.md')}.")
+    return (f"Reminder set: {planned.title}, {describe(planned.day, at)}. I'll post it in the "
+            f"family group then. It is in {settings.reminders_page.removesuffix('.md')}.")
 
 
 async def all_items(gw: Gateway, settings: Settings) -> list[todo_mod.Todo]:

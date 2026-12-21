@@ -163,6 +163,22 @@ def test_messages_go_only_to_the_group_with_a_daily_cap(api, upstreams):
     assert api.post("/v1/messages", json={"text": "three"}).status_code == 429
 
 
+def test_private_replies_only_to_allowlisted_people(api, upstreams):
+    assert api.post("/v1/messages", json={"text": "hi", "to": "Alex"}).status_code == 200
+    assert upstreams.sent[0]["recipients"] == ["+10000000001"]
+    assert api.post("/v1/messages", json={"text": "hi", "to": "+19999999999"}
+                    ).status_code == 403
+    assert api.post("/v1/messages", json={"text": "hi", "to": "Mallory"}).status_code == 403
+    assert len(upstreams.sent) == 1
+
+
+def test_direct_messages_can_be_turned_off(api):
+    signal = api.app_state.signal
+    signal.config = signal.config.model_copy(update={"direct_messages": False})
+    assert signal.accept(envelope("+10000000001", "hi", group=None)) is None
+    assert api.post("/v1/messages", json={"text": "hi", "to": "Alex"}).status_code == 403
+
+
 def envelope(sender: str, text: str, group: str | None = GROUP_INTERNAL) -> dict:
     data: dict = {"message": text}
     if group:
@@ -170,11 +186,13 @@ def envelope(sender: str, text: str, group: str | None = GROUP_INTERNAL) -> dict
     return {"envelope": {"sourceNumber": sender, "timestamp": 1, "dataMessage": data}}
 
 
-def test_inbox_keeps_only_family_messages_in_the_group(api):
+def test_inbox_keeps_only_family_messages(api):
     signal = api.app_state.signal
     assert signal.accept(envelope("+19999999999", "hi")) is None
+    assert signal.accept(envelope("+19999999999", "hi", group=None)) is None
     assert signal.accept(envelope("+10000000001", "hi", group="other")) is None
-    assert signal.accept(envelope("+10000000001", "hi", group=None)) is None
+    direct = signal.accept(envelope("+10000000001", "hi", group=None))
+    assert direct and direct.in_group is False and direct.sender == "Alex"
     msg = signal.accept(envelope("+10000000001", "todo: milk"))
     assert msg and msg.sender == "Alex"
     inbox = api.get("/v1/messages/inbox", params={"after": msg.id - 1}).json()["messages"]

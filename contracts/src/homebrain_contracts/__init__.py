@@ -105,6 +105,9 @@ class Inbox(BaseModel):
 
 class OutboundMessage(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
+    # None: the family group. Otherwise the display name of one allowlisted sender, for a
+    # private reply; the gateway maps it to that person and refuses anyone else.
+    to: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class Capabilities(BaseModel):
