@@ -15,24 +15,34 @@ class LlmError(Exception):
 
 
 class Llm:
-    def __init__(self, gateway: Gateway, model: str) -> None:
+    def __init__(self, gateway: Gateway, model: str, reasoning: str = "none") -> None:
         self.gateway = gateway
         self.model = model
+        self.reasoning = reasoning
+
+    def _request(self, **fields: object) -> dict[str, object]:
+        body: dict[str, object] = {"model": self.model, **fields}
+        if self.reasoning:
+            body["reasoning_effort"] = self.reasoning
+        return body
 
     async def text(self, system: str, user: str, max_tokens: int = 800) -> str:
-        data = await self.gateway.chat({
-            "model": self.model,
-            "messages": [{"role": "system", "content": system},
-                         {"role": "user", "content": user}],
-            "temperature": 0.3,
-            "max_tokens": max_tokens,
-        })
+        data = await self.gateway.chat(self._request(
+            messages=[{"role": "system", "content": system},
+                      {"role": "user", "content": user}],
+            temperature=0.3,
+            max_tokens=max_tokens,
+        ))
         try:
-            content = data["choices"][0]["message"]["content"]  # type: ignore[index]
+            message = data["choices"][0]["message"]  # type: ignore[index]
+            content = message["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise LlmError("unexpected model response") from exc
         text = strip_thinking(str(content or "")).strip()
         if not text:
+            if message.get("reasoning"):
+                raise LlmError("empty model response: the model used its whole token budget "
+                               "for thinking (set BRAIN_REASONING=none)")
             raise LlmError("empty model response")
         return text
 
@@ -41,15 +51,14 @@ class Llm:
         """Ask for JSON matching `schema`; one retry on invalid output."""
         last: Exception | None = None
         for _ in range(2):
-            data = await self.gateway.chat({
-                "model": self.model,
-                "messages": [{"role": "system", "content": system},
-                             {"role": "user", "content": user}],
-                "temperature": 0,
-                "max_tokens": max_tokens,
-                "response_format": {"type": "json_schema", "json_schema": {
+            data = await self.gateway.chat(self._request(
+                messages=[{"role": "system", "content": system},
+                          {"role": "user", "content": user}],
+                temperature=0,
+                max_tokens=max_tokens,
+                response_format={"type": "json_schema", "json_schema": {
                     "name": schema.__name__, "schema": schema.model_json_schema()}},
-            })
+            ))
             try:
                 content = strip_thinking(data["choices"][0]["message"]["content"])  # type: ignore[index]
                 return schema.model_validate(json.loads(_json_part(content)))

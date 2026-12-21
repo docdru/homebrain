@@ -31,7 +31,7 @@ async def gw(fake):
 
 @pytest.fixture
 def llm(gw, settings) -> Llm:
-    return Llm(gw, settings.model)
+    return Llm(gw, settings.model, settings.reasoning)
 
 
 @pytest.fixture
