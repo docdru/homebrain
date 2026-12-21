@@ -81,6 +81,18 @@ class SignalConnector:
 
     # --- receiving ----------------------------------------------------------------------
 
+    def _known_sender(self, env: dict[str, object]) -> str | None:
+        """The allowlist key for the sender. The UUID comes first: with Signal's phone number
+        privacy, incoming messages often carry no number."""
+        for field in ("sourceUuid", "sourceNumber", "source"):
+            value = env.get(field)
+            if not isinstance(value, str) or not value:
+                continue
+            key = value if value.startswith("+") else value.lower()
+            if key in self.config.senders:
+                return key
+        return None
+
     def accept(self, payload: dict[str, object]) -> InboundMessage | None:
         """Turn one envelope into a message, or None when it must be dropped."""
         env = payload.get("envelope")
@@ -92,16 +104,16 @@ class SignalConnector:
         text = data.get("message")
         if not isinstance(text, str) or not text.strip():
             return None
-        sender = env.get("sourceNumber") or env.get("source")
+        sender = self._known_sender(env)
         group = data.get("groupInfo")
         group_id = group.get("groupId") if isinstance(group, dict) else None
-        if sender not in self.config.senders:
+        if sender is None:
             self.audit.record("signal.receive", False, reason="unknown sender")
             return None
         if group_id != self.group_internal:
             self.audit.record("signal.receive", False, reason="not the family group")
             return None
-        msg = InboundMessage(id=self._next_id, sender=self.config.senders[str(sender)],
+        msg = InboundMessage(id=self._next_id, sender=self.config.senders[sender],
                              text=text.strip()[:4000],
                              timestamp=int(env.get("timestamp") or time.time() * 1000),
                              in_group=True)
