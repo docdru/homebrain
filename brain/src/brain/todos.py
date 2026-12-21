@@ -1,9 +1,17 @@
-"""Todos are plain Markdown task lists on wiki pages."""
+"""Todos and reminders are plain Markdown task lists on wiki pages.
+
+GitQuire shows every `- [ ]` item in its action-item view, and reads `due: YYYY-MM-DD` in an
+item as its due date. The brain adds `at: HH:MM` for a time of day; GitQuire leaves that as text.
+"""
 
 import re
 from dataclasses import dataclass
+from datetime import date, time
 
 TASK = re.compile(r"^\s*[-*]\s+\[(?P<done>[ xX])\]\s+(?P<text>.+?)\s*$")
+DUE = re.compile(r"(?:\bdue:?\s*|📅\s*)(?P<date>\d{4}-\d{2}-\d{2})", re.IGNORECASE)
+AT = re.compile(r"\bat:\s*(?P<time>\d{1,2}:\d{2})\b", re.IGNORECASE)
+ARROW = re.compile(r"\s+(?:→|->|-->)\s+")
 
 
 @dataclass(frozen=True)
@@ -11,6 +19,31 @@ class Todo:
     page: str
     text: str
     done: bool
+    line: str = ""
+    due: date | None = None
+    at: time | None = None
+
+
+def _when(text: str) -> tuple[date | None, time | None]:
+    due = at = None
+    if m := DUE.search(text):
+        try:
+            due = date.fromisoformat(m["date"])
+        except ValueError:
+            due = None
+    if m := AT.search(text):
+        try:
+            at = time.fromisoformat(m["time"].zfill(5))
+        except ValueError:
+            at = None
+    return due, at
+
+
+def _label(text: str) -> str:
+    """The item's text without the resolution, due date and time."""
+    text = ARROW.split(text, maxsplit=1)[0]
+    text = AT.sub("", DUE.sub("", text))
+    return " ".join(text.split())
 
 
 def parse(page: str, markdown: str) -> list[Todo]:
@@ -24,7 +57,9 @@ def parse(page: str, markdown: str) -> list[Todo]:
             continue
         m = TASK.match(line)
         if m:
-            todos.append(Todo(page=page, text=m["text"], done=m["done"] != " "))
+            due, at = _when(m["text"])
+            todos.append(Todo(page=page, text=_label(m["text"]) or m["text"],
+                              done=m["done"] != " ", line=line, due=due, at=at))
     return todos
 
 

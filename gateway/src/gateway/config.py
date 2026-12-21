@@ -35,27 +35,6 @@ class CalendarConfig(Strict):
     behind_authelia: bool = False
 
 
-class OwnCalendarConfig(Strict):
-    """The brain's own calendar: the only calendar it may write to.
-
-    Create it as the brain's RustiCal user and share it with the family read-only, so their
-    phones show its reminders. The gateway's writing client is bound to this one collection.
-    """
-
-    id: str = Field(default="brain", pattern=r"^[a-z0-9][a-z0-9_-]*$")
-    url: str
-    credential: str
-    behind_authelia: bool = False
-    max_new_per_day: int = Field(default=20, ge=1, le=200)
-
-    @field_validator("url")
-    @classmethod
-    def _collection(cls, value: str) -> str:
-        if not value.startswith("https://") and not value.startswith("http://"):
-            raise ValueError("own_calendar.url must be an http(s) URL")
-        return value if value.endswith("/") else value + "/"
-
-
 class WikiConfig(Strict):
     # The brain's own wiki repository on the Git host behind GitQuire (e.g. Forgejo), as an
     # https:// URL. The brain's own Forgejo account (signed in through Authelia) needs write
@@ -146,7 +125,6 @@ class LlmConfig(Strict):
 class AccessConfig(Strict):
     authelia: AutheliaConfig | None = None
     calendars: list[CalendarConfig] = []
-    own_calendar: OwnCalendarConfig | None = None
     wiki: WikiConfig | None = None
     shared_wikis: list[SharedWikiConfig] = []
     files: FilesConfig | None = None
@@ -255,14 +233,5 @@ def check_secrets(config: AccessConfig, secrets: Secrets) -> None:
     if config.wiki and any(w.repo == config.wiki.repo for w in config.shared_wikis):
         raise ConfigError("the brain's own wiki cannot also be a shared wiki")
     ids = [c.id for c in config.calendars]
-    own = config.own_calendar
-    if own:
-        secrets.user_and_password(own.credential)
-        if own.behind_authelia and not config.authelia:
-            raise ConfigError("own_calendar is behind Authelia but no authelia credential is set")
-        ids.append(own.id)
-        read_urls = {c.url.rstrip("/") for c in config.calendars}
-        if own.url.rstrip("/") in read_urls:
-            raise ConfigError("own_calendar must not be one of the family's calendars")
     if len(ids) != len(set(ids)):
         raise ConfigError("calendar ids must be unique")

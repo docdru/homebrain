@@ -43,13 +43,10 @@ class Upstreams:
     file_link_host: str = "files.example.org"
     sent: list[dict] = field(default_factory=list)
     uploads: list[bytes] = field(default_factory=list)
-    own_events: dict[str, bytes] = field(default_factory=dict)
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         host, path = request.url.host, request.url.path
-        if host == "dav.example.org" and path.startswith("/cal/brain/"):
-            return self._own_calendar(request, path)
         if host == "dav.example.org":
             if request.method != "REPORT":
                 return httpx.Response(405)
@@ -64,20 +61,6 @@ class Upstreams:
             return httpx.Response(200, json={"model": body["model"], "stream": body["stream"],
                                              "choices": [{"message": {"content": "hi"}}]})
         return httpx.Response(599, text=f"unexpected host {host}")
-
-    def _own_calendar(self, request: httpx.Request, path: str) -> httpx.Response:
-        name = path.removeprefix("/cal/brain/")
-        if request.method == "REPORT" and not name:
-            return httpx.Response(207, text=multistatus(
-                *(v.decode() for v in self.own_events.values())))
-        if request.method == "PUT" and name:
-            if request.headers.get("If-None-Match") == "*" and name in self.own_events:
-                return httpx.Response(412)
-            self.own_events[name] = request.content
-            return httpx.Response(201)
-        if request.method == "DELETE" and name:
-            return httpx.Response(204 if self.own_events.pop(name, None) else 404)
-        return httpx.Response(405)
 
     def _seafile(self, request: httpx.Request, path: str) -> httpx.Response:
         if path == "/api2/auth-token/":

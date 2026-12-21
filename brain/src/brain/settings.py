@@ -30,10 +30,15 @@ class Settings:
     briefs_prefix: str = "Briefs/"
     files_inbox: str | None = "/Inbox/"
     max_docs_per_brief: int = 5
-    # The brain's own calendar id at the gateway; None turns reminders off.
-    own_calendar: str | None = "brain"
-    # All-day reminders alert at this time on the day.
-    all_day_alert: time = time(9, 0)
+    # Page in the brain's wiki where "remind: …" adds action items.
+    reminders_page: str = "Notes/Reminders.md"
+    # Reminders without a time of day are posted at this time on their day.
+    reminder_time: time = time(9, 0)
+
+    @property
+    def reminder_sources(self) -> list[str]:
+        """Pages whose open items with a due date get a message when due."""
+        return [self.reminders_page, *[p for p in self.todo_pages if p != self.reminders_page]]
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -51,6 +56,6 @@ class Settings:
             briefs_prefix=env.get("BRIEFS_PREFIX", cls.briefs_prefix),
             files_inbox=env.get("FILES_INBOX", "/Inbox/") or None,
             max_docs_per_brief=int(env.get("MAX_DOCS_PER_BRIEF", "5")),
-            own_calendar=env.get("OWN_CALENDAR", "brain") or None,
-            all_day_alert=_time(env.get("ALL_DAY_ALERT", "09:00")),
+            reminders_page=env.get("REMINDERS_PAGE", cls.reminders_page),
+            reminder_time=_time(env.get("REMINDER_TIME", "09:00")),
         )

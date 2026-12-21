@@ -25,8 +25,8 @@ HELP = """I understand:
 • note: … (or notiz: …) to save a note
 • todo: … (or aufgabe: …) to add a todo
 • todos (or aufgaben) to list open todos
-• remind: Friday 9:00 order the gift (or erinnere: …) to add a reminder to the
-  Home Brain calendar
+• remind: Friday 9:00 order the gift (or erinnere uns: …) to get a reminder here
+  at that time
 • reminders (or erinnerungen) to list them, cancel reminder 2 to remove one
 • brief to get today's brief again
 • {name}, <question> to ask about the calendar, todos and notes"""
@@ -111,8 +111,6 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
             lines.append(f"… and {len(open_todos) - 20} more")
         return "Open todos:\n" + "\n".join(lines)
     if cmd.kind in {"remind", "reminders", "cancel"}:
-        if not settings.own_calendar:
-            return "Reminders are not set up."
         if cmd.kind == "remind":
             return await reminders.create(cmd.text, msg.sender, gw, llm, settings)
         if cmd.kind == "reminders":
