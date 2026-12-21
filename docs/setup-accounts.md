@@ -32,6 +32,30 @@ access_control:
 
 Authelia's regulation (ban after failed logins) applies to this user as to everyone.
 
+**Sign-ins through OIDC need their own policy.** The `access_control` rules above apply to
+forward auth only, not to Authelia's OpenID Connect provider. Forgejo and RustiCal sign the brain
+in through OIDC, and each OIDC client has its own `authorization_policy` (default
+`two_factor`). To let the brain sign in there with its password alone, define a policy that
+makes an exception for that one user, and use it on those clients:
+
+```yaml
+identity_providers:
+  oidc:
+    authorization_policies:
+      family_and_brain:
+        default_policy: two_factor
+        rules:
+          - policy: one_factor
+            subject: 'user:homebrain'
+    clients:
+      - client_id: forgejo           # your existing client entries, unchanged except:
+        authorization_policy: family_and_brain
+      - client_id: rustical
+        authorization_policy: family_and_brain
+```
+
+Everyone else still needs two factors on those clients.
+
 ### What works behind Authelia's forward auth
 
 Machine clients cannot complete Authelia's login page. That is true for phones' CalDAV apps and
