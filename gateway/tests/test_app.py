@@ -14,7 +14,8 @@ def upstreams() -> Upstreams:
     return Upstreams()
 
 
-def make_config(wiki_remote: Path | None = None, authelia: bool = True) -> AccessConfig:
+def make_config(wiki_remote: Path | None = None, authelia: bool = True,
+                family_remote: Path | None = None) -> AccessConfig:
     raw = {
         "calendars": [{"id": "family", "url": "https://dav.example.org/cal/family/",
                        "credential": "rustical", "hide_fields": ["description"]}],
@@ -32,12 +33,15 @@ def make_config(wiki_remote: Path | None = None, authelia: bool = True) -> Acces
         raw["authelia"] = {"credential": "authelia"}
     if wiki_remote:
         raw["wiki"] = {"repo": str(wiki_remote)}
+    if family_remote:
+        raw["shared_wikis"] = [{"id": "family", "repo": str(family_remote)}]
     return AccessConfig.model_validate(raw)
 
 
 @pytest.fixture
-def api(tmp_path, secrets_dir, upstreams, wiki_remote):
-    app = create_app(make_config(wiki_remote), Secrets(secrets_dir), tmp_path / "data",
+def api(tmp_path, secrets_dir, upstreams, wiki_remote, family_remote):
+    app = create_app(make_config(wiki_remote, family_remote=family_remote), Secrets(secrets_dir),
+                     tmp_path / "data",
                      transport=httpx.MockTransport(upstreams.handler), listen_signal=False)
     with TestClient(app) as client:
         client.app_state = app.state  # type: ignore[attr-defined]
@@ -255,3 +259,38 @@ def test_family_calendars_never_get_writes(api, upstreams):
     for r in upstreams.requests:
         if r.url.path.startswith("/cal/family/"):
             assert r.method == "REPORT"
+
+
+def test_shared_wiki_is_readable(api):
+    assert api.get("/v1/capabilities").json()["shared_wikis"] == ["family"]
+    paths = api.get("/v1/shared-wikis/family/list").json()["paths"]
+    assert paths == ["Haushalt/Müllabfuhr.md"]
+    page = api.get("/v1/shared-wikis/family/pages/Haushalt/Müllabfuhr").json()
+    assert "Gelbe Tonne" in page["content"]
+    hits = api.get("/v1/shared-wikis/family/search", params={"q": "tonne"}).json()["hits"]
+    assert hits[0]["path"] == "Haushalt/Müllabfuhr.md"
+    assert api.get("/v1/shared-wikis/other/list").status_code == 404
+    assert api.get("/v1/shared-wikis/family/pages/../../wiki/Todos/Family").status_code in {
+        403, 404}
+
+
+@pytest.mark.parametrize("method,path", [
+    ("PUT", "/v1/shared-wikis/family/pages/Haushalt/Neu"),
+    ("POST", "/v1/shared-wikis/family/pages/Haushalt/Neu"),
+    ("POST", "/v1/shared-wikis/family/append/Haushalt/Neu"),
+    ("DELETE", "/v1/shared-wikis/family/pages/Haushalt/Müllabfuhr"),
+])
+def test_shared_wiki_has_no_write_routes(api, method, path):
+    assert api.request(method, path, json={"content": "x", "text": "x"}).status_code in {
+        404, 405}
+
+
+async def test_shared_wiki_connector_refuses_writes(tmp_path, secrets_dir, family_remote):
+    from gateway.connectors.wiki import PathRefused, WikiConnector
+    cfg = make_config(family_remote=family_remote)
+    w = WikiConnector(cfg, Secrets(secrets_dir), tmp_path / "fw",
+                      cfg.shared_wikis[0].as_wiki(), read_only=True)
+    with pytest.raises(PathRefused):
+        await w.write("Notes/x", "x", None)
+    with pytest.raises(PathRefused):
+        w._commit_and_push("Haushalt/Müllabfuhr.md", "x")

@@ -28,13 +28,21 @@ own_calendar:
 wiki:
   # The brain's own GitQuire wiki repository on Forgejo. The brain pushes as its own Forgejo
   # user (signed up through Authelia), with an access token limited to this repository.
-  repo: https://git.example.org/family/homebrain-wiki.git
+  repo: https://git.example.org/family/brain-memory.git
   branch: main
-  credential: forgejo                # secrets/forgejo: homebrain:<access token>
+  credential: forgejo                # secrets/forgejo: hausgeist:<access token>
   behind_authelia: false
-  author_name: Home Brain
-  author_email: homebrain@noreply.git.example.org   # Forgejo's no-reply address for the user
+  author_name: Hausgeist
+  author_email: hausgeist@noreply.git.example.org   # Forgejo's no-reply address for the user
   writable_prefixes: [Briefs/, Notes/, Todos/]
+
+shared_wikis:
+  # Family wikis shared with the brain's Forgejo user (Read access there). The gateway only
+  # reads them; there is no route to write. Add each repository to the same token.
+  - id: family
+    repo: https://git.example.org/family/family-wiki.git
+    branch: main
+    credential: forgejo
 
 files:
   # The brain's own Seafile library, shared with the family.
