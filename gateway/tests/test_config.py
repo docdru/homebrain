@@ -110,3 +110,16 @@ signal:
   group_id: "{group_id}"
   senders: {{}}
 """))
+
+
+def test_group_id_forms_are_normalized():
+    import base64
+    import os
+
+    from gateway.config import normalize_group_id
+    internal = base64.b64encode(os.urandom(32)).decode()
+    canonical = "group." + base64.b64encode(internal.encode()).decode()
+    assert canonical.endswith("=")
+    for form in (canonical, canonical.rstrip("="), internal, "group." + internal,
+                 internal.rstrip("="), f"  {canonical}\n"):
+        assert normalize_group_id(form) == canonical
