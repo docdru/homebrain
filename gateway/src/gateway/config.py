@@ -174,6 +174,18 @@ def _expand_env(text: str) -> str:
     return _ENV.sub(repl, text)
 
 
+def _expand_values(node: object) -> object:
+    """Replaces ${NAME} in string values only, after parsing, so comments are left alone
+    and a value from the environment can never change the YAML structure."""
+    if isinstance(node, str):
+        return _expand_env(node)
+    if isinstance(node, dict):
+        return {k: _expand_values(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_expand_values(v) for v in node]
+    return node
+
+
 class Secrets:
     """Reads named secrets from files in one directory."""
 
@@ -202,7 +214,7 @@ class Secrets:
 def load_config(path: Path) -> AccessConfig:
     if not path.is_file():
         raise ConfigError(f"access rules not found at {path}")
-    raw = yaml.safe_load(_expand_env(path.read_text(encoding="utf-8"))) or {}
+    raw = _expand_values(yaml.safe_load(path.read_text(encoding="utf-8")) or {})
     try:
         return AccessConfig.model_validate(raw)
     except ValueError as exc:
