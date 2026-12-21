@@ -1,323 +1,230 @@
 # Home Brain: build plan
 
-Status: **draft for review**. Nothing is implemented yet. Comment on this file or tell me what to change, and I will revise before any code is written.
+Status: **plan agreed, MVP in progress.** The MVP described in section 5 is built in this repository; later phases are still plans.
 
-Last checked against upstream docs: 2026-12-04.
+Last checked against upstream docs: 2026-12-19.
 
 ## 1. What we are building
 
 A locally hosted family assistant that:
 
-- **reads** family data: calendars and contacts (CalDAV/CardDAV on RustiCal), the self-built shopping list, todos, the family wiki (GitQuire), weather and a few town web pages;
-- **reminds** the family and **notes things** they do not want to forget;
-- **talks** through a dedicated Signal account in a family group (email later);
+- **reads** family data: calendars (CalDAV on RustiCal), and later contacts, weather and a few town web pages;
+- **keeps its own memory and notes** in its own GitQuire wiki, which the family can read and edit too (todos are plain lists there);
+- **keeps its own files** in its own Seafile account, with its library shared with the family;
+- **reminds** the family through **its own calendar**, which everyone subscribes to on their phones, and **notes things** they do not want to forget;
+- **talks** through a dedicated Signal number in the family group;
 - runs on open-weight models on hardware at home, with no cloud AI.
+
+The brain writes in English, but much of what it reads (letters, school notes, wiki pages) is German. Prompts and evals cover German input.
 
 ### Hard requirements
 
-1. **No write access to family data.** The brain can write only to spaces it owns (its suggestions calendar, its own notes, the family chat).
+1. **No write access to family data.** The brain writes only to spaces it owns: its own calendar, its wiki, its Seafile library and the family group chat.
 2. **The brain holds no credentials.** A gateway holds them all and enforces written access rules.
 3. **The brain can reach nothing but the gateway.** No internet, no LAN, no direct path to the model server.
 4. **Small and readable.** Plain Python that one person can read in an evening. No agent framework.
-5. **Public repo, private home.** No secret, real address, real name or real family data ever enters git history, issues or CI logs.
+5. **Public repo, private home.** No secret, real address, real name or real family data ever enters git history, issues or CI logs. Naming the compatible tools (RustiCal, GitQuire, Seafile, Authelia, Signal, Ollama) is fine.
 6. **Portable.** Runs on a 16 GB M4 MacBook Air now and moves to a stronger Linux box later with a one-line config change.
 
 ### Out of scope for now
 
-- Writing to real calendars, contacts, lists or the wiki pages the family owns.
-- Reading personal inboxes. Email, when it comes, is a separate mailbox the family forwards to.
-- Free web browsing. Only a fixed list of URLs.
+- Shopping list and email (both later, see section 5).
+- Writing to real calendars or to wikis and libraries the family owns.
+- Free web browsing. Only a fixed list of URLs, later.
 - Voice, smart-home control, multi-household use.
 
-## 2. Architecture
+## 2. Decisions (2026-12-19)
+
+| Question | Decision |
+|---|---|
+| Typed gateway API or method-filtering CalDAV proxy | **Typed API.** The gateway speaks CalDAV itself and offers a small JSON API. |
+| MVP scope | Calendar (read), the brain's own calendar for reminders (write, added 2026-12-21), the brain's own GitQuire wiki (write), its own Seafile library (read and write), Signal, a local model via Ollama. |
+| Todos | Plain Markdown task lists (`- [ ] …`) on pages in the brain's wiki. No separate todo app. |
+| Signal number | A dedicated second SIM. |
+| Language | Briefs in English; German input must be handled. |
+| Brief | 07:00 to the family group, time configurable, and also saved as a page in the brain's wiki. |
+| Accounts | The brain gets an Authelia account like a family member. See section 4. |
+| Docker on the Mac | **OrbStack** (confirmed), with **Colima** as the open-source fallback. Ollama runs natively on the Mac in both cases. |
+| Licence | **MPL-2.0**: permissive enough to reuse, no warranty or liability, and changes to the project's own files stay open. |
+| Stack names | Fine to name publicly. |
+
+Why OrbStack: it uses the least memory and CPU of the three on Apple silicon, starts in seconds, supports `host.docker.internal` out of the box, and is free for personal use. That matters on a 16 GB machine that also runs the model. Colima is fully open source and works the same way (`colima start --cpu 2 --memory 2`), just with a little more overhead and setup. Docker Desktop works too but uses the most memory and needs a paid licence in larger organisations. None of them can give containers the Apple GPU, which is why Ollama runs natively.
+
+## 3. Architecture
 
 ```
-                 internal network (no route out)            egress network
+                 brain_net (internal, no route out)            egress_net
 ┌──────────────┐        ┌───────────────────────────┐
-│    brain     │  HTTP  │          gateway          │──► RustiCal (CalDAV/CardDAV)
-│              ├───────►│  credentials + access     │──► shopping list / todo app
-│ no secrets   │        │  rules + audit log        │──► weather, allowlisted URLs
-│ no internet  │        │                           │──► wiki mirror (read-only git)
-│ SQLite state │        │  typed JSON API only      │──► signal-cli-rest-api ──► Signal
-└──────────────┘        │                           │──► Ollama (LLM)
-                        └───────────────────────────┘
+│    brain     │  HTTP  │          gateway          │──► RustiCal (CalDAV, read only)
+│              │        │                           │──► RustiCal: brain's own calendar (write)
+│              ├───────►│  credentials + access     │──► brain's wiki repo on Forgejo (git) ──► GitQuire
+│ no secrets   │        │  rules + audit log        │──► Seafile (brain's own library)
+│ no internet  │        │                           │──► signal-cli-rest-api ──► Signal
+│ SQLite state │        │  typed JSON API only      │──► Ollama (LLM, native on the Mac)
+└──────────────┘        └───────────────────────────┘
 ```
 
 ### Services
 
 | Service | What it does | Networks | Holds secrets |
 |---|---|---|---|
-| `brain` | Scheduler, jobs, chat handling, its own notes and reminders in SQLite | `brain_net` only (`internal: true`) | none |
+| `brain` | Scheduler, morning brief, chat commands, its state in SQLite | `brain_net` only (`internal: true`) | none |
 | `gateway` | The only door. Typed API, access rules, credentials, audit log, LLM proxy | `brain_net` + `egress_net` | all |
-| `signal` | `bbernhard/signal-cli-rest-api` with the brain's dedicated number | `egress_net` | Signal keys (own volume) |
+| `signal` | `bbernhard/signal-cli-rest-api` in `json-rpc` mode with the brain's number | `egress_net` | Signal keys (own volume) |
 | `ollama` | Model server. Native on the Mac; a Compose service on the later box | host (Mac) or `egress_net` (box) | none |
-| dev only: `fake-dav`, `fake-apps`, `fake-llm` | Fixture servers with invented data for tests and CI | `egress_net` | none |
 
-### Key decision: the gateway speaks a small typed API, not raw CalDAV
-
-The earlier idea was a proxy that filters HTTP methods (allow `PROPFIND`/`REPORT`/`GET`, block the rest). I propose something stricter: the gateway does the CalDAV/CardDAV talking itself and offers the brain a small JSON API.
-
-Why this is better:
-
-- **Default deny.** Only endpoints we wrote exist. A method filter must anticipate every dangerous request; a typed API has nothing to anticipate.
-- **Data minimisation.** Rules can strip fields (for example drop event descriptions or attendee emails for some calendars) before the brain or the model ever see them.
-- **Swappable brain.** The gateway API is the stable contract. OpenClaw or anything else can replace our brain later by using the same API (we can add a thin MCP facade over it at that point).
-- **Testable.** "The brain cannot write to family data" becomes a set of plain tests on one small service.
-
-Cost: the brain cannot use off-the-shelf CalDAV libraries directly. That is acceptable because the gateway does that part.
-
-### Gateway API (first version)
+### Gateway API (MVP)
 
 Read:
 
-- `GET /v1/calendar/events?from=&to=&calendars=`: expanded occurrences (recurrences resolved by the gateway)
-- `GET /v1/contacts/birthdays?from=&to=`
-- `GET /v1/todos`, `GET /v1/shopping/items`
-- `GET /v1/weather?days=`
-- `GET /v1/web/pages/{id}`: extracted text of an allowlisted page, by id, never by URL
-- `GET /v1/wiki/search?q=`, `GET /v1/wiki/pages/{path}`
-- `GET /v1/messages/inbox`: new messages from allowlisted senders only
+- `GET /v1/calendar/events?start=&end=&calendars=`: expanded occurrences (recurrences and time zones resolved by the gateway), with hidden fields removed per calendar
+- `GET /v1/wiki/pages/{path}`, `GET /v1/wiki/list?prefix=`, `GET /v1/wiki/search?q=`: the brain's own wiki
+- `GET /v1/files/list?dir=`, `GET /v1/files/text?path=`: the brain's own Seafile library; text is extracted from `.txt`, `.md` and `.pdf`
+- `GET /v1/messages/inbox?after=`: new messages from allowlisted senders only
 
-Write, each one limited to brain-owned targets:
+Write, each limited to brain-owned targets:
 
-- `POST|PUT|DELETE /v1/suggestions/events`: only inside the brain's own suggestions calendar
-- `POST /v1/messages`: only to allowlisted recipients (the family group), rate limited
+- `POST /v1/own-calendar/events`, `DELETE /v1/own-calendar/events/{uid}`: only in the brain's own calendar, only new events with ids the gateway generates and deletions of those, with a daily cap. Its events are read through the same `GET /v1/calendar/events` as the family's
 
-Model:
+- `PUT /v1/wiki/pages/{path}`, `POST /v1/wiki/append/{path}`: only inside the brain's wiki, only `.md`, only under the configured prefixes
+- `PUT /v1/files/text?path=`: only inside the brain's library, only `.md` and `.txt`, only under the configured folders (default `/Brain/`)
+- `POST /v1/messages`: only to the family group, rate limited
 
-- `POST /v1/llm/chat/completions`: pass-through to Ollama's OpenAI-compatible API, with a model allowlist
+Model: `POST /v1/llm/chat/completions`, a pass-through to Ollama's OpenAI-compatible API with a model allowlist.
 
-Housekeeping: `GET /v1/capabilities` (what the current rules allow, so the brain can adapt), `GET /healthz`.
+Housekeeping: `GET /v1/capabilities` and `GET /healthz`.
 
 ### Access rules
 
-A single YAML file, `config/access.yaml`, git-ignored, with a committed `config/access.example.yaml`. Sketch:
-
-```yaml
-calendars:
-  - id: family
-    url: ${RUSTICAL_URL}/caldav/principal/family/shared
-    credential: rustical_reader        # a name, never a value
-    access: read
-    hide_fields: [attendees, description]
-  - id: brain-suggestions
-    credential: rustical_brain
-    access: read_write
-    owner: brain                       # read_write is refused unless owner is brain
-
-contacts:
-  - id: family-book
-    credential: rustical_reader
-    access: read
-    fields: [name, birthday]           # nothing else leaves the gateway
-
-messaging:
-  signal:
-    recipients: [group:family]
-    senders:    [member:a, member:b]   # resolved to numbers from secrets
-    max_per_day: 30
-
-web:
-  pages:
-    - id: town-news
-      url: ${TOWN_NEWS_URL}
-
-llm:
-  url: ${OLLAMA_URL}
-  models: [${BRIEF_MODEL}]
-```
-
-Rules for the rules:
+One YAML file, `config/access.yaml` (git-ignored), with a committed `config/access.example.yaml`. Credentials are files in `secrets/` (git-ignored), mounted only into the gateway, and referenced by name.
 
 - Anything not listed is denied.
-- The gateway **refuses to start** if a `read_write` rule points at something not marked `owner: brain`, or if a referenced secret is missing.
-- Credentials live in `secrets/` (git-ignored) and are mounted only into the gateway.
-- Inside the gateway, upstream DAV calls go through one small client class that can only send `OPTIONS`, `PROPFIND`, `REPORT` and `GET`. A second, separate client for the suggestions calendar is bound to that one collection URL. So read-only holds twice: by rule and by construction.
-- Every request is written to an append-only audit log (who, what, which rule, allowed or denied; no content by default).
+- The gateway **refuses to start** if a referenced secret is missing or a writable prefix is unsafe.
+- The CalDAV client for family calendars can only send `PROPFIND`, `REPORT` and `GET`. Read-only holds by construction, not only by rule, because RustiCal has no documented read-only sharing. A separate writing client is bound to the brain's own calendar collection, and the gateway refuses to start if that collection is one of the family's calendars.
+- Every request is written to an append-only audit log (time, route, decision, no content).
 
-RustiCal does not document read-only sharing (checked again today; the README only lists "group-based sharing"). So the reader credential is technically write-capable upstream, and the gateway is what makes it read-only. That is the reason for the "twice" above. If RustiCal gains read-only members later, we switch the credential and get a third layer for free.
+### The wiki: the brain's own Forgejo user, through git
+
+GitQuire stores each wiki in a git repository on Forgejo and pulls about every 30 seconds, so a push from the gateway shows up in the wiki within a minute. Forgejo signs people in through Authelia, so the brain's Authelia user is also its Forgejo user, and Forgejo permissions decide which wiki repositories it can reach, as for any family member. The gateway clones only the brain's wiki and pushes over HTTPS as that user, with a Forgejo access token limited to that one repository ("Specific repositories", `write:repository`). The account has no Forgejo password because it signs in through Authelia, and git needs a password or a token, so the token is its git login. Typed links and properties are plain Markdown and frontmatter, so nothing is lost. If we later want GitQuire's MCP tools (search, views, comments), the same user can create a GitQuire agent token and the gateway can add that behind the same API.
 
 ### Brain design
 
-Principle from the earlier chat: **code gathers the facts, the model only writes and interprets.**
+Principle: **code gathers the facts, the model only writes and interprets.**
 
-- **Jobs** are fixed pipelines: fetch data through the gateway, build a compact facts block, ask the model for the text, validate, send. First jobs: morning brief, weekly preview, birthday heads-up.
-- **Chat** handles messages in the family group. A cheap intent step sorts each message into a few kinds (`note this`, `remind us`, `question about schedule`, `other`). Each kind has its own tiny tool set. A small model never chooses from more than three or four tools.
-- **Notes and reminders** live in the brain's own SQLite file (on a volume). Reminders are also mirrored into the suggestions calendar so they show up on phones.
-- **LLM client**: about 100 lines over the OpenAI-compatible API, with JSON-schema structured output and one retry on invalid output. No LangChain or similar.
-- **Scheduler**: a small in-process loop with a persisted "last run" table. A laptop sleeps, so missed jobs run once on wake rather than being skipped or repeated.
-- **Dedupe**: a sent-log so no reminder goes out twice.
+- **Morning brief**: code fetches today's and tomorrow's events, open todos from the wiki, and new documents in the shared Seafile inbox folder. Each new document is summarised in English by a separate model call that gets no tools and must return a fixed JSON shape (quarantined reading). The model then writes the brief from the facts. If the model fails, a plain facts-only brief is sent instead. The brief goes to the group and is saved as `Briefs/YYYY-MM-DD.md` in the wiki.
+- **Chat**: deterministic commands in the family group, in English or German: `note: …` / `notiz: …`, `todo: …` / `aufgabe: …`, `todos`, `remind: …` / `erinnere uns: …`, `reminders`, `cancel reminder N`, `brief`, `help`.
+- **Reminders**: the brain's own calendar, shared with the family in RustiCal, so reminders reach everyone's phones with an alert. A wiki note only gets seen when someone opens it; anything with a time goes in the calendar, memory and context go in the wiki. For `remind: …`, the model only reads the title, date and time out of that one message; code checks them (not in the past, at most a year ahead) and creates the event, and the reply states the date so a misreading is caught at once. A message addressed to the brain by name gets an answer written from a facts block (next 7 days, open todos). The model never chooses actions.
+- **Scheduler**: a small loop with persisted "last run" dates. A laptop sleeps, so a missed brief runs once on wake (until a configurable cut-off) instead of being skipped or repeated.
+- **LLM client**: about 50 lines over the OpenAI-compatible API through the gateway. No LangChain.
 
 ### Untrusted content
 
-Wiki pages, web pages, forwarded emails and even calendar invitations can contain text written to steer the model. Defences, in order of importance:
+Calendar invitations, wiki pages, documents and chat messages can contain text written to steer the model. Defences:
 
-1. **Capability limits** (the main one): whatever the model is tricked into, the brain can only send a message to the family group or add a suggestion. It cannot fetch a URL of its choosing, so it cannot leak data outward.
-2. **Quarantined reading**: a model call that reads untrusted text gets no tools and must return a fixed JSON shape. Only the validated fields flow on.
-3. **Sender allowlist**: inbound messages from anyone outside the family are dropped at the gateway.
-4. **A red-team set** in the eval suite (section 6) with injected instructions, run on every model change.
+1. **Capability limits** (the main one): whatever the model is tricked into, the brain can only post to the family group and write to its own wiki and library. It cannot fetch a URL of its choosing.
+2. **The model never picks actions.** Commands are parsed by code; the model only writes text.
+3. **Quarantined reading**: documents are summarised in a call with no tools and a fixed JSON output.
+4. **Sender allowlist**: messages from anyone outside the family are dropped at the gateway.
 
 ### Mac now, bigger box later
 
-- `compose.yaml` holds `gateway`, `brain`, `signal`. On the Mac, Ollama runs natively (Docker on macOS cannot use the Apple GPU) and the gateway reaches it at `host.docker.internal:11434`.
-- `compose.gpu.yaml` adds the `ollama` service with GPU access and points the gateway at it.
-- The switch is one line in `.env`: `COMPOSE_FILE=compose.yaml:compose.gpu.yaml`.
-- The brain never talks to Ollama directly on either machine, so nothing in the brain changes.
+- `compose.yaml` holds `gateway`, `brain` and `signal`. On the Mac, Ollama runs natively and the gateway reaches it at `host.docker.internal:11434`.
+- `compose.gpu.yaml` adds an `ollama` service with GPU access for the later Linux box. The switch is one line in `.env`: `COMPOSE_FILE=compose.yaml:compose.gpu.yaml`.
 
-Memory budget on the 16 GB Air: about 11 GB is usable for a model. Plan for a 8–9B model at Q4 (5.5–7 GB), context capped at 8–16k tokens, Docker VM limited to about 2 GB, and `signal` in `json-rpc-native` mode to avoid a resident JVM. Candidates to compare with our own eval set (rankings move monthly, so we measure rather than trust a list): Qwen 3.5 9B, Ornith 1.0 9B, LFM2.5 8B-A1B, Gemma 4 12B.
+Memory on the 16 GB Air: about 11 GB is usable for a model. Plan for an 8–9B model at Q4 (5.5–7 GB), context capped at 8–16k tokens, the Docker VM limited to about 2 GB. Candidates to compare on our own eval set, including German documents: Qwen 3.5 9B, Gemma 4 12B, Ornith 1.0 9B.
 
-## 3. Repository layout
+## 4. Accounts and Authelia
+
+The brain gets its own Authelia user, like a family member, and the family shares things with it or not.
+
+**2FA.** Do not give the brain a TOTP secret. A TOTP secret stored next to the password on the same machine is a second copy of the same secret, not a second factor, so it adds no protection. Use instead:
+
+- an Authelia access-control rule with `subject: user:homebrain` and `policy: one_factor`, placed above the general `two_factor` rules, limited to the domains the brain needs;
+- a long random password (at least 32 random characters) stored only in `secrets/`;
+- Authelia's regulation (ban after failed attempts) stays on for this user as for everyone.
+
+**What works behind Authelia forward auth** (checked 2026-12-19):
+
+| Service | Behind forward auth? | What the gateway does |
+|---|---|---|
+| RustiCal (CalDAV) | DAV clients, phones included, cannot complete a forward-auth login, so DAV paths are normally not behind it | Basic auth with an **app token** RustiCal issues to the brain's account (it signs in to RustiCal through Authelia via OIDC once to create it) |
+| Seafile API | Seafile's desktop and mobile clients cannot send extra headers and fail behind forward auth (open feature request on the Seafile forum). The web API (`/api2/`, `/api/v2.1/`, `/seafhttp/`) needs either a bypass rule or header auth at Authelia | Seafile's **own login** (`/api2/auth-token/`) with the brain's Seafile username and password. If the brain's Seafile account was created through Authelia OIDC, set a Seafile password for it once in the admin panel |
+| GitQuire (Forgejo) | GitQuire signs people in through Forgejo, and Forgejo through Authelia (OIDC). Git over HTTPS does not go through the login page | Git push as the brain's **own Forgejo user** (created by its first Authelia sign-in), with an access token limited to its wiki repository |
+| Signal | not a web service | none |
+
+**Optional: let the gateway pass Authelia itself.** Authelia's authz endpoints can accept credentials in a header. Configure the endpoint with the `HeaderProxyAuthorization` strategy (reads `Proxy-Authorization`) ahead of `CookieSession`, and set `authelia.credential` in `access.yaml`. The gateway then sends the brain's Authelia user and password in `Proxy-Authorization` to every service marked `behind_authelia: true`, while the service's own credentials stay in `Authorization`. Do not use the default `HeaderAuthorization` strategy for these hosts: it reads the same `Authorization` header that Seafile tokens and DAV app tokens use. Header logins only satisfy `one_factor`, which matches the rule above. If you prefer not to change the endpoint, bypass rules for the API paths work too, because the services check their own credentials there.
+
+## 5. Phases
+
+### MVP (this pull request)
+
+- Repo skeleton, `.gitignore`, CI (ruff, tests, gitleaks, `docker compose config`, isolation test), Dependabot, `SECURITY.md`.
+- Gateway: config and secrets loading, audit log, read-only CalDAV with recurrence expansion, the brain's own calendar (create and delete its own events), wiki over git as the brain's Forgejo user, Seafile library, Signal send and receive with allowlists and a daily cap, LLM proxy with a model allowlist.
+- Brain: morning brief (configurable time, catch-up after sleep), wiki page per brief, chat commands, notes and todos in the wiki, reminders in its own calendar, document summaries from the Seafile inbox folder.
+- Docs: `docs/setup-mac.md`, `docs/setup-signal.md`, `docs/setup-accounts.md`.
+- Tests use fake upstreams (HTTP mocks and a local bare git repo); no real data and no real model in CI.
+- Done when: CI is green, and on the Mac the family group gets a brief at 07:00 and can add notes and todos.
+
+### Next
+
+1. **Reminders from documents**: when a summarised letter has a due date, the brief offers a reminder and a family member confirms it with one reply, so untrusted text never adds events by itself.
+2. **Eval set** of 20–30 fixture cases, including German letters and injection attempts, and a runner to compare models on the Air.
+3. **Contacts and birthdays** (CardDAV, read only, name and birthday only).
+4. **Weather** (Open-Meteo, location in private config) and **town pages** (fixed URL list, change detection).
+5. **Reading family wikis** the family shares with the brain's Forgejo user, read-only through the gateway.
+6. **Shopping list** once its API is known.
+7. **Email**: a separate mailbox for the brain that the family forwards to, treated as untrusted input.
+8. **Dedicated hardware**: `compose.gpu.yaml`, a larger model chosen with the same evals, host firewall, backups of the brain's SQLite and Signal volumes.
+
+## 6. Repository layout
 
 ```
 homebrain/
 ├── PLAN.md  README.md  SECURITY.md  LICENSE
-├── compose.yaml            # gateway, brain, signal
-├── compose.gpu.yaml        # adds ollama for the later box
-├── compose.dev.yaml        # fake-dav, fake-apps, fake-llm
+├── compose.yaml  compose.gpu.yaml  compose.signal-setup.yaml  compose.ci.yaml
 ├── .env.example
-├── config/
-│   └── access.example.yaml
-├── secrets/                # git-ignored, only .gitkeep and README committed
-├── gateway/
-│   ├── Dockerfile  pyproject.toml
-│   ├── src/gateway/        # app, policy, audit, connectors/{dav,shopping,weather,web,wiki,signal,llm}
-│   └── tests/
-├── brain/
-│   ├── Dockerfile  pyproject.toml
-│   ├── src/brain/          # cli, scheduler, gateway_client, llm, jobs/, chat/, store
-│   └── tests/
-├── contracts/              # shared pydantic models for the gateway API
-├── fixtures/               # invented family: .ics, .vcf, pages, messages
-├── evals/                  # prompt cases + runner (fake data only)
-├── docs/                   # setup-mac.md, setup-signal.md, threat-model.md, going-live.md
-└── .github/                # workflows, dependabot.yml
+├── config/access.example.yaml
+├── secrets/                  # git-ignored except README.md
+├── contracts/                # shared pydantic models for the gateway API
+├── gateway/                  # FastAPI app, policy, audit, connectors/{caldav,wiki,seafile,signal,llm}
+├── brain/                    # scheduler, gateway client, llm, brief, chat, store
+├── docs/
+└── .github/                  # CI, Dependabot
 ```
 
-Stack: Python 3.13, `uv`, FastAPI + `httpx` for the gateway, `icalendar` + `recurring-ical-events` + `vobject` for DAV data, `pydantic` for config and contracts, SQLite, `pytest`, `ruff`, `pyright`. Containers run as non-root with read-only root filesystems and dropped capabilities.
+Stack: Python 3.13, `uv` workspace, FastAPI + `httpx`, `icalendar` + `recurring-ical-events`, `pypdf`, `pydantic`, SQLite, `pytest`, `ruff`. Containers run as non-root with read-only root filesystems and dropped capabilities.
 
-## 4. Public-repo hygiene
+## 7. Public-repo hygiene
 
-Already on (verified via the GitHub API today): secret scanning and push protection.
+- Secret scanning and push protection are on.
+- `.gitignore` covers `.env`, `secrets/*`, `config/access.yaml`, databases and logs.
+- `gitleaks` runs in CI over the full history. CI needs no secrets; workflows get `permissions: contents: read`.
+- Fixtures use an invented family and `example.org` addresses.
+- Dependabot for Python, Docker images and Actions. The Signal image must stay current, because Signal retires old clients after a few months.
 
-To add in Phase 0:
-
-- `.gitignore` covering `.env`, `secrets/*`, `config/access.yaml`, `*.sqlite`, logs, any `local/` folder.
-- `pre-commit` with `gitleaks`, plus a custom hook that rejects commits containing the ignored paths or anything matching a private-patterns file kept outside the repo (real domain, town name, family names).
-- `gitleaks` in CI over the full history.
-- Fixtures use an invented family, `example.org` addresses and Signal numbers from a clearly fake range.
-- CI needs no secrets at all. Workflows get `permissions: contents: read`, actions are pinned by commit SHA, and no workflow uses `pull_request_target`.
-- Dependabot for Python, Docker images and Actions. The Signal image in particular must stay current, because Signal retires old clients after a few months.
-- `SECURITY.md` and a short "what never goes in an issue" note in the README.
-- Evals against **real** data are run locally only; their outputs stay in a git-ignored folder.
-
-One thing to be aware of: this plan names the software the family runs (RustiCal, GitQuire, Proton, Seafile). That is public once merged. Say so if you would rather keep the stack generic in the repo.
-
-## 5. Phases
-
-Each phase is one or a few small pull requests, with CI green before merge. Phases 0–3 use only fake data and need nothing from the real household.
-
-### Phase 0: skeleton and safety rails
-
-- Repo layout, `.gitignore`, pre-commit, CI (lint, types, tests, gitleaks, `docker compose config`), Dependabot, README, SECURITY.md, licence.
-- Compose files with stub services and the two networks.
-- **Isolation test** in CI: from inside the `brain` container, reaching the internet, `fake-dav`, `signal` and `ollama` directly must all fail; reaching the gateway must work.
-- Done when: `docker compose up` starts stubs on the Mac and in CI, and the isolation test passes.
-
-### Phase 1: gateway with read-only calendar and contacts
-
-- Config loading and validation, policy engine, audit log, secrets handling.
-- DAV connector with the read-only client; events (with recurrence expansion and time zones) and birthdays.
-- `fake-dav` seeded from fixtures. Prefer running RustiCal itself here so tests match the real server; fall back to Radicale if seeding it is awkward.
-- Policy tests: every write route to a non-brain target is refused; unknown calendars are refused; hidden fields never appear; startup fails on unsafe config.
-- Done when: `curl` against the gateway returns the fixture family's week, and the policy test suite passes.
-
-### Phase 2: brain core and the first brief, on the command line
-
-- Gateway client, LLM client (through the gateway's LLM route), SQLite store, scheduler with catch-up.
-- Weather connector (Open-Meteo, no account needed; the location sits in private config).
-- `brain brief today` and `brain brief week` print to the terminal. No messaging yet.
-- `fake-llm` for CI (deterministic canned answers); real Ollama on the Mac.
-- Eval set v1: 20–30 cases on fixture data, including injection attempts. A runner compares models on correctness, format validity and speed.
-- Done when: the brief for the fixture family reads well with a 8–9B model on the Air, and we have picked a starting model from eval results.
-
-### Phase 3: Signal, notes, reminders, suggestions calendar
-
-- `signal` service, gateway messaging connector with sender and recipient allowlists and rate limit. Setup guide for registering the dedicated number.
-- Briefs go to the group on schedule.
-- Inbound chat: "note that…", "remind us on Friday to…", "what's on tomorrow?".
-- Suggestions calendar writes through the gateway, mirrored from reminders.
-- Tests use a fake Signal API; one manual end-to-end check with a real test group.
-- Done when: a test group gets the morning brief and can add and list notes and reminders.
-
-### Phase 4: go live on the Mac with real data
-
-- `docs/going-live.md`: create the RustiCal `brain` user and reader credential, write the real `access.yaml`, subscribe phones to the suggestions calendar, add the brain to the family group.
-- This is mostly hands-on for Daniel, with all real values kept outside git.
-- Two weeks of daily use. Collect what was wrong or missing, as fixture-style cases (anonymised) for the eval set.
-- Done when: the family has used it for two weeks and we have a prioritised list of fixes.
-
-### Phase 5: more sources
-
-In this order, each a small PR:
-
-1. **Shopping list and todos** (needs the API details, see open questions).
-2. **Town pages**: fixed URL list, text extraction, change detection so only changes reach the model. iCal feeds (waste collection, events) are parsed directly with no model involved.
-3. **Wiki (GitQuire)**: the gateway keeps a read-only git mirror of the wiki repo using a read-only deploy key, and serves search over the Markdown files. GitQuire's own agent tokens are not used for reading because every documented token can also edit. Notes the brain wants to share go to its own space, not into family pages.
-
-### Phase 6: email and files
-
-- **Email**: a separate Proton account for the brain with its own address, reached through Proton Bridge inside the gateway's side of the network. The family forwards mail to it. Treated as untrusted input with quarantined reading.
-- **Seafile**: the brain's own account and library, shared with the family, for filing forwarded attachments.
-- Both wait until Phases 1–5 have proven useful.
-
-### Phase 7: move to dedicated hardware
-
-- Switch `COMPOSE_FILE` to include `compose.gpu.yaml`, pick a larger model using the same eval set.
-- Host hardening: firewall or VLAN so the box reaches only the listed hosts, automatic start, encrypted backups of the brain's SQLite and Signal volumes, update routine.
-- Done when: the Air is no longer needed and a restore from backup has been tested once.
-
-## 6. Testing
-
-| Layer | What | Where |
-|---|---|---|
-| Unit | Policy engine, DAV parsing, recurrence, brief assembly, intent routing | CI |
-| Contract | Brain's gateway client against the shared contract models | CI |
-| Integration | Full Compose stack with fake servers and `fake-llm` | CI |
-| Isolation | Brain cannot reach anything but the gateway | CI |
-| Security | Write attempts refused, unsafe config refused, injected text does not cause actions | CI |
-| Model evals | Quality and reliability per model, fixture data | Mac, on demand |
-| Private evals | Same runner on real data | Mac only, never committed |
-
-CI runs on GitHub Actions (free for a public repo) and stays under a few minutes because no real model runs there.
-
-## 7. Threats and answers
+## 8. Threats and answers
 
 | Threat | Answer |
 |---|---|
-| Brain or model is tricked into changing family data | No write route exists; read-only DAV client; policy tests |
-| Brain is tricked into leaking data | No outbound path except messages to the family group; URLs are fixed ids |
+| Brain or model is tricked into changing family data | No route to family data exists except calendar reads; the family-calendar client cannot send writes; the writing client is bound to the brain's own calendar |
+| Brain floods the shared calendar | New events only from a family member's `remind:` message, a daily cap at the gateway, and deletion limited to the brain's own events |
+| Brain is tricked into leaking data | No outbound path except the family group and its own wiki and library, which the family already sees |
 | Stranger messages the brain | Sender allowlist at the gateway; unknown senders dropped and logged |
-| Secret lands in the public repo | Git-ignore, pre-commit, gitleaks in CI, push protection |
-| Compromised dependency in the brain | Brain has no secrets and no network; gateway dependencies kept minimal and pinned |
-| Compromised gateway | The serious case. Kept small, few dependencies, non-root, read-only filesystem; upstream credentials are dedicated low-privilege accounts that can be revoked |
-| Model writes something wrong in a brief | Facts come from code, not the model; briefs cite source items; family can check the calendar |
-| Laptop asleep at brief time | Catch-up on wake, with a "late" note |
+| Brain's Authelia password leaks | One-factor rule limited to the brain's user and domains; services the brain does not need stay two-factor; password can be rotated in one file |
+| Secret lands in the public repo | Git-ignore, gitleaks in CI, push protection |
+| Model writes something wrong in a brief | Facts come from code; the facts are saved with the brief in the wiki so the family can check |
+| Laptop asleep at brief time | Catch-up on wake until the cut-off, otherwise skipped |
 
-## 8. Open questions for Daniel
+## 9. Still open
 
-1. **Shopping list and todo apps**: what API do they offer (REST, DAV, database), and can they issue a read-only token? Are todos CalDAV tasks in RustiCal or a separate app?
-2. **Language**: which language should briefs be in? Small models are weaker outside English, so this affects model choice and the eval set.
-3. **Signal number**: is there a spare SIM or landline number for the brain's account?
-4. **Docker on the Mac**: OrbStack, Docker Desktop or Colima? (I would test `host.docker.internal` reaching native Ollama on whichever you use in Phase 0.)
-5. **Licence** for the public repo: MIT, AGPL, or none yet?
-6. **Stack names in the repo**: fine to mention RustiCal, GitQuire, Proton and Seafile publicly, or keep it generic?
-7. **Brief schedule**: what times, and one group message or per-person messages?
-8. **Typed gateway API vs method-filtering proxy** (section 2): agree with the typed API?
+- Which family wikis, if any, to share with the brain's Forgejo user for reading.
 
-## 9. Sources checked
+## 10. Sources checked
 
-- RustiCal README: https://github.com/lennart-k/rustical/
-- GitQuire README and DEPLOY.md: https://github.com/docdru/GitQuire/
+- RustiCal README (app tokens, OIDC, group sharing): https://github.com/lennart-k/rustical/
+- GitQuire DEPLOY.md and docs (sign-in via GitHub/Forgejo, agent tokens, repository sync): https://github.com/docdru/GitQuire/
+- Authelia authz endpoint strategies: https://www.authelia.com/configuration/miscellaneous/server-endpoints-authz/ and https://www.authelia.com/reference/guides/proxy-authorization/
+- Seafile clients behind forward auth: https://forum.seafile.com/t/allow-custom-http-headers-in-seafile-client-and-syncing-client/23999
+- Authelia trusted-header SSO for Seafile: https://www.authelia.com/integration/trusted-header-sso/seafile/
 - signal-cli-rest-api: https://github.com/bbernhard/signal-cli-rest-api
-- 16 GB Mac model sizing (updated 2026-10-22): https://modelfit.io/blog/best-llm-for-16gb-mac/
 - Ollama OpenAI compatibility: https://docs.ollama.com/api/openai-compatibility

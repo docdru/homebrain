@@ -1,3 +1,51 @@
 # homebrain
 
-A privacy-focused, locally hosted family assistant. See PLAN.md for the build plan.
+A privacy-focused, locally hosted family assistant. It reads the family calendar, keeps its own
+notes and todos in its own GitQuire wiki, files documents in its own Seafile library, and
+talks to the family in a Signal group. It also has its own calendar for reminders, which the family subscribes to on their phones.
+A local open-weight model (Ollama) writes the words;
+code gathers the facts.
+
+Every morning (07:00 by default) it sends a brief to the family group and saves it as a wiki
+page. In the group, family members can write:
+
+| Message | What happens |
+|---|---|
+| `note: …` / `notiz: …` | appended to `Notes/Inbox` in the brain's wiki |
+| `todo: …` / `aufgabe: …` | added as `- [ ] …` to `Todos/Family` |
+| `todos` / `aufgaben` | lists open todos |
+| `remind: Friday 9:00 order the gift` / `erinnere uns: …` | adds a reminder with an alert to the brain's calendar |
+| `reminders` / `erinnerungen`, `cancel reminder 2` | lists upcoming reminders, removes one |
+| `brief` | today's brief again |
+| `Brain, <question>` | an answer from the calendar, todos and notes |
+| `help` / `hilfe` | this list |
+
+Documents dropped into the `Inbox` folder of the brain's Seafile library (German or English,
+`.pdf`, `.txt`, `.md`) are summarised in English in the next brief.
+
+## How it is put together
+
+```
+brain (no secrets, no internet) ──► gateway (credentials, rules, audit) ──► RustiCal, Forgejo (wiki),
+                                                                            Seafile, Signal, Ollama
+```
+
+- [PLAN.md](PLAN.md): design, decisions and next steps
+- [docs/setup-mac.md](docs/setup-mac.md): run it on a Mac with OrbStack and Ollama
+- [docs/setup-accounts.md](docs/setup-accounts.md): the brain's Authelia, RustiCal, Seafile and wiki access
+- [docs/setup-signal.md](docs/setup-signal.md): register the brain's Signal number
+- [SECURITY.md](SECURITY.md)
+
+## Development
+
+```sh
+uv sync
+uv run pytest
+uv run ruff check .
+```
+
+Tests use fake upstreams and an invented family; no real data and no real model.
+
+## Licence
+
+[MPL-2.0](LICENSE).

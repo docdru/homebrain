@@ -1,0 +1,19 @@
+# Later, on a Linux box with an NVIDIA GPU: run Ollama as a service next to the gateway.
+# Use with COMPOSE_FILE=compose.yaml:compose.gpu.yaml and OLLAMA_URL=http://ollama:11434 in .env.
+services:
+  ollama:
+    image: ollama/ollama:0.40.24
+    restart: unless-stopped
+    volumes:
+      - ollama_models:/root/.ollama
+    networks: [egress_net]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+volumes:
+  ollama_models:

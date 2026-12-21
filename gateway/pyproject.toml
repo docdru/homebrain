@@ -1,0 +1,29 @@
+[project]
+name = "gateway"
+version = "0.1.0"
+description = "Home Brain gateway: the only door between the brain and the world"
+requires-python = ">=3.13"
+license = "MPL-2.0"
+dependencies = [
+    "homebrain-contracts",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "httpx>=0.28",
+    "pydantic>=2.10",
+    "pyyaml>=6.0",
+    "icalendar>=6.1",
+    "recurring-ical-events>=3.4",
+    "pypdf>=5.1",
+    "websockets>=14.1",
+    "tzdata>=2024.2",
+]
+
+[project.scripts]
+gateway = "gateway.main:run"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gateway"]

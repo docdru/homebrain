@@ -1,0 +1,165 @@
+# The brain's accounts
+
+The brain gets its own accounts, like a family member, and the family shares with it what it
+should see. All credentials go into `secrets/` (git-ignored) and are referenced by file name in
+`config/access.yaml`. Use example names below; nothing real belongs in this repository.
+
+## Authelia user
+
+Create a user `homebrain` with a long random password:
+
+```sh
+openssl rand -base64 36                       # the password; keep it only in secrets/
+docker run --rm authelia/authelia:latest authelia crypto hash generate argon2 --password '<password>'
+```
+
+Add it to Authelia's users file (or your LDAP) with the hash, and a group such as `bots`.
+
+**No TOTP for the brain.** A TOTP secret would sit next to the password on the same machine, so
+it is a second copy of the same secret, not a second factor. Instead, give this one user a
+`one_factor` rule, limited to the hosts it needs, above your general rules (Authelia uses the
+first rule that matches):
+
+```yaml
+access_control:
+  default_policy: deny
+  rules:
+    - domain: ['dav.example.org', 'files.example.org']
+      subject: 'user:homebrain'
+      policy: one_factor
+    # … your existing rules, e.g. two_factor for everyone else
+```
+
+Authelia's regulation (ban after failed logins) applies to this user as to everyone.
+
+**Sign-ins through OIDC need their own policy.** The `access_control` rules above apply to
+forward auth only, not to Authelia's OpenID Connect provider. Forgejo and RustiCal sign the brain
+in through OIDC, and each OIDC client has its own `authorization_policy` (default
+`two_factor`). To let the brain sign in there with its password alone, define a policy that
+makes an exception for that one user, and use it on those clients:
+
+```yaml
+identity_providers:
+  oidc:
+    authorization_policies:
+      family_and_brain:
+        default_policy: two_factor
+        rules:
+          - policy: one_factor
+            subject: 'user:homebrain'
+    clients:
+      - client_id: forgejo           # your existing client entries, unchanged except:
+        authorization_policy: family_and_brain
+      - client_id: rustical
+        authorization_policy: family_and_brain
+```
+
+Everyone else still needs two factors on those clients.
+
+### What works behind Authelia's forward auth
+
+Machine clients cannot complete Authelia's login page. That is true for phones' CalDAV apps and
+Seafile's own desktop and mobile apps as well, so DAV and Seafile API paths usually already
+bypass forward auth and rely on the service's own login. The gateway does the same by default:
+
+| Service | Gateway logs in with |
+|---|---|
+| RustiCal | an app token of the brain's RustiCal account |
+| Seafile | the brain's Seafile login (email and password) through `/api2/auth-token/` |
+| GitQuire wiki | the brain's own Forgejo user (signed up through Authelia), with an access token for git |
+
+**If a service is behind forward auth for the brain too**, let the gateway authenticate to
+Authelia with a header. Configure the authz endpoint your proxy uses with the
+`HeaderProxyAuthorization` strategy first:
+
+```yaml
+server:
+  endpoints:
+    authz:
+      forward-auth:            # or auth-request / ext-authz, whichever your proxy uses
+        implementation: ForwardAuth
+        authn_strategies:
+          - name: HeaderProxyAuthorization
+            schemes: [Basic]
+          - name: CookieSession
+```
+
+Then put `homebrain:<password>` in `secrets/authelia`, add `authelia: {credential: authelia}`
+to `access.yaml`, and set `behind_authelia: true` on that service. The gateway sends the
+Authelia login in `Proxy-Authorization` and the service's own credentials in `Authorization`.
+Do not use the default `HeaderAuthorization` strategy here: it reads the same `Authorization`
+header that Seafile tokens and DAV app tokens use. Header logins count as one factor, which
+the rule above allows.
+
+## RustiCal (calendar, read only)
+
+1. Sign in to RustiCal as `homebrain` (through Authelia if RustiCal uses OIDC).
+2. Create an app token in RustiCal's settings.
+3. Share the family calendar(s) with the brain (RustiCal shares by group).
+4. `secrets/rustical`: `homebrain:<app token>`; in `access.yaml`, the calendar's collection URL.
+
+RustiCal has no read-only sharing, so this token could write. The gateway's CalDAV client for
+the family's calendars can only send `PROPFIND`, `REPORT` and `GET`, which keeps them read-only.
+
+### The brain's own calendar (reminders)
+
+1. As `homebrain` in RustiCal, create a calendar, e.g. "Home Brain". This is the only calendar
+   the brain writes to.
+2. Share it with the family's group, so it appears in everyone's calendar apps next to their own
+   calendars, with the brain's alerts.
+3. In `access.yaml`, put its collection URL under `own_calendar` (same `rustical` credential).
+   The gateway refuses to start if that URL is one of the family calendars.
+
+The gateway writes there through a separate client bound to that one collection. It can only
+create new events (with ids it generates) and delete events it created, at most
+`max_new_per_day` new ones a day.
+
+## Seafile (the brain's own library)
+
+1. Create the brain's Seafile account. If accounts are created through Authelia OIDC, sign in
+   once as `homebrain`, then give the account a Seafile password in the admin panel
+   (System Admin → Users), because the API login needs one. Alternatively paste an API token
+   as `token:<token>`.
+2. As the brain, create a library (e.g. "Home Brain") with two folders: `Inbox` (the family
+   drops documents here) and `Brain` (the only folder the brain may write to).
+3. Share the library with the family members, read-write.
+4. `secrets/seafile`: `<login email>:<password>`; in `access.yaml`, the library id (from the
+   library's URL, `/library/<id>/…`).
+
+## GitQuire wiki (the brain's own), through Forgejo
+
+GitQuire signs people in with their Forgejo account, and Forgejo signs people in through
+Authelia. The brain works the same way: its Authelia user becomes a Forgejo user, and Forgejo
+repository permissions decide which wikis it can reach, like for any family member.
+
+1. **Create the brain's Forgejo user**: sign in to Forgejo once as `homebrain` through Authelia.
+   Forgejo creates the account on first sign-in, as it did for the family.
+2. **Create its wiki**: a repository such as `family/homebrain-wiki`. Give `homebrain` **Write**
+   access (Settings → Collaborators) and the family write access as usual. A Forgejo
+   administrator adds it in GitQuire with **Add a wiki**, like any other wiki.
+3. **Share more, or not**: add `homebrain` as a collaborator on other wiki repositories only if
+   it should see them. (The MVP only reads and writes its own wiki; reading shared wikis is a
+   next step.)
+4. **Create a token for git**: signed in to Forgejo as `homebrain`, open **Settings →
+   Applications** and create an access token with **Specific repositories** (only the brain's
+   wiki) and repository **Read and write** (`write:repository`). The brain's account signs in
+   through Authelia and has no Forgejo password, and git over HTTPS needs a password or a token,
+   so the token is the git login. Limiting it to one repository means a leaked token cannot
+   touch other wikis even if the account can.
+5. `secrets/forgejo`: `homebrain:<token>`. In `access.yaml`, set `wiki.repo` to the repository's
+   `https://` clone URL and `author_email` to the user's Forgejo no-reply address
+   (`homebrain@noreply.<your Forgejo host>` by default), so commits show as the brain's user.
+6. Create the pages the brain uses, for example `Todos/Family.md` with a task list. The brain
+   writes `Briefs/…`, `Notes/Inbox.md` and the todo pages, and nothing outside the
+   `writable_prefixes` in `access.yaml`.
+
+GitQuire pulls about every 30 seconds, so the brain's pages appear within a minute, and the
+family's edits reach the brain the same way.
+
+If Forgejo's git paths sit behind Authelia forward auth, set `wiki.behind_authelia: true` and use
+the `HeaderProxyAuthorization` setup above; the gateway then sends the Authelia login in
+`Proxy-Authorization` and the token in `Authorization`. With Forgejo using Authelia only for
+sign-in (OIDC), which is the usual setup, git over HTTPS needs nothing from Authelia.
+
+Later, the same `homebrain` user can sign in to GitQuire and create a GitQuire agent token, if we
+want the brain to use GitQuire's MCP tools (search, views, comments) instead of plain git.
