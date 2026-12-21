@@ -4,16 +4,17 @@ from datetime import datetime
 
 import httpx
 from homebrain_contracts import (
+    Capabilities,
     Event,
     EventsResponse,
     FileList,
     FileText,
     InboundMessage,
     Inbox,
-    OwnEventCreate,
-    OwnEventCreated,
+    WikiHit,
     WikiList,
     WikiPage,
+    WikiSearchResult,
 )
 
 
@@ -38,26 +39,19 @@ class Gateway:
                                calendars=",".join(calendars) if calendars else None)
         return EventsResponse.model_validate(resp.json()).events
 
-    async def own_event_create(self, event: OwnEventCreate) -> str:
-        resp = await self.http.post("/v1/own-calendar/events",
-                                    content=event.model_dump_json(exclude_none=True),
-                                    headers={"Content-Type": "application/json"})
-        resp.raise_for_status()
-        return OwnEventCreated.model_validate(resp.json()).uid
-
-    async def own_event_delete(self, uid: str) -> bool:
-        resp = await self.http.delete(f"/v1/own-calendar/events/{uid}")
-        if resp.status_code == 404:
-            return False
-        resp.raise_for_status()
-        return True
-
     async def wiki_page(self, path: str) -> str | None:
         resp = await self.http.get(f"/v1/wiki/pages/{path}")
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
         return WikiPage.model_validate(resp.json()).content
+
+    async def capabilities(self) -> Capabilities:
+        return Capabilities.model_validate((await self._get("/v1/capabilities")).json())
+
+    async def wiki_search(self, query: str, shared: str | None = None) -> list[WikiHit]:
+        route = f"/v1/shared-wikis/{shared}/search" if shared else "/v1/wiki/search"
+        return WikiSearchResult.model_validate((await self._get(route, q=query)).json()).hits
 
     async def wiki_list(self, prefix: str = "") -> list[str]:
         return WikiList.model_validate((await self._get("/v1/wiki/list", prefix=prefix)).json()

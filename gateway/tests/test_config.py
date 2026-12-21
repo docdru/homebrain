@@ -68,16 +68,3 @@ def test_secret_names_cannot_escape(secrets_dir):
 def test_safe_paths(path, ok):
     assert is_safe_relative_path(path) is ok
 
-
-def test_own_calendar_cannot_be_a_family_calendar(tmp_path, secrets_dir):
-    cfg = load_config(write(tmp_path, """
-calendars:
-  - id: family
-    url: https://dav.example.org/cal/family/
-    credential: rustical
-own_calendar:
-  url: https://dav.example.org/cal/family
-  credential: rustical
-"""))
-    with pytest.raises(ConfigError, match="family"):
-        check_secrets(cfg, Secrets(secrets_dir))

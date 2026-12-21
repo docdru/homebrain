@@ -4,7 +4,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
-from . import chat
+from . import chat, reminders
 from .brief import compose, deliver
 from .gateway_client import Gateway
 from .llm import Llm
@@ -30,6 +30,7 @@ class Runner:
         self.gw = gw
         self.store = store
         self.llm = Llm(gw, settings.model)
+        self._last_reminder_check: datetime | None = None
 
     async def tick_brief(self, now: datetime) -> None:
         decision = brief_due(now, self.settings, self.store.get("last_brief"))
@@ -47,6 +48,13 @@ class Runner:
         await deliver(self.gw, self.settings, self.store, brief)
         self.store.set("last_brief", today.isoformat())
         log.info("brief for %s sent", today)
+
+    async def tick_reminders(self, now: datetime) -> None:
+        # The wiki changes slowly; checking once a minute is plenty.
+        if self._last_reminder_check and now - self._last_reminder_check < timedelta(seconds=60):
+            return
+        self._last_reminder_check = now
+        await reminders.send_due(self.gw, self.settings, self.store, now)
 
     async def tick_chat(self) -> None:
         after = int(self.store.get("inbox_after", "0") or 0)
@@ -67,7 +75,7 @@ class Runner:
         log.info("brain running; brief at %s %s", self.settings.brief_time, self.settings.tz)
         while True:
             now = datetime.now(self.settings.tz)
-            for job in (self.tick_brief(now), self.tick_chat()):
+            for job in (self.tick_brief(now), self.tick_reminders(now), self.tick_chat()):
                 try:
                     await job
                 except Exception as exc:  # noqa: BLE001 - retry on the next tick

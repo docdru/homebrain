@@ -49,3 +49,19 @@ async def test_question_uses_facts_and_no_tools(fake, gw, llm, settings, store):
     call = fake.llm_calls[0]
     assert "tools" not in call
     assert "Buy stamps" in call["messages"][1]["content"]
+
+
+
+async def test_question_includes_family_wiki_lines(fake, gw, llm, settings, store):
+    fake.shared_pages = {"family": {"Haushalt/Müllabfuhr.md":
+                                    "# Müllabfuhr\nGelbe Tonne: jeden zweiten Dienstag."}}
+    fake.llm_replies = ["Every second Tuesday (Haushalt/Müllabfuhr)."]
+    await chat.handle(msg("Brain, wann kommt die gelbe Tonne?"), gw, llm, settings, store)
+    prompt = fake.llm_calls[0]["messages"][1]["content"]
+    assert "[family] Haushalt/Müllabfuhr.md: Gelbe Tonne: jeden zweiten Dienstag." in prompt
+
+
+def test_search_terms_skip_filler_words():
+    from brain.wikisearch import terms
+    assert terms("wann kommt die gelbe Tonne morgen?") == ["gelbe", "tonne"]
+    assert terms("When is the dentist appointment for Mia?") == ["appointment", "dentist"]

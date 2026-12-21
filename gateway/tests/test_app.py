@@ -14,12 +14,12 @@ def upstreams() -> Upstreams:
     return Upstreams()
 
 
-def make_config(wiki_remote: Path | None = None, authelia: bool = True) -> AccessConfig:
+def make_config(wiki_remote: Path | None = None, authelia: bool = True,
+                family_remote: Path | None = None) -> AccessConfig:
     raw = {
         "calendars": [{"id": "family", "url": "https://dav.example.org/cal/family/",
                        "credential": "rustical", "hide_fields": ["description"]}],
-        "own_calendar": {"url": "https://dav.example.org/cal/brain/", "credential": "rustical",
-                         "max_new_per_day": 3},
+
         "files": {"url": "https://files.example.org", "credential": "seafile",
                   "library": "lib1", "writable_dirs": ["/Brain/"],
                   "behind_authelia": authelia},
@@ -32,12 +32,15 @@ def make_config(wiki_remote: Path | None = None, authelia: bool = True) -> Acces
         raw["authelia"] = {"credential": "authelia"}
     if wiki_remote:
         raw["wiki"] = {"repo": str(wiki_remote)}
+    if family_remote:
+        raw["shared_wikis"] = [{"id": "family", "repo": str(family_remote)}]
     return AccessConfig.model_validate(raw)
 
 
 @pytest.fixture
-def api(tmp_path, secrets_dir, upstreams, wiki_remote):
-    app = create_app(make_config(wiki_remote), Secrets(secrets_dir), tmp_path / "data",
+def api(tmp_path, secrets_dir, upstreams, wiki_remote, family_remote):
+    app = create_app(make_config(wiki_remote, family_remote=family_remote), Secrets(secrets_dir),
+                     tmp_path / "data",
                      transport=httpx.MockTransport(upstreams.handler), listen_signal=False)
     with TestClient(app) as client:
         client.app_state = app.state  # type: ignore[attr-defined]
@@ -51,10 +54,8 @@ def test_routes_are_the_documented_ones(api):
     writes = sorted((m, r.path) for r in api.app.routes for m in getattr(r, "methods", ())
                     if m not in {"GET", "HEAD"})
     assert writes == [
-        ("DELETE", "/v1/own-calendar/events/{uid}"),
         ("POST", "/v1/llm/chat/completions"),
         ("POST", "/v1/messages"),
-        ("POST", "/v1/own-calendar/events"),
         ("POST", "/v1/wiki/append/{path:path}"),
         ("PUT", "/v1/files/text"),
         ("PUT", "/v1/wiki/pages/{path:path}"),
@@ -62,7 +63,7 @@ def test_routes_are_the_documented_ones(api):
 
 
 def test_calendar_expands_recurrence_and_hides_fields(api, upstreams):
-    resp = api.get("/v1/calendar/events", params={**WEEK, "calendars": "family"})
+    resp = api.get("/v1/calendar/events", params=WEEK)
     assert resp.status_code == 200
     events = resp.json()["events"]
     titles = [e["title"] for e in events]
@@ -85,6 +86,7 @@ def test_calendar_rules(api):
 
 def test_no_other_routes(api):
     for method, path in [("DELETE", "/v1/calendar/events"), ("PUT", "/v1/calendar/events"),
+                         ("POST", "/v1/own-calendar/events"),
                          ("POST", "/v1/web/fetch"), ("GET", "/docs"), ("GET", "/openapi.json")]:
         assert api.request(method, path).status_code in {404, 405}
 
@@ -193,65 +195,36 @@ def test_audit_log_has_no_content(api, tmp_path):
     assert "wiki.append" in log and "very private" not in log
 
 
-def test_own_calendar_create_read_delete(api, upstreams):
-    created = api.post("/v1/own-calendar/events", json={
-        "title": "Order gift for Oma", "start": "2026-12-23T09:00:00+01:00",
-        "alarm_minutes_before": 0})
-    assert created.status_code == 200
-    uid = created.json()["uid"]
-    assert list(upstreams.own_events) == [f"{uid}.ics"]
-    ics = upstreams.own_events[f"{uid}.ics"].decode()
-    assert "DTSTART:20261223T080000Z" in ics and "BEGIN:VALARM" in ics
-    put = next(r for r in upstreams.requests if r.method == "PUT")
-    assert put.headers["If-None-Match"] == "*"
-
-    events = api.get("/v1/calendar/events", params={**WEEK, "calendars": "brain"}).json()
-    assert [e["title"] for e in events["events"]] == ["Order gift for Oma"]
-    assert api.get("/v1/capabilities").json()["own_calendar"] == "brain"
-
-    assert api.delete(f"/v1/own-calendar/events/{uid}").status_code == 200
-    assert upstreams.own_events == {}
-    assert api.delete(f"/v1/own-calendar/events/{uid}").status_code == 404
+def test_shared_wiki_is_readable(api):
+    assert api.get("/v1/capabilities").json()["shared_wikis"] == ["family"]
+    paths = api.get("/v1/shared-wikis/family/list").json()["paths"]
+    assert paths == ["Haushalt/Müllabfuhr.md"]
+    page = api.get("/v1/shared-wikis/family/pages/Haushalt/Müllabfuhr").json()
+    assert "Gelbe Tonne" in page["content"]
+    hits = api.get("/v1/shared-wikis/family/search", params={"q": "tonne"}).json()["hits"]
+    assert hits[0]["path"] == "Haushalt/Müllabfuhr.md"
+    assert api.get("/v1/shared-wikis/other/list").status_code == 404
+    assert api.get("/v1/shared-wikis/family/pages/../../wiki/Todos/Family").status_code in {
+        403, 404}
 
 
-def test_own_calendar_all_day_event(api, upstreams):
-    resp = api.post("/v1/own-calendar/events", json={
-        "title": "Bin day", "start": "2026-12-24", "alarm_minutes_before": -540})
-    assert resp.status_code == 200
-    ics = next(iter(upstreams.own_events.values())).decode()
-    assert "DTSTART;VALUE=DATE:20261224" in ics and "DTEND;VALUE=DATE:20261225" in ics
-    assert "TRIGGER:PT9H" in ics
-
-
-@pytest.mark.parametrize("uid", ["swim-1", "../family/swim-1", "homebrain-x",
-                                 "homebrain-" + "0" * 31])
-def test_own_calendar_cannot_delete_other_events(api, upstreams, uid):
-    assert api.delete(f"/v1/own-calendar/events/{uid}").status_code in {403, 404}
-    assert not any(r.method == "DELETE" for r in upstreams.requests)
-
-
-@pytest.mark.parametrize("body", [
-    {"title": "x", "start": "2026-12-23T09:00:00"},
-    {"title": "x", "start": "2026-12-23T09:00:00+01:00", "end": "2026-12-23T08:00:00+01:00"},
-    {"title": "x", "start": "2026-12-23", "end": "2026-12-23T10:00:00+01:00"},
-    {"title": "", "start": "2026-12-23"},
+@pytest.mark.parametrize("method,path", [
+    ("PUT", "/v1/shared-wikis/family/pages/Haushalt/Neu"),
+    ("POST", "/v1/shared-wikis/family/pages/Haushalt/Neu"),
+    ("POST", "/v1/shared-wikis/family/append/Haushalt/Neu"),
+    ("DELETE", "/v1/shared-wikis/family/pages/Haushalt/Müllabfuhr"),
 ])
-def test_own_calendar_rejects_bad_events(api, upstreams, body):
-    assert api.post("/v1/own-calendar/events", json=body).status_code in {400, 422}
-    assert upstreams.own_events == {}
+def test_shared_wiki_has_no_write_routes(api, method, path):
+    assert api.request(method, path, json={"content": "x", "text": "x"}).status_code in {
+        404, 405}
 
 
-def test_own_calendar_daily_cap(api):
-    for _ in range(3):
-        assert api.post("/v1/own-calendar/events",
-                        json={"title": "x", "start": "2026-12-24"}).status_code == 200
-    assert api.post("/v1/own-calendar/events",
-                    json={"title": "x", "start": "2026-12-24"}).status_code == 429
-
-
-def test_family_calendars_never_get_writes(api, upstreams):
-    api.post("/v1/own-calendar/events", json={"title": "x", "start": "2026-12-24"})
-    api.get("/v1/calendar/events", params=WEEK)
-    for r in upstreams.requests:
-        if r.url.path.startswith("/cal/family/"):
-            assert r.method == "REPORT"
+async def test_shared_wiki_connector_refuses_writes(tmp_path, secrets_dir, family_remote):
+    from gateway.connectors.wiki import PathRefused, WikiConnector
+    cfg = make_config(family_remote=family_remote)
+    w = WikiConnector(cfg, Secrets(secrets_dir), tmp_path / "fw",
+                      cfg.shared_wikis[0].as_wiki(), read_only=True)
+    with pytest.raises(PathRefused):
+        await w.write("Notes/x", "x", None)
+    with pytest.raises(PathRefused):
+        w._commit_and_push("Haushalt/Müllabfuhr.md", "x")

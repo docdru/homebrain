@@ -91,28 +91,47 @@ Do not use the default `HeaderAuthorization` strategy here: it reads the same `A
 header that Seafile tokens and DAV app tokens use. Header logins count as one factor, which
 the rule above allows.
 
-## RustiCal (calendar, read only)
+## RustiCal (calendars, read only)
 
-1. Sign in to RustiCal as `homebrain` (through Authelia if RustiCal uses OIDC).
-2. Create an app token in RustiCal's settings.
-3. Share the family calendar(s) with the brain (RustiCal shares by group).
-4. `secrets/rustical`: `homebrain:<app token>`; in `access.yaml`, the calendar's collection URL.
+RustiCal shares calendars through groups: a group is a principal with its own calendars
+(`/caldav/principal/<group>/<calendar>/`), and every member can use them. Members can read and
+write; there is no read-only membership. The brain only reads group calendars; personal
+calendars stay private.
 
-RustiCal has no read-only sharing, so this token could write. The gateway's CalDAV client for
-the family's calendars can only send `PROPFIND`, `REPORT` and `GET`, which keeps them read-only.
+1. **Account**: sign in to RustiCal's web UI once as the brain through Authelia (a private
+   window). RustiCal creates the user on first OIDC sign-in when `allow_sign_up` is on. If your
+   `[oidc]` section has `require_group`, the brain must pass it, or create the user with
+   RustiCal's CLI instead.
+2. **Membership**: make the brain a member of the family's RustiCal group. If memberships come
+   from Authelia groups (`[oidc.assign_memberships]`), the brain is deliberately in no Authelia
+   group, so add the membership once with RustiCal's CLI on the server.
+3. **App token**: in RustiCal's web UI, signed in as the brain, create an app token.
+   `secrets/rustical`: `<brain user>:<app token>`. DAV uses Basic auth with the user id and
+   the token.
+4. **`access.yaml`**: list the group calendars the brain should read:
 
-### The brain's own calendar (reminders)
+   ```yaml
+   calendars:
+     - id: family
+       url: https://dav.example.org/caldav/principal/<group>/<calendar>/
+       credential: rustical
+   ```
 
-1. As `homebrain` in RustiCal, create a calendar, e.g. "Home Brain". This is the only calendar
-   the brain writes to.
-2. Share it with the family's group, so it appears in everyone's calendar apps next to their own
-   calendars, with the brain's alerts.
-3. In `access.yaml`, put its collection URL under `own_calendar` (same `rustical` credential).
-   The gateway refuses to start if that URL is one of the family calendars.
+5. **Check access** before starting the gateway (this lists the calendars, it changes nothing):
 
-The gateway writes there through a separate client bound to that one collection. It can only
-create new events (with ids it generates) and delete events it created, at most
-`max_new_per_day` new ones a day.
+   ```sh
+   curl -u '<brain user>:<app token>' -X PROPFIND -H 'Depth: 1' \
+     https://dav.example.org/caldav/principal/<group>/
+   ```
+
+   If that is refused, RustiCal may want the group login form `<user>$<group>` as the user name;
+   then use that form in `secrets/rustical` too.
+
+Membership lets the brain's token write to the group calendars. The gateway is what keeps them
+read-only: its CalDAV client can only send `PROPFIND`, `REPORT` and `GET`, and there is no write
+route.
+
+Reminders do not need a calendar: they are action items in the brain's wiki (see below).
 
 ## Seafile (the brain's own library)
 
@@ -132,26 +151,38 @@ GitQuire signs people in with their Forgejo account, and Forgejo signs people in
 Authelia. The brain works the same way: its Authelia user becomes a Forgejo user, and Forgejo
 repository permissions decide which wikis it can reach, like for any family member.
 
-1. **Create the brain's Forgejo user**: sign in to Forgejo once as `homebrain` through Authelia.
-   Forgejo creates the account on first sign-in, as it did for the family.
-2. **Create its wiki**: a repository such as `family/homebrain-wiki`. Give `homebrain` **Write**
-   access (Settings → Collaborators) and the family write access as usual. A Forgejo
-   administrator adds it in GitQuire with **Add a wiki**, like any other wiki.
-3. **Share more, or not**: add `homebrain` as a collaborator on other wiki repositories only if
-   it should see them. (The MVP only reads and writes its own wiki; reading shared wikis is a
-   next step.)
-4. **Create a token for git**: signed in to Forgejo as `homebrain`, open **Settings →
-   Applications** and create an access token with **Specific repositories** (only the brain's
-   wiki) and repository **Read and write** (`write:repository`). The brain's account signs in
-   through Authelia and has no Forgejo password, and git over HTTPS needs a password or a token,
-   so the token is the git login. Limiting it to one repository means a leaked token cannot
-   touch other wikis even if the account can.
-5. `secrets/forgejo`: `homebrain:<token>`. In `access.yaml`, set `wiki.repo` to the repository's
-   `https://` clone URL and `author_email` to the user's Forgejo no-reply address
-   (`homebrain@noreply.<your Forgejo host>` by default), so commits show as the brain's user.
-6. Create the pages the brain uses, for example `Todos/Family.md` with a task list. The brain
-   writes `Briefs/…`, `Notes/Inbox.md` and the todo pages, and nothing outside the
-   `writable_prefixes` in `access.yaml`.
+1. **Create the brain's Forgejo user**: sign in to Forgejo once as the brain (e.g.
+   `hausgeist`) through Authelia. Forgejo creates the account on first sign-in, as it did for
+   the family.
+2. **Create its wiki**: a repository such as `brain-memory`, under an owner GitQuire allows.
+   Give the brain's user **Write** access (Settings → Collaborators), the family write access as
+   usual, and add it in GitQuire with **Add a wiki**, like any other wiki.
+3. **Share family wikis, or not**: add the brain's user as a collaborator with **Read** on each
+   family wiki it may see. Forgejo then refuses its writes there, and the gateway has no write
+   route for shared wikis either, so they are read-only twice.
+4. **Create a token for git**: signed in to Forgejo as the brain, open **Settings →
+   Applications** and create an access token with **Specific repositories** (its own wiki and
+   each shared family wiki) and repository **Read and write** (`write:repository`). Forgejo
+   applies the account's own rights on top, so the token can write only where the account can,
+   which is the brain's own wiki. The account signs in through Authelia and has no Forgejo
+   password, and git over HTTPS needs a password or a token, so the token is its git login.
+   When you share another wiki later, edit the token's repository list (or make a new token).
+5. `secrets/forgejo`: `hausgeist:<token>`. In `access.yaml`, set `wiki.repo` to the own wiki's
+   `https://` clone URL, add each shared wiki under `shared_wikis` with the same credential, and
+   set `author_email` to the user's Forgejo no-reply address (`<user>@noreply.<your Forgejo
+   host>` by default), so commits show as the brain's user.
+6. Create the pages the brain uses in its own wiki, for example `Todos/Family.md` with a task
+   list. The brain writes `Briefs/…`, `Notes/Inbox.md` and the todo pages, and nothing outside
+   the `writable_prefixes` in `access.yaml`.
+
+When someone asks the brain a question in the group, it searches its own wiki and the shared
+wikis for matching lines and answers from those, naming the page.
+
+**Reminders** live in the brain's wiki too. `remind: Friday 9:00 order the gift` adds
+`- [ ] order the gift (Alex) due: 2026-12-26 at: 09:00` to `Notes/Reminders.md`. GitQuire shows
+it in its action-item view (grouped by due date), and you can edit or tick it off there. The
+brain posts every open item that has a due date, on that page or on the todo pages, in the group
+at its time (`at:`), or at `REMINDER_TIME` (09:00) on its day.
 
 GitQuire pulls about every 30 seconds, so the brain's pages appear within a minute, and the
 family's edits reach the brain the same way.
