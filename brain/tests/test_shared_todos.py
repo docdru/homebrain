@@ -94,4 +94,5 @@ async def test_question_sees_the_note(fake, gw, llm, settings, store):
     fake.shared_pages["family"] = FAMILY
     await chat.handle(msg("Brain, what do we need for skiing?"), gw, llm, settings, store)
     prompt = fake.llm_calls[-1]["messages"][1]["content"]
-    assert "Wax the skis (family:Lists/Ski) [note on the list: relevant from mid-January]" in prompt
+    assert ("Wax the skis (family:Lists/Ski) [assigned to: nobody] "
+            "[note on the list: relevant from mid-January]") in prompt

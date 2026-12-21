@@ -12,6 +12,8 @@ from brain import chat
     ("Brain, todo: buy milk", "todo", "buy milk"),
     ("todos", "todos", ""),
     ("Aufgaben?", "todos", ""),
+    ("my todos", "mytodos", ""),
+    ("Meine Aufgaben?", "mytodos", ""),
     ("brief", "brief", ""),
     ("hilfe", "help", ""),
     ("Brain, what's on tomorrow?", "question", "what's on tomorrow?"),
