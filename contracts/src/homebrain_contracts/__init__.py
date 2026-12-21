@@ -127,6 +127,7 @@ class Capabilities(BaseModel):
     calendars: list[str]
     own_calendar: str | None = None
     wiki: bool
+    shared_wikis: list[str] = []
     wiki_writable_prefixes: list[str]
     files: bool
     files_writable_dirs: list[str]

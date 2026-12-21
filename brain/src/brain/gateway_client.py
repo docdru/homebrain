@@ -4,6 +4,7 @@ from datetime import datetime
 
 import httpx
 from homebrain_contracts import (
+    Capabilities,
     Event,
     EventsResponse,
     FileList,
@@ -12,8 +13,10 @@ from homebrain_contracts import (
     Inbox,
     OwnEventCreate,
     OwnEventCreated,
+    WikiHit,
     WikiList,
     WikiPage,
+    WikiSearchResult,
 )
 
 
@@ -58,6 +61,13 @@ class Gateway:
             return None
         resp.raise_for_status()
         return WikiPage.model_validate(resp.json()).content
+
+    async def capabilities(self) -> Capabilities:
+        return Capabilities.model_validate((await self._get("/v1/capabilities")).json())
+
+    async def wiki_search(self, query: str, shared: str | None = None) -> list[WikiHit]:
+        route = f"/v1/shared-wikis/{shared}/search" if shared else "/v1/wiki/search"
+        return WikiSearchResult.model_validate((await self._get(route, q=query)).json()).hits
 
     async def wiki_list(self, prefix: str = "") -> list[str]:
         return WikiList.model_validate((await self._get("/v1/wiki/list", prefix=prefix)).json()

@@ -18,6 +18,7 @@ class FakeGateway:
     llm_calls: list[dict] = field(default_factory=list)
     llm_fails: bool = False
     own_events: list[dict] = field(default_factory=list)
+    shared_pages: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path, method = request.url.path, request.method
@@ -38,6 +39,18 @@ class FakeGateway:
             self.own_events = [e for e in self.own_events if e["uid"] != uid]
             return httpx.Response(200 if len(self.own_events) < before else 404,
                                   json={"status": "deleted"})
+        if path == "/v1/capabilities":
+            return httpx.Response(200, json={
+                "calendars": ["family"], "wiki": True, "shared_wikis": list(self.shared_pages),
+                "wiki_writable_prefixes": [], "files": False, "files_writable_dirs": [],
+                "messaging": True, "llm_models": ["test-model"]})
+        if path == "/v1/wiki/search" or path.startswith("/v1/shared-wikis/"):
+            pages = (self.pages if path == "/v1/wiki/search"
+                     else self.shared_pages[path.split("/")[3]])
+            q = request.url.params["q"].lower()
+            return httpx.Response(200, json={"hits": [
+                {"path": p, "line": line} for p, text in pages.items()
+                for line in text.splitlines() if q in line.lower()]})
         if path.startswith("/v1/wiki/pages/"):
             page = path.removeprefix("/v1/wiki/pages/")
             if method == "PUT":

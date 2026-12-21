@@ -85,6 +85,27 @@ class WikiConfig(Strict):
         return value
 
 
+class SharedWikiConfig(Strict):
+    """A family wiki shared with the brain's Forgejo user. Read only: the gateway never pushes.
+
+    Give the brain's user Read access on the repository in Forgejo, so it is read-only there
+    too, and add the repository to the brain's token ("Specific repositories").
+    """
+
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    repo: str
+    branch: str = "main"
+    credential: str | None = None
+    ssh_key: str | None = None
+    known_hosts: str | None = None
+    behind_authelia: bool = False
+
+    def as_wiki(self) -> WikiConfig:
+        return WikiConfig(repo=self.repo, branch=self.branch, credential=self.credential,
+                          ssh_key=self.ssh_key, known_hosts=self.known_hosts,
+                          behind_authelia=self.behind_authelia, writable_prefixes=[])
+
+
 class FilesConfig(Strict):
     url: str
     # Secret file holding "user:password" for Seafile's own login, or "token:<api token>".
@@ -127,6 +148,7 @@ class AccessConfig(Strict):
     calendars: list[CalendarConfig] = []
     own_calendar: OwnCalendarConfig | None = None
     wiki: WikiConfig | None = None
+    shared_wikis: list[SharedWikiConfig] = []
     files: FilesConfig | None = None
     signal: SignalConfig | None = None
     llm: LlmConfig | None = None
@@ -192,6 +214,25 @@ def load_config(path: Path) -> AccessConfig:
         raise ConfigError(str(exc)) from exc
 
 
+def _check_wiki(label: str, wiki: WikiConfig, config: AccessConfig, secrets: Secrets) -> None:
+    remote = wiki.repo.lower()
+    if remote.startswith("http://"):
+        raise ConfigError(f"{label}: repo must use https://, not http://")
+    if remote.startswith("https://"):
+        if not wiki.credential:
+            raise ConfigError(f"{label}: an https:// repo needs a credential")
+        secrets.user_and_password(wiki.credential)
+    elif wiki.credential:
+        raise ConfigError(f"{label}: credential is only used with an https:// repo")
+    if wiki.ssh_key:
+        secrets.get(wiki.ssh_key)
+        if not wiki.known_hosts:
+            raise ConfigError(f"{label}: ssh_key needs known_hosts")
+        secrets.get(wiki.known_hosts)
+    if wiki.behind_authelia and not config.authelia:
+        raise ConfigError(f"{label} is behind Authelia but no authelia credential is set")
+
+
 def check_secrets(config: AccessConfig, secrets: Secrets) -> None:
     """Refuse to start when a referenced secret is missing or malformed."""
     if config.authelia:
@@ -204,24 +245,15 @@ def check_secrets(config: AccessConfig, secrets: Secrets) -> None:
         secrets.user_and_password(config.files.credential)
         if config.files.behind_authelia and not config.authelia:
             raise ConfigError("files are behind Authelia but no authelia credential is set")
-    if config.wiki:
-        wiki = config.wiki
-        remote = wiki.repo.lower()
-        if remote.startswith("http://"):
-            raise ConfigError("wiki.repo must use https://, not http://")
-        if remote.startswith("https://"):
-            if not wiki.credential:
-                raise ConfigError("an https:// wiki.repo needs wiki.credential")
-            secrets.user_and_password(wiki.credential)
-        elif wiki.credential:
-            raise ConfigError("wiki.credential is only used with an https:// wiki.repo")
-        if wiki.ssh_key:
-            secrets.get(wiki.ssh_key)
-            if not wiki.known_hosts:
-                raise ConfigError("wiki.ssh_key needs wiki.known_hosts")
-            secrets.get(wiki.known_hosts)
-        if wiki.behind_authelia and not config.authelia:
-            raise ConfigError("the wiki is behind Authelia but no authelia credential is set")
+    wikis = ([("wiki", config.wiki)] if config.wiki else []) + [
+        (f"shared wiki {w.id!r}", w.as_wiki()) for w in config.shared_wikis]
+    for label, wiki in wikis:
+        _check_wiki(label, wiki, config, secrets)
+    shared_ids = [w.id for w in config.shared_wikis]
+    if len(shared_ids) != len(set(shared_ids)):
+        raise ConfigError("shared wiki ids must be unique")
+    if config.wiki and any(w.repo == config.wiki.repo for w in config.shared_wikis):
+        raise ConfigError("the brain's own wiki cannot also be a shared wiki")
     ids = [c.id for c in config.calendars]
     own = config.own_calendar
     if own:
