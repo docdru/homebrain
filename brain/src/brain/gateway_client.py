@@ -10,6 +10,8 @@ from homebrain_contracts import (
     FileText,
     InboundMessage,
     Inbox,
+    OwnEventCreate,
+    OwnEventCreated,
     WikiList,
     WikiPage,
 )
@@ -29,10 +31,26 @@ class Gateway:
         resp.raise_for_status()
         return resp
 
-    async def events(self, start: datetime, end: datetime) -> list[Event]:
+    async def events(self, start: datetime, end: datetime,
+                     calendars: list[str] | None = None) -> list[Event]:
         resp = await self._get("/v1/calendar/events", start=start.isoformat(),
-                               end=end.isoformat())
+                               end=end.isoformat(),
+                               calendars=",".join(calendars) if calendars else None)
         return EventsResponse.model_validate(resp.json()).events
+
+    async def own_event_create(self, event: OwnEventCreate) -> str:
+        resp = await self.http.post("/v1/own-calendar/events",
+                                    content=event.model_dump_json(exclude_none=True),
+                                    headers={"Content-Type": "application/json"})
+        resp.raise_for_status()
+        return OwnEventCreated.model_validate(resp.json()).uid
+
+    async def own_event_delete(self, uid: str) -> bool:
+        resp = await self.http.delete(f"/v1/own-calendar/events/{uid}")
+        if resp.status_code == 404:
+            return False
+        resp.raise_for_status()
+        return True
 
     async def wiki_page(self, path: str) -> str | None:
         resp = await self.http.get(f"/v1/wiki/pages/{path}")

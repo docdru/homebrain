@@ -74,8 +74,21 @@ the rule above allows.
 3. Share the family calendar(s) with the brain (RustiCal shares by group).
 4. `secrets/rustical`: `homebrain:<app token>`; in `access.yaml`, the calendar's collection URL.
 
-RustiCal has no read-only sharing, so this token could write. The gateway's CalDAV client can
-only send `PROPFIND`, `REPORT` and `GET`, which keeps the brain read-only.
+RustiCal has no read-only sharing, so this token could write. The gateway's CalDAV client for
+the family's calendars can only send `PROPFIND`, `REPORT` and `GET`, which keeps them read-only.
+
+### The brain's own calendar (reminders)
+
+1. As `homebrain` in RustiCal, create a calendar, e.g. "Home Brain". This is the only calendar
+   the brain writes to.
+2. Share it with the family's group, so it appears in everyone's calendar apps next to their own
+   calendars, with the brain's alerts.
+3. In `access.yaml`, put its collection URL under `own_calendar` (same `rustical` credential).
+   The gateway refuses to start if that URL is one of the family calendars.
+
+The gateway writes there through a separate client bound to that one collection. It can only
+create new events (with ids it generates) and delete events it created, at most
+`max_new_per_day` new ones a day.
 
 ## Seafile (the brain's own library)
 

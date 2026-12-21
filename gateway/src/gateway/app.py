@@ -17,6 +17,8 @@ from homebrain_contracts import (
     FileTextWrite,
     Inbox,
     OutboundMessage,
+    OwnEventCreate,
+    OwnEventCreated,
     WikiAppend,
     WikiHit,
     WikiList,
@@ -27,7 +29,7 @@ from homebrain_contracts import (
 
 from .audit import AuditLog
 from .config import AccessConfig, Secrets
-from .connectors.caldav import CalendarConnector
+from .connectors.caldav import CalendarConnector, OwnCalendarWriter, WriteRefused
 from .connectors.seafile import FilePathRefused, FilesError, SeafileConnector
 from .connectors.signal import SendRefused, SignalConnector
 from .connectors.wiki import PathRefused, WikiConnector, WikiError
@@ -44,6 +46,8 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
                listen_signal: bool = True) -> FastAPI:
     audit = AuditLog(data_dir / "audit" / "audit.jsonl")
     calendars = CalendarConnector(config, secrets, transport)
+    own_calendar = (OwnCalendarWriter(config, secrets, data_dir / "calendar", transport)
+                    if config.own_calendar else None)
     wiki = WikiConnector(config, secrets, data_dir / "wiki") if config.wiki else None
     files = SeafileConnector(config, secrets, transport) if config.files else None
     signal = (SignalConnector(config.signal, data_dir / "signal", audit, transport)
@@ -77,7 +81,8 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
     @app.get("/v1/capabilities")
     async def capabilities() -> Capabilities:
         return Capabilities(
-            calendars=[c.id for c in config.calendars],
+            calendars=list(calendars.calendars),
+            own_calendar=config.own_calendar.id if config.own_calendar else None,
             wiki=wiki is not None,
             wiki_writable_prefixes=config.wiki.writable_prefixes if config.wiki else [],
             files=files is not None,
@@ -107,6 +112,43 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
             raise upstream_failed(action, exc) from exc
         audit.record(action, True, calendars=ids, count=len(result))
         return EventsResponse(events=result)
+
+    # --- the brain's own calendar -------------------------------------------------------
+
+    def need_own(action: str) -> OwnCalendarWriter:
+        if own_calendar is None:
+            raise deny(action, 404, "no own calendar configured")
+        return own_calendar
+
+    @app.post("/v1/own-calendar/events")
+    async def own_create(body: OwnEventCreate) -> OwnEventCreated:
+        action = "own_calendar.create"
+        writer = need_own(action)
+        try:
+            uid = await writer.create(body)
+        except WriteRefused as exc:
+            raise deny(action, 429, str(exc)) from exc
+        except ValueError as exc:
+            raise deny(action, 400, str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise upstream_failed(action, exc) from exc
+        audit.record(action, True, uid=uid)
+        return OwnEventCreated(uid=uid)
+
+    @app.delete("/v1/own-calendar/events/{uid}")
+    async def own_delete(uid: str) -> dict[str, str]:
+        action = "own_calendar.delete"
+        writer = need_own(action)
+        try:
+            found = await writer.delete(uid)
+        except WriteRefused as exc:
+            raise deny(action, 403, str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise upstream_failed(action, exc) from exc
+        if not found:
+            raise HTTPException(404, "no such event")
+        audit.record(action, True, uid=uid)
+        return {"status": "deleted"}
 
     # --- wiki ---------------------------------------------------------------------------
 

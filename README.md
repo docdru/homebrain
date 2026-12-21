@@ -2,7 +2,8 @@
 
 A privacy-focused, locally hosted family assistant. It reads the family calendar, keeps its own
 notes and todos in its own GitQuire wiki, files documents in its own Seafile library, and
-talks to the family in a Signal group. A local open-weight model (Ollama) writes the words;
+talks to the family in a Signal group. It also has its own calendar for reminders, which the family subscribes to on their phones.
+A local open-weight model (Ollama) writes the words;
 code gathers the facts.
 
 Every morning (07:00 by default) it sends a brief to the family group and saves it as a wiki
@@ -13,6 +14,8 @@ page. In the group, family members can write:
 | `note: …` / `notiz: …` | appended to `Notes/Inbox` in the brain's wiki |
 | `todo: …` / `aufgabe: …` | added as `- [ ] …` to `Todos/Family` |
 | `todos` / `aufgaben` | lists open todos |
+| `remind: Friday 9:00 order the gift` / `erinnere uns: …` | adds a reminder with an alert to the brain's calendar |
+| `reminders` / `erinnerungen`, `cancel reminder 2` | lists upcoming reminders, removes one |
 | `brief` | today's brief again |
 | `Brain, <question>` | an answer from the calendar, todos and notes |
 | `help` / `hilfe` | this list |
@@ -23,7 +26,7 @@ Documents dropped into the `Inbox` folder of the brain's Seafile library (German
 ## How it is put together
 
 ```
-brain (no secrets, no internet) ──► gateway (credentials, rules, audit) ──► RustiCal, wiki git repo,
+brain (no secrets, no internet) ──► gateway (credentials, rules, audit) ──► RustiCal, Forgejo (wiki),
                                                                             Seafile, Signal, Ollama
 ```
 
