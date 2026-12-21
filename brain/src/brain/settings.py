@@ -24,9 +24,9 @@ class Settings:
     brief_time: time = time(7, 0)
     brief_cutoff: time = time(12, 0)
     model: str = "qwen3.5:9b"
-    # Passed as reasoning_effort: "" keeps the model's default (qwen3.5 thinks), "none" turns
-    # thinking off (faster), or low/medium/high where the model supports levels.
-    reasoning: str = ""
+    # Passed as reasoning_effort: "none" turns thinking off (the default: thinking is too slow
+    # on a 16 GB laptop), "" keeps the model's default, or low/medium/high where supported.
+    reasoning: str = "none"
     # Extra tokens allowed for thinking on top of each answer's own limit.
     think_tokens: int = 4096
     name: str = "Brain"
