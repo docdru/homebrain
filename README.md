@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/img/hausgeist.jpg" alt="Hausgeist: a friendly ghost with a lantern in a house doorway" width="320">
+</p>
+
 # homebrain
 
 A privacy-focused, locally hosted family assistant. It reads the family's group calendars,
