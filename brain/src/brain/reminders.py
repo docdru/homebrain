@@ -17,7 +17,7 @@ from datetime import date, datetime, time, timedelta
 
 from pydantic import BaseModel, Field
 
-from . import shared_todos
+from . import people, shared_todos
 from . import todos as todo_mod
 from .gateway_client import Gateway
 from .llm import Llm, LlmError
@@ -57,7 +57,8 @@ class Planned:
     at: time | None
 
 
-def check(fields: ReminderFields, now: datetime) -> Planned:
+def check(fields: ReminderFields, now: datetime,
+          known: dict[str, str] | None = None) -> Planned:
     try:
         day = date.fromisoformat(fields.date)
         at = time.fromisoformat(fields.time.zfill(5)) if fields.time else None
@@ -70,8 +71,9 @@ def check(fields: ReminderFields, now: datetime) -> Planned:
     if at and datetime.combine(day, at, now.tzinfo) <= now:
         raise ReminderRejected("That time has passed.")
     title = todo_mod.one_line(fields.title, 200)
-    # Keep the line parseable: no stray due:/at: in the title, no mentions that notify.
-    title = todo_mod.DUE.sub("", todo_mod.AT.sub("", title)).replace("@", "")
+    # Keep the line parseable: no stray due:/at: in the title, and only mentions of known
+    # family members (as their wiki login), so GitQuire notifies no one else.
+    title = people.to_wiki(todo_mod.DUE.sub("", todo_mod.AT.sub("", title)), known or {})
     return Planned(title=" ".join(title.split()) or "Reminder", day=day, at=at)
 
 
@@ -94,7 +96,7 @@ async def create(text: str, sender: str, gw: Gateway, llm: Llm, settings: Settin
     except LlmError:
         return f"I could not work out when. Try e.g. {EXAMPLE}."
     try:
-        planned = check(fields, now)
+        planned = check(fields, now, settings.people)
     except ReminderRejected as exc:
         return f"{exc} Try e.g. {EXAMPLE}."
     await gw.wiki_append(settings.reminders_page, to_line(planned, sender),
@@ -167,7 +169,7 @@ async def send_due(gw: Gateway, settings: Settings, store: Store, now: datetime)
             continue
         late = " (sent late, the computer was asleep)" if now - when > timedelta(minutes=15) \
             else ""
-        await gw.send(f"⏰ Reminder: {item.text}{late}")
+        await gw.send(people.to_display(f"⏰ Reminder: {item.text}{late}", settings.people))
         store.mark_reminder(_key(item))
         sent += 1
     return sent
