@@ -1,0 +1,197 @@
+"""The brain's own GitQuire wiki, through git.
+
+GitQuire keeps each wiki in a git repository on its Git host (Forgejo) and pulls about every
+30 seconds, so pages pushed here appear in the wiki shortly after. The gateway clones only the
+brain's wiki and pushes as the brain's own Forgejo user, with an access token limited to that
+repository. The token is handed to git through the environment for each call, so it is never
+written into the clone's config or shown in a process list.
+"""
+
+import asyncio
+import os
+import subprocess
+import tempfile
+import time
+from pathlib import Path, PurePosixPath
+
+from ..config import AccessConfig, Secrets, WikiConfig, is_safe_relative_path
+from ..http import authelia_headers, basic
+
+PULL_INTERVAL_SECONDS = 20
+MAX_PAGE_BYTES = 512 * 1024
+
+
+class WikiError(Exception):
+    pass
+
+
+class PathRefused(Exception):
+    pass
+
+
+class WikiConnector:
+    def __init__(self, access: AccessConfig, secrets: Secrets, workdir: Path) -> None:
+        assert access.wiki is not None
+        self.access = access
+        self.config: WikiConfig = access.wiki
+        self.secrets = secrets
+        self.dir = workdir
+        self._lock = asyncio.Lock()
+        self._last_pull = 0.0
+        self._ssh_dir: Path | None = None
+
+    # --- git plumbing -------------------------------------------------------------------
+
+    def _env(self) -> dict[str, str]:
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(self.dir.parent),
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_AUTHOR_NAME": self.config.author_name,
+            "GIT_AUTHOR_EMAIL": self.config.author_email,
+            "GIT_COMMITTER_NAME": self.config.author_name,
+            "GIT_COMMITTER_EMAIL": self.config.author_email,
+        }
+        headers: list[str] = []
+        if self.config.credential:
+            user, token = self.secrets.user_and_password(self.config.credential)
+            headers.append(f"Authorization: {basic(user, token)}")
+        for name, value in authelia_headers(self.access, self.secrets,
+                                            self.config.behind_authelia).items():
+            headers.append(f"{name}: {value}")
+        if headers:
+            env["GIT_CONFIG_COUNT"] = str(len(headers))
+            for i, header in enumerate(headers):
+                env[f"GIT_CONFIG_KEY_{i}"] = "http.extraHeader"
+                env[f"GIT_CONFIG_VALUE_{i}"] = header
+        if self.config.ssh_key:
+            if self._ssh_dir is None:
+                self._ssh_dir = Path(tempfile.mkdtemp(prefix="wiki-ssh-"))
+                key = self._ssh_dir / "key"
+                key.write_text(self.secrets.get(self.config.ssh_key) + "\n")
+                key.chmod(0o600)
+                hosts = self._ssh_dir / "known_hosts"
+                hosts.write_text(self.secrets.get(self.config.known_hosts or "") + "\n")
+            env["GIT_SSH_COMMAND"] = (
+                f"ssh -i {self._ssh_dir / 'key'} -o IdentitiesOnly=yes "
+                f"-o UserKnownHostsFile={self._ssh_dir / 'known_hosts'} "
+                "-o StrictHostKeyChecking=yes -o BatchMode=yes"
+            )
+        return env
+
+    def _git(self, *args: str, cwd: Path | None = None) -> str:
+        result = subprocess.run(["git", *args], cwd=cwd or self.dir, env=self._env(),
+                                capture_output=True, text=True, timeout=120, check=False)
+        if result.returncode != 0:
+            raise WikiError(f"git {args[0]} failed: {result.stderr.strip()[-500:]}")
+        return result.stdout
+
+    def _ensure_clone(self) -> None:
+        if (self.dir / ".git").is_dir():
+            return
+        self.dir.parent.mkdir(parents=True, exist_ok=True)
+        self._git("clone", "--branch", self.config.branch, "--single-branch", self.config.repo,
+                  str(self.dir), cwd=self.dir.parent)
+        self._last_pull = time.monotonic()
+
+    def _pull(self, force: bool = False) -> None:
+        self._ensure_clone()
+        if not force and time.monotonic() - self._last_pull < PULL_INTERVAL_SECONDS:
+            return
+        self._git("pull", "--rebase", "--quiet", "origin", self.config.branch)
+        self._last_pull = time.monotonic()
+
+    def _commit_and_push(self, rel: str, message: str) -> None:
+        self._git("add", "--", rel)
+        if not self._git("status", "--porcelain", "--", rel).strip():
+            return
+        self._git("commit", "--quiet", "-m", message, "--", rel)
+        for attempt in range(3):
+            try:
+                self._git("push", "--quiet", "origin", f"HEAD:{self.config.branch}")
+                return
+            except WikiError:
+                if attempt == 2:
+                    raise
+                self._git("pull", "--rebase", "--quiet", "origin", self.config.branch)
+
+    # --- path rules ---------------------------------------------------------------------
+
+    def _page(self, path: str) -> tuple[str, Path]:
+        rel = path.strip()
+        if not rel.endswith(".md"):
+            if PurePosixPath(rel).suffix:
+                raise PathRefused(f"only Markdown pages: {path!r}")
+            rel += ".md"
+        if not is_safe_relative_path(rel):
+            raise PathRefused(f"unsafe wiki path: {path!r}")
+        full = (self.dir / rel).resolve()
+        if not full.is_relative_to(self.dir.resolve()):
+            raise PathRefused(f"path leaves the wiki: {path!r}")
+        return rel, full
+
+    def writable(self, rel: str) -> bool:
+        return any(rel.startswith(p) for p in self.config.writable_prefixes)
+
+    # --- API ----------------------------------------------------------------------------
+
+    async def read(self, path: str) -> tuple[str, str] | None:
+        rel, full = self._page(path)
+        async with self._lock:
+            await asyncio.to_thread(self._pull)
+            if not full.is_file():
+                return None
+            return rel, full.read_text(encoding="utf-8", errors="replace")[:MAX_PAGE_BYTES]
+
+    async def list_pages(self, prefix: str = "") -> list[str]:
+        if prefix and not is_safe_relative_path(prefix.rstrip("/")):
+            raise PathRefused(f"unsafe prefix: {prefix!r}")
+        async with self._lock:
+            await asyncio.to_thread(self._pull)
+            out = self._git("ls-files", "-z", "--", f"{prefix}*.md" if prefix else "*.md")
+        return sorted(p for p in out.split("\0") if p and is_safe_relative_path(p))
+
+    async def search(self, query: str, limit: int = 30) -> list[tuple[str, str]]:
+        needle = query.strip().lower()
+        if not needle:
+            return []
+        hits: list[tuple[str, str]] = []
+        for rel in await self.list_pages():
+            text = (self.dir / rel).read_text(encoding="utf-8", errors="replace")
+            for line in text.splitlines():
+                if needle in line.lower():
+                    hits.append((rel, line.strip()[:300]))
+                    if len(hits) >= limit:
+                        return hits
+        return hits
+
+    async def write(self, path: str, content: str, message: str | None) -> str:
+        rel, full = self._page(path)
+        if not self.writable(rel):
+            raise PathRefused(f"the brain may not write {rel!r}")
+        if len(content.encode()) > MAX_PAGE_BYTES:
+            raise PathRefused("page too large")
+        async with self._lock:
+            await asyncio.to_thread(self._pull, True)
+            full.parent.mkdir(parents=True, exist_ok=True)
+            full.write_text(content if content.endswith("\n") else content + "\n",
+                            encoding="utf-8")
+            await asyncio.to_thread(self._commit_and_push, rel, message or f"Update {rel}")
+        return rel
+
+    async def append(self, path: str, text: str, message: str | None) -> str:
+        rel, full = self._page(path)
+        if not self.writable(rel):
+            raise PathRefused(f"the brain may not write {rel!r}")
+        async with self._lock:
+            await asyncio.to_thread(self._pull, True)
+            existing = full.read_text(encoding="utf-8") if full.is_file() else ""
+            if existing and not existing.endswith("\n"):
+                existing += "\n"
+            new = existing + text.rstrip("\n") + "\n"
+            if len(new.encode()) > MAX_PAGE_BYTES:
+                raise PathRefused("page too large")
+            full.parent.mkdir(parents=True, exist_ok=True)
+            full.write_text(new, encoding="utf-8")
+            await asyncio.to_thread(self._commit_and_push, rel, message or f"Add to {rel}")
+        return rel

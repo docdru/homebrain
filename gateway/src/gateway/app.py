@@ -1,0 +1,309 @@
+"""The gateway's HTTP API. Only the routes below exist; everything else is a 404."""
+
+import logging
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import Body, FastAPI, HTTPException, Query
+from homebrain_contracts import (
+    Capabilities,
+    EventsResponse,
+    FileEntry,
+    FileList,
+    FileText,
+    FileTextWrite,
+    Inbox,
+    OutboundMessage,
+    OwnEventCreate,
+    OwnEventCreated,
+    WikiAppend,
+    WikiHit,
+    WikiList,
+    WikiPage,
+    WikiPageWrite,
+    WikiSearchResult,
+)
+
+from .audit import AuditLog
+from .config import AccessConfig, Secrets
+from .connectors.caldav import CalendarConnector, OwnCalendarWriter, WriteRefused
+from .connectors.seafile import FilePathRefused, FilesError, SeafileConnector
+from .connectors.signal import SendRefused, SignalConnector
+from .connectors.wiki import PathRefused, WikiConnector, WikiError
+
+log = logging.getLogger(__name__)
+
+MAX_RANGE = timedelta(days=62)
+LLM_FIELDS = {"model", "messages", "temperature", "max_tokens", "response_format", "top_p",
+              "seed", "stop"}
+
+
+def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
+               transport: httpx.AsyncBaseTransport | None = None,
+               listen_signal: bool = True) -> FastAPI:
+    audit = AuditLog(data_dir / "audit" / "audit.jsonl")
+    calendars = CalendarConnector(config, secrets, transport)
+    own_calendar = (OwnCalendarWriter(config, secrets, data_dir / "calendar", transport)
+                    if config.own_calendar else None)
+    wiki = WikiConnector(config, secrets, data_dir / "wiki") if config.wiki else None
+    files = SeafileConnector(config, secrets, transport) if config.files else None
+    signal = (SignalConnector(config.signal, data_dir / "signal", audit, transport)
+              if config.signal else None)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):  # type: ignore[no-untyped-def]
+        if signal and listen_signal:
+            signal.start()
+        yield
+        if signal:
+            await signal.stop()
+
+    app = FastAPI(title="Home Brain gateway", lifespan=lifespan, docs_url=None, redoc_url=None,
+                  openapi_url=None)
+    app.state.signal = signal
+
+    def deny(action: str, status: int, reason: str, **detail: object) -> HTTPException:
+        audit.record(action, False, reason=reason, **detail)
+        return HTTPException(status_code=status, detail=reason)
+
+    def upstream_failed(action: str, exc: Exception) -> HTTPException:
+        audit.record(action, False, reason="upstream error", error=type(exc).__name__)
+        log.warning("%s failed: %s", action, exc)
+        return HTTPException(status_code=502, detail=f"{action}: upstream error")
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/v1/capabilities")
+    async def capabilities() -> Capabilities:
+        return Capabilities(
+            calendars=list(calendars.calendars),
+            own_calendar=config.own_calendar.id if config.own_calendar else None,
+            wiki=wiki is not None,
+            wiki_writable_prefixes=config.wiki.writable_prefixes if config.wiki else [],
+            files=files is not None,
+            files_writable_dirs=config.files.writable_dirs if config.files else [],
+            messaging=signal is not None,
+            llm_models=config.llm.models if config.llm else [],
+        )
+
+    # --- calendar -----------------------------------------------------------------------
+
+    @app.get("/v1/calendar/events")
+    async def events(start: datetime, end: datetime,
+                     calendars_: str | None = Query(default=None, alias="calendars"),
+                     ) -> EventsResponse:
+        action = "calendar.read"
+        if start.tzinfo is None or end.tzinfo is None:
+            raise deny(action, 400, "start and end need a time zone")
+        if end <= start or end - start > MAX_RANGE:
+            raise deny(action, 400, "range must be positive and at most 62 days")
+        ids = calendars_.split(",") if calendars_ else list(calendars.calendars)
+        unknown = [i for i in ids if i not in calendars.calendars]
+        if unknown:
+            raise deny(action, 403, "unknown calendar", calendars=unknown)
+        try:
+            result = await calendars.events(ids, start, end)
+        except Exception as exc:  # noqa: BLE001
+            raise upstream_failed(action, exc) from exc
+        audit.record(action, True, calendars=ids, count=len(result))
+        return EventsResponse(events=result)
+
+    # --- the brain's own calendar -------------------------------------------------------
+
+    def need_own(action: str) -> OwnCalendarWriter:
+        if own_calendar is None:
+            raise deny(action, 404, "no own calendar configured")
+        return own_calendar
+
+    @app.post("/v1/own-calendar/events")
+    async def own_create(body: OwnEventCreate) -> OwnEventCreated:
+        action = "own_calendar.create"
+        writer = need_own(action)
+        try:
+            uid = await writer.create(body)
+        except WriteRefused as exc:
+            raise deny(action, 429, str(exc)) from exc
+        except ValueError as exc:
+            raise deny(action, 400, str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise upstream_failed(action, exc) from exc
+        audit.record(action, True, uid=uid)
+        return OwnEventCreated(uid=uid)
+
+    @app.delete("/v1/own-calendar/events/{uid}")
+    async def own_delete(uid: str) -> dict[str, str]:
+        action = "own_calendar.delete"
+        writer = need_own(action)
+        try:
+            found = await writer.delete(uid)
+        except WriteRefused as exc:
+            raise deny(action, 403, str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise upstream_failed(action, exc) from exc
+        if not found:
+            raise HTTPException(404, "no such event")
+        audit.record(action, True, uid=uid)
+        return {"status": "deleted"}
+
+    # --- wiki ---------------------------------------------------------------------------
+
+    def need_wiki(action: str) -> WikiConnector:
+        if wiki is None:
+            raise deny(action, 404, "no wiki configured")
+        return wiki
+
+    @app.get("/v1/wiki/list")
+    async def wiki_list(prefix: str = "") -> WikiList:
+        w = need_wiki("wiki.list")
+        try:
+            paths = await w.list_pages(prefix)
+        except PathRefused as exc:
+            raise deny("wiki.list", 403, str(exc)) from exc
+        except WikiError as exc:
+            raise upstream_failed("wiki.list", exc) from exc
+        audit.record("wiki.list", True, count=len(paths))
+        return WikiList(paths=paths)
+
+    @app.get("/v1/wiki/search")
+    async def wiki_search(q: str = Query(min_length=2, max_length=200)) -> WikiSearchResult:
+        w = need_wiki("wiki.search")
+        try:
+            hits = await w.search(q)
+        except WikiError as exc:
+            raise upstream_failed("wiki.search", exc) from exc
+        audit.record("wiki.search", True, count=len(hits))
+        return WikiSearchResult(hits=[WikiHit(path=p, line=line) for p, line in hits])
+
+    @app.get("/v1/wiki/pages/{path:path}")
+    async def wiki_read(path: str) -> WikiPage:
+        w = need_wiki("wiki.read")
+        try:
+            found = await w.read(path)
+        except PathRefused as exc:
+            raise deny("wiki.read", 403, str(exc)) from exc
+        except WikiError as exc:
+            raise upstream_failed("wiki.read", exc) from exc
+        if found is None:
+            raise HTTPException(404, "no such page")
+        audit.record("wiki.read", True, path=found[0])
+        return WikiPage(path=found[0], content=found[1])
+
+    @app.put("/v1/wiki/pages/{path:path}")
+    async def wiki_write(path: str, body: WikiPageWrite) -> WikiPage:
+        w = need_wiki("wiki.write")
+        try:
+            rel = await w.write(path, body.content, body.message)
+        except PathRefused as exc:
+            raise deny("wiki.write", 403, str(exc), path=path) from exc
+        except WikiError as exc:
+            raise upstream_failed("wiki.write", exc) from exc
+        audit.record("wiki.write", True, path=rel)
+        return WikiPage(path=rel, content=body.content)
+
+    @app.post("/v1/wiki/append/{path:path}")
+    async def wiki_append(path: str, body: WikiAppend) -> dict[str, str]:
+        w = need_wiki("wiki.append")
+        try:
+            rel = await w.append(path, body.text, body.message)
+        except PathRefused as exc:
+            raise deny("wiki.append", 403, str(exc), path=path) from exc
+        except WikiError as exc:
+            raise upstream_failed("wiki.append", exc) from exc
+        audit.record("wiki.append", True, path=rel)
+        return {"path": rel}
+
+    # --- files --------------------------------------------------------------------------
+
+    def need_files(action: str) -> SeafileConnector:
+        if files is None:
+            raise deny(action, 404, "no files configured")
+        return files
+
+    @app.get("/v1/files/list")
+    async def files_list(dir: str = "/") -> FileList:  # noqa: A002
+        f = need_files("files.list")
+        try:
+            entries = await f.list_dir(dir)
+        except FilePathRefused as exc:
+            raise deny("files.list", 403, str(exc)) from exc
+        except (FilesError, httpx.HTTPError) as exc:
+            raise upstream_failed("files.list", exc) from exc
+        audit.record("files.list", True, count=len(entries))
+        return FileList(entries=[FileEntry.model_validate(e) for e in entries])
+
+    @app.get("/v1/files/text")
+    async def files_read(path: str) -> FileText:
+        f = need_files("files.read")
+        try:
+            p, text, truncated, extracted = await f.read_text(path)
+        except FilePathRefused as exc:
+            raise deny("files.read", 403, str(exc)) from exc
+        except (FilesError, httpx.HTTPError) as exc:
+            raise upstream_failed("files.read", exc) from exc
+        audit.record("files.read", True, path=p)
+        return FileText(path=p, text=text, truncated=truncated, extracted=extracted)
+
+    @app.put("/v1/files/text")
+    async def files_write(path: str, body: FileTextWrite) -> dict[str, str]:
+        f = need_files("files.write")
+        if len(body.text.encode()) > 1024 * 1024:
+            raise deny("files.write", 413, "file too large")
+        try:
+            p = await f.write_text(path, body.text)
+        except FilePathRefused as exc:
+            raise deny("files.write", 403, str(exc), path=path) from exc
+        except (FilesError, httpx.HTTPError) as exc:
+            raise upstream_failed("files.write", exc) from exc
+        audit.record("files.write", True, path=p)
+        return {"path": p}
+
+    # --- messages -----------------------------------------------------------------------
+
+    @app.get("/v1/messages/inbox")
+    async def inbox(after: int = 0) -> Inbox:
+        if signal is None:
+            raise deny("messages.inbox", 404, "no messaging configured")
+        return Inbox(messages=signal.messages_after(after))
+
+    @app.post("/v1/messages")
+    async def send(body: OutboundMessage) -> dict[str, str]:
+        if signal is None:
+            raise deny("messages.send", 404, "no messaging configured")
+        try:
+            await signal.send_to_group(body.text)
+        except SendRefused as exc:
+            raise deny("messages.send", 429, str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise upstream_failed("messages.send", exc) from exc
+        audit.record("messages.send", True, chars=len(body.text))
+        return {"status": "sent"}
+
+    # --- model --------------------------------------------------------------------------
+
+    @app.post("/v1/llm/chat/completions")
+    async def llm(body: dict[str, Any] = Body(...)) -> dict[str, Any]:  # noqa: B008
+        action = "llm.chat"
+        if config.llm is None:
+            raise deny(action, 404, "no model configured")
+        model = body.get("model")
+        if model not in config.llm.models:
+            raise deny(action, 403, "model not allowed", model=str(model)[:80])
+        payload = {k: v for k, v in body.items() if k in LLM_FIELDS}
+        payload["stream"] = False
+        try:
+            async with httpx.AsyncClient(timeout=config.llm.timeout_seconds,
+                                         transport=transport) as http:
+                resp = await http.post(f"{config.llm.url.rstrip('/')}/v1/chat/completions",
+                                       json=payload)
+            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise upstream_failed(action, exc) from exc
+        audit.record(action, True, model=model)
+        return resp.json()
+
+    return app

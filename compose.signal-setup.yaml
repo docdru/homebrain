@@ -1,0 +1,9 @@
+# Only while registering the brain's Signal number (see docs/setup-signal.md):
+#   docker compose -f compose.yaml -f compose.signal-setup.yaml up -d signal
+# The API is then reachable from this computer only, at http://127.0.0.1:8080.
+services:
+  signal:
+    environment:
+      MODE: normal
+    ports:
+      - "127.0.0.1:8080:8080"

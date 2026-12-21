@@ -1,0 +1,149 @@
+"""Signal through signal-cli-rest-api in json-rpc mode.
+
+Sending goes only to the family group, with a daily cap. Receiving keeps only text messages
+that allowlisted family members post in that group; everything else is dropped.
+"""
+
+import asyncio
+import base64
+import json
+import logging
+import time
+from collections import deque
+from datetime import date
+from pathlib import Path
+from urllib.parse import quote
+
+import httpx
+import websockets
+from homebrain_contracts import InboundMessage
+
+from ..audit import AuditLog
+from ..config import SignalConfig
+from ..http import client
+
+log = logging.getLogger(__name__)
+
+
+class SendRefused(Exception):
+    pass
+
+
+def internal_group_id(group_id: str) -> str:
+    """signal-cli-rest-api ids are 'group.' + base64 of the internal id that envelopes carry."""
+    if not group_id.startswith("group."):
+        raise ValueError("group_id must start with 'group.'")
+    return base64.b64decode(group_id.removeprefix("group.")).decode()
+
+
+class SignalConnector:
+    def __init__(self, config: SignalConfig, state_dir: Path, audit: AuditLog,
+                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self.config = config
+        self.audit = audit
+        self.transport = transport
+        self.base = config.url.rstrip("/")
+        self.group_internal = internal_group_id(config.group_id)
+        self.state_file = state_dir / "signal-sent.json"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        self.inbox: deque[InboundMessage] = deque(maxlen=500)
+        # Ids grow across restarts, so the brain's 'after' cursor never skips new messages.
+        self._next_id = int(time.time() * 1000)
+        self._task: asyncio.Task[None] | None = None
+
+    # --- sending ------------------------------------------------------------------------
+
+    def _sent_today(self) -> int:
+        try:
+            data = json.loads(self.state_file.read_text())
+        except (OSError, ValueError):
+            return 0
+        return int(data.get("count", 0)) if data.get("date") == date.today().isoformat() else 0
+
+    def _bump(self, count: int) -> None:
+        self.state_file.write_text(json.dumps({"date": date.today().isoformat(),
+                                               "count": count}))
+
+    async def send_to_group(self, text: str) -> None:
+        sent = self._sent_today()
+        if sent >= self.config.max_per_day:
+            raise SendRefused("daily message limit reached")
+        async with client(transport=self.transport) as http:
+            resp = await http.post(f"{self.base}/v2/send", json={
+                "message": text,
+                "number": self.config.number,
+                "recipients": [self.config.group_id],
+            })
+        if resp.status_code >= 400:
+            raise httpx.HTTPStatusError(f"signal send: HTTP {resp.status_code}",
+                                        request=resp.request, response=resp)
+        self._bump(sent + 1)
+
+    # --- receiving ----------------------------------------------------------------------
+
+    def accept(self, payload: dict[str, object]) -> InboundMessage | None:
+        """Turn one envelope into a message, or None when it must be dropped."""
+        env = payload.get("envelope")
+        if not isinstance(env, dict):
+            return None
+        data = env.get("dataMessage")
+        if not isinstance(data, dict):
+            return None
+        text = data.get("message")
+        if not isinstance(text, str) or not text.strip():
+            return None
+        sender = env.get("sourceNumber") or env.get("source")
+        group = data.get("groupInfo")
+        group_id = group.get("groupId") if isinstance(group, dict) else None
+        if sender not in self.config.senders:
+            self.audit.record("signal.receive", False, reason="unknown sender")
+            return None
+        if group_id != self.group_internal:
+            self.audit.record("signal.receive", False, reason="not the family group")
+            return None
+        msg = InboundMessage(id=self._next_id, sender=self.config.senders[str(sender)],
+                             text=text.strip()[:4000],
+                             timestamp=int(env.get("timestamp") or time.time() * 1000),
+                             in_group=True)
+        self._next_id += 1
+        self.inbox.append(msg)
+        self.audit.record("signal.receive", True, id=msg.id)
+        return msg
+
+    def messages_after(self, after: int) -> list[InboundMessage]:
+        return [m for m in self.inbox if m.id > after]
+
+    async def _listen(self) -> None:
+        ws_base = self.base.replace("http://", "ws://", 1).replace("https://", "wss://", 1)
+        url = f"{ws_base}/v1/receive/{quote(self.config.number)}"
+        delay = 1.0
+        while True:
+            try:
+                async with websockets.connect(url, max_size=2**20) as ws:
+                    delay = 1.0
+                    async for raw in ws:
+                        try:
+                            payload = json.loads(raw)
+                        except ValueError:
+                            continue
+                        if isinstance(payload, dict):
+                            self.accept(payload)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - keep listening whatever happens
+                log.warning("signal receive: %s; retrying in %.0fs", type(exc).__name__, delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60)
+
+    def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.create_task(self._listen())
+
+    async def stop(self) -> None:
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None

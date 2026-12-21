@@ -1,0 +1,58 @@
+# Copy to config/access.yaml (git-ignored) and fill in. Anything not listed here is denied.
+# Credentials are never written here: each `credential` names a file in secrets/.
+# ${NAME} is replaced from the gateway's environment.
+
+# Only if your reverse proxy asks Authelia with the HeaderProxyAuthorization strategy
+# (see docs/setup-accounts.md). Services marked behind_authelia then get the brain's
+# Authelia login in Proxy-Authorization.
+# authelia:
+#   credential: authelia
+
+calendars:
+  # Read only. The gateway's CalDAV client cannot send writes.
+  - id: family
+    url: https://dav.example.org/caldav/principal/family/family/   # the collection URL
+    credential: rustical
+    hide_fields: [description]       # never leaves the gateway
+    behind_authelia: false
+
+own_calendar:
+  # The brain's own calendar: the only calendar it may write to (reminders). Created by the
+  # brain's RustiCal user and shared with the family so their phones show it.
+  id: brain
+  url: https://dav.example.org/caldav/principal/homebrain/reminders/
+  credential: rustical
+  behind_authelia: false
+  max_new_per_day: 20
+
+wiki:
+  # The brain's own GitQuire wiki repository on Forgejo. The brain pushes as its own Forgejo
+  # user (signed up through Authelia), with an access token limited to this repository.
+  repo: https://git.example.org/family/homebrain-wiki.git
+  branch: main
+  credential: forgejo                # secrets/forgejo: homebrain:<access token>
+  behind_authelia: false
+  author_name: Home Brain
+  author_email: homebrain@noreply.git.example.org   # Forgejo's no-reply address for the user
+  writable_prefixes: [Briefs/, Notes/, Todos/]
+
+files:
+  # The brain's own Seafile library, shared with the family.
+  url: https://files.example.org
+  credential: seafile
+  library: 00000000-0000-0000-0000-000000000000
+  writable_dirs: ["/Brain/"]
+  behind_authelia: false
+
+signal:
+  url: http://signal:8080
+  number: "+490000000000"            # the brain's own number (second SIM)
+  group_id: "group.AAAA…"            # from GET /v1/groups/<number>, see docs/setup-signal.md
+  senders:                           # only these people are listened to
+    "+490000000001": Parent A
+    "+490000000002": Parent B
+  max_per_day: 30
+
+llm:
+  url: ${OLLAMA_URL}
+  models: [qwen3.5:9b]
