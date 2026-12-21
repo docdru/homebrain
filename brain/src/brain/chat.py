@@ -105,14 +105,12 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
             if text:
                 open_todos.extend(t for t in todo_mod.parse(page, text) if not t.done)
         try:
-            open_todos.extend((await shared_todos.collect(gw, settings))[0])
+            open_todos.extend(await shared_todos.open_items(gw))
         except Exception as exc:  # noqa: BLE001
             log.warning("shared todos: %s", exc)
         if not open_todos:
             return "No open todos."
-        lines = [f"• {t.text}" + (f" ({t.page.removesuffix('.md')})"
-                                  if shared_todos.is_shared(t.page) else "")
-                 for t in open_todos[:20]]
+        lines = [f"• {t.text}{shared_todos.where(t)}" for t in open_todos[:20]]
         if len(open_todos) > 20:
             lines.append(f"… and {len(open_todos) - 20} more")
         return "Open todos:\n" + "\n".join(lines)
@@ -133,10 +131,20 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
     notes = await gw.wiki_page(settings.notes_page) or ""
     recent_notes = "\n".join(notes.strip().splitlines()[-20:])
     wiki_lines = await wikisearch.context(gw, cmd.text)
+    try:
+        checklist = shared_todos.for_question(await shared_todos.open_items(gw),
+                                              wikisearch.terms(cmd.text))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("shared todos: %s", exc)
+        checklist = []
     context = (f"Now: {now:%A %d %B %Y %H:%M}\n\n{render(facts, settings.tz, days=7)}\n\n"
                f"Recent notes:\n{recent_notes or '- none'}\n\n"
                "Matching lines from the wikis ([own] is yours, others are the family's):\n"
-               + ("\n".join(f"- {line}" for line in wiki_lines) or "- none"))
+               + ("\n".join(f"- {line}" for line in wiki_lines) or "- none")
+               + "\n\nOpen checklist items in the family's wikis (mention only those that fit "
+               "the question):\n"
+               + ("\n".join(f"- {t.text}{shared_todos.where(t)}" for t in checklist)
+                  or "- none"))
     return await llm.text(QUESTION_SYSTEM.format(name=settings.name),
                           f"Facts:\n{context}\n\nQuestion from {msg.sender}: {cmd.text}",
                           max_tokens=400)

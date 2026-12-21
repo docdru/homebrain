@@ -2,6 +2,7 @@ from dataclasses import replace
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
+from brain.facts import gather, render
 from brain.settings import _choice
 from homebrain_contracts import InboundMessage
 
@@ -19,29 +20,36 @@ def msg(text):
     return InboundMessage(id=1, sender="Alex", text=text, timestamp=0, in_group=True)
 
 
-async def test_lists_only_named_pages_but_due_items_from_anywhere(fake, gw, settings):
+async def test_all_open_items_and_due_ones(fake, gw, settings):
     fake.shared_pages["family"] = FAMILY
-    settings = replace(settings, shared_todo_pages=["family:Lists/"])
-    listed, due = await shared_todos.collect(gw, settings)
-    assert [t.text for t in listed] == ["Pack passports"]
+    items = await shared_todos.open_items(gw)
+    assert [t.text for t in items] == ["Pack passports", "Prune roses", "Buy seeds",
+                                       "Forgotten thing"]
+    due = await shared_todos.due_items(gw, settings)
     assert [t.text for t in due] == ["Prune roses"]
     assert due[0].page == "family:Projects/Garden.md"
+    assert await shared_todos.due_items(gw, replace(settings, shared_due="off")) == []
 
 
-async def test_nothing_listed_by_default(fake, gw, settings):
+async def test_undated_items_stay_out_of_the_brief(fake, gw, llm, settings, store):
     fake.shared_pages["family"] = FAMILY
-    listed, due = await shared_todos.collect(gw, settings)
-    assert listed == [] and len(due) == 1
-    _, due = await shared_todos.collect(gw, replace(settings, shared_due="off"))
-    assert due == []
+    facts = await gather(gw, llm, settings, store, NOW.date(), with_documents=False)
+    text = render(facts, settings.tz)
+    assert "Prune roses" in text and "Pack passports" not in text
 
 
-async def test_todos_command_names_the_shared_page(fake, gw, llm, settings, store):
+async def test_todos_command_lists_them_with_their_page(fake, gw, llm, settings, store):
     fake.shared_pages["family"] = FAMILY
-    settings = replace(settings, shared_todo_pages=["Lists/"])
     reply = await chat.handle(msg("todos"), gw, llm, settings, store)
-    assert "Pack passports (family:Lists/Trip)" in reply
-    assert "Forgotten" not in reply
+    assert "Pack passports (family:Lists/Trip)" in reply and "Buy seeds" in reply
+
+
+async def test_question_gets_fitting_items_first(fake, gw, llm, settings, store):
+    fake.shared_pages["family"] = FAMILY
+    await chat.handle(msg("Brain, what's left for the trip?"), gw, llm, settings, store)
+    prompt = fake.llm_calls[-1]["messages"][1]["content"]
+    section = prompt.split("Open checklist items")[1]
+    assert section.index("Pack passports") < section.index("Buy seeds")
 
 
 async def test_shared_due_items_are_pinged_but_not_cancelled(fake, gw, llm, settings, store):
@@ -57,4 +65,4 @@ async def test_shared_due_items_are_pinged_but_not_cancelled(fake, gw, llm, sett
 def test_shared_due_setting_is_checked():
     import pytest
     with pytest.raises(ValueError):
-        _choice("sometimes", {"all", "listed", "off"})
+        _choice("sometimes", {"all", "off"})
