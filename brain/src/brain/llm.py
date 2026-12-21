@@ -15,13 +15,17 @@ class LlmError(Exception):
 
 
 class Llm:
-    def __init__(self, gateway: Gateway, model: str, reasoning: str = "none") -> None:
+    def __init__(self, gateway: Gateway, model: str, reasoning: str = "",
+                 think_tokens: int = 4096) -> None:
         self.gateway = gateway
         self.model = model
         self.reasoning = reasoning
+        # Ollama counts thinking against max_tokens, so a thinking model gets extra room.
+        self.think_tokens = 0 if reasoning == "none" else think_tokens
 
-    def _request(self, **fields: object) -> dict[str, object]:
-        body: dict[str, object] = {"model": self.model, **fields}
+    def _request(self, max_tokens: int, **fields: object) -> dict[str, object]:
+        body: dict[str, object] = {"model": self.model, **fields,
+                                   "max_tokens": max_tokens + self.think_tokens}
         if self.reasoning:
             body["reasoning_effort"] = self.reasoning
         return body
@@ -42,7 +46,8 @@ class Llm:
         if not text:
             if message.get("reasoning"):
                 raise LlmError("empty model response: the model used its whole token budget "
-                               "for thinking (set BRAIN_REASONING=none)")
+                               "for thinking (raise BRAIN_THINK_TOKENS, or set "
+                               "BRAIN_REASONING=none)")
             raise LlmError("empty model response")
         return text
 
