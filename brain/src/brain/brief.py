@@ -4,6 +4,7 @@ import logging
 from dataclasses import dataclass
 from datetime import date
 
+from . import conventions, people
 from .facts import Facts, gather, render
 from .gateway_client import Gateway
 from .llm import Llm, LlmError
@@ -40,7 +41,8 @@ async def compose(gw: Gateway, llm: Llm, settings: Settings, store: Store, day: 
     facts = await gather(gw, llm, settings, store, day)
     facts_text = render(facts, settings.tz)
     try:
-        text = await llm.text(BRIEF_SYSTEM, f"Facts:\n{facts_text}")
+        known = conventions.for_prompt(await conventions.load(gw, settings))
+        text = await llm.text(BRIEF_SYSTEM, f"Facts:\n{facts_text}{known}")
         if len(text) > MAX_BRIEF_CHARS:
             raise LlmError("brief too long")
         used_model = True
@@ -77,6 +79,6 @@ async def deliver(gw: Gateway, settings: Settings, store: Store, brief: Brief,
     except Exception as exc:  # noqa: BLE001 - the message matters more than the page
         log.warning("could not save brief page: %s", exc)
     if send:
-        await gw.send(brief.text)
+        await gw.send(people.to_display(brief.text, settings.people))
     for doc in brief.facts.documents:
         store.mark_file(doc.path, doc.mtime)
