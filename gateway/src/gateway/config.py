@@ -111,8 +111,25 @@ class SignalConfig(Strict):
     number: str
     # Group id as signal-cli-rest-api lists it ("group.…"). The only recipient.
     group_id: str
-    # Allowed senders: number -> display name. Everyone else is dropped.
+    # Allowed senders -> display name. Everyone else is dropped. Use the account's ACI (the
+    # UUID that GET /v1/groups lists as a member) and/or the phone number: with Signal's
+    # phone number privacy, incoming messages often carry only the UUID.
     senders: dict[str, str]
+
+    @field_validator("senders")
+    @classmethod
+    def _sender_ids(cls, value: dict[str, str]) -> dict[str, str]:
+        out = {}
+        for key, name in value.items():
+            k = key.strip()
+            if re.fullmatch(r"\+[1-9]\d{6,15}", k):
+                out[k] = name
+            elif re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+                              r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", k):
+                out[k.lower()] = name
+            else:
+                raise ValueError(f"sender must be a +phone number or a UUID: {key!r}")
+        return out
     max_per_day: int = Field(default=30, ge=1, le=500)
 
 
