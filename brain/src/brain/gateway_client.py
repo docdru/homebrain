@@ -82,8 +82,10 @@ class Gateway:
         return Inbox.model_validate((await self._get("/v1/messages/inbox", after=after)).json()
                                     ).messages
 
-    async def send(self, text: str) -> None:
-        resp = await self.http.post("/v1/messages", json={"text": text})
+    async def send(self, text: str, to: str | None = None) -> None:
+        """To the family group, or privately to one family member (their display name)."""
+        resp = await self.http.post("/v1/messages",
+                                    json={"text": text} | ({"to": to} if to else {}))
         resp.raise_for_status()
 
     async def chat(self, payload: dict[str, object]) -> dict[str, object]:

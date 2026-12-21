@@ -89,3 +89,22 @@ async def test_runner_handles_chat_and_moves_the_cursor(fake, gw, settings, stor
     await runner.tick_chat()
     assert fake.sent == ["Added to Todos/Family."]
     assert store.get("inbox_after") == "11"
+
+
+async def test_private_messages_get_private_answers_without_the_name(fake, gw, settings,
+                                                                    store):
+    fake.inbox = [{"id": 20, "sender": "Sam", "text": "todo: tickets", "timestamp": 0,
+                   "in_group": False, "sender_id": "s-sam"},
+                  {"id": 21, "sender": "Sam", "text": "what's on tomorrow?", "timestamp": 0,
+                   "in_group": False, "sender_id": "s-sam"},
+                  {"id": 22, "sender": "Sam", "text": "remind me later", "timestamp": 0,
+                   "in_group": False, "sender_id": "s-sam"}]
+    fake.llm_replies = ["Nothing much."]
+    await Runner(settings, gw, store).tick_chat()
+    assert fake.sent == []
+    # "remind me later" without a colon is a question to the model, not a reminder.
+    assert fake.sent_private == [("s-sam", "Added to Todos/Family."),
+                                 ("s-sam", "Nothing much."), ("s-sam", "ok")]
+    assert "Notes/Reminders.md" not in fake.pages
+    assert "private Signal chat" in fake.llm_calls[-1]["messages"][0]["content"]
+    assert "- [ ] tickets" in fake.pages["Todos/Family.md"]

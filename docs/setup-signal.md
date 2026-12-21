@@ -57,3 +57,11 @@ whom, have each person write in the group and look at `sourceUuid` in
 
 Only messages from the listed `senders`, in that group, reach the brain. It only ever posts to
 that group, at most `max_per_day` messages a day.
+
+## Private chats
+
+Anyone listed under `senders` can also message the brain's number directly. It answers in that
+chat only, and needs no name prefix there ("what's on tomorrow?"). It sees the same data as in
+the group, and what it does is the same: `todo:` and `note:` go to the family pages, and
+reminders are posted in the family group. Set `direct_messages: false` in `access.yaml` to turn
+private chats off. Messages from people not listed are dropped, in the group and 1:1.
