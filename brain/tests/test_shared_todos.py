@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import datetime, time
+from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 from brain.facts import gather, render
@@ -13,6 +13,8 @@ FAMILY = {
     "Lists/Trip.md": "- [ ] Pack passports\n- [x] Book hotel\n",
     "Projects/Garden.md": "- [ ] Prune roses due: 2026-12-21\n- [ ] Buy seeds\n",
     "Old/2019.md": "- [ ] Forgotten thing\n",
+    "Lists/Ski.md": "# Ski\n- [ ] Wax the skis\n- [ ] Helmets\n"
+                    "<!-- relevant from mid-January -->\n",
 }
 
 
@@ -24,7 +26,7 @@ async def test_all_open_items_and_due_ones(fake, gw, settings):
     fake.shared_pages["family"] = FAMILY
     items = await shared_todos.open_items(gw)
     assert [t.text for t in items] == ["Pack passports", "Prune roses", "Buy seeds",
-                                       "Forgotten thing"]
+                                       "Forgotten thing", "Wax the skis", "Helmets"]
     due = await shared_todos.due_items(gw, settings)
     assert [t.text for t in due] == ["Prune roses"]
     assert due[0].page == "family:Projects/Garden.md"
@@ -66,3 +68,30 @@ def test_shared_due_setting_is_checked():
     import pytest
     with pytest.raises(ValueError):
         _choice("sometimes", {"all", "off"})
+
+
+async def test_commented_list_joins_the_brief_only_when_relevant(fake, gw, llm, settings,
+                                                                 store):
+    fake.shared_pages["family"] = FAMILY
+    fake.llm_replies = ['{"relevant": false}']
+    facts = await gather(gw, llm, settings, store, NOW.date(), with_documents=True)
+    assert facts.checklists == []
+    asked = len(fake.llm_calls)
+    assert "mid-January" in fake.llm_calls[-1]["messages"][1]["content"]
+    # Same note, same day: decided once.
+    await gather(gw, llm, settings, store, NOW.date(), with_documents=True)
+    assert not any("mid-January" in c["messages"][1]["content"]
+                   for c in fake.llm_calls[asked:])
+    later = date(2027, 1, 15)
+    fake.llm_replies = ['{"relevant": true}']
+    facts = await gather(gw, llm, settings, store, later, with_documents=True)
+    text = render(facts, settings.tz)
+    assert "Checklist family:Lists/Ski (relevant now: relevant from mid-January)" in text
+    assert "- Wax the skis" in text and "Pack passports" not in text
+
+
+async def test_question_sees_the_note(fake, gw, llm, settings, store):
+    fake.shared_pages["family"] = FAMILY
+    await chat.handle(msg("Brain, what do we need for skiing?"), gw, llm, settings, store)
+    prompt = fake.llm_calls[-1]["messages"][1]["content"]
+    assert "Wax the skis (family:Lists/Ski) [note on the list: relevant from mid-January]" in prompt

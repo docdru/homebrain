@@ -9,6 +9,7 @@ from homebrain_contracts import Event
 from pydantic import BaseModel, Field
 
 from . import reminders as reminders_mod
+from . import shared_todos
 from . import todos as todo_mod
 from .gateway_client import Gateway
 from .llm import Llm, LlmError
@@ -40,6 +41,8 @@ class Facts:
     open_todos: list[todo_mod.Todo] = field(default_factory=list)
     reminders: list[todo_mod.Todo] = field(default_factory=list)
     documents: list[Document] = field(default_factory=list)
+    # Family wiki checklists whose comment says they matter now.
+    checklists: list[shared_todos.Checklist] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
 
@@ -84,6 +87,11 @@ async def gather(gw: Gateway, llm: Llm, settings: Settings, store: Store, day: d
     except Exception as exc:  # noqa: BLE001
         log.warning("reminders: %s", exc)
         facts.problems.append("reminders unavailable")
+    if with_documents:
+        try:
+            facts.checklists = await shared_todos.relevant_today(gw, llm, store, day)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("shared checklists: %s", exc)
     if with_documents and settings.files_inbox:
         facts.documents = await new_documents(gw, llm, settings, store, facts)
     return facts
@@ -176,6 +184,12 @@ def render(facts: Facts, tz: ZoneInfo, days: int = 2) -> str:
     lines.extend(f"- {t.text}" for t in facts.open_todos[:15])
     if len(facts.open_todos) > 15:
         lines.append(f"- … and {len(facts.open_todos) - 15} more")
+    for cl in facts.checklists:
+        lines.append("")
+        lines.append(f"Checklist {cl.name} (relevant now: {'; '.join(cl.notes)}):")
+        lines.extend(f"- {i.text}" for i in cl.items[:10])
+        if len(cl.items) > 10:
+            lines.append(f"- … and {len(cl.items) - 10} more")
     if facts.documents:
         lines.append("")
         lines.append("New documents in the shared inbox:")

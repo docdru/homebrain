@@ -215,8 +215,8 @@ def test_shared_wiki_is_readable(api):
     assert hits[0]["path"] == "Haushalt/Müllabfuhr.md"
     assert api.get("/v1/shared-wikis/other/list").status_code == 404
     tasks = api.get("/v1/shared-wikis/family/tasks").json()["hits"]
-    assert tasks == [{"path": "Haushalt/Müllabfuhr.md",
-                      "line": "- [ ] Tonne putzen due: 2026-12-23"}]
+    assert [t["line"] for t in tasks] == ["<!-- relevant from mid-January -->",
+                                          "- [ ] Tonne putzen due: 2026-12-23"]
     assert api.get("/v1/shared-wikis/family/pages/../../wiki/Todos/Family").status_code in {
         403, 404}
 
