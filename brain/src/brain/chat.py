@@ -132,7 +132,7 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
     recent_notes = "\n".join(notes.strip().splitlines()[-20:])
     wiki_lines = await wikisearch.context(gw, cmd.text)
     try:
-        checklist = shared_todos.for_question(await shared_todos.open_items(gw),
+        checklist = shared_todos.for_question(await shared_todos.checklists(gw),
                                               wikisearch.terms(cmd.text))
     except Exception as exc:  # noqa: BLE001
         log.warning("shared todos: %s", exc)
@@ -142,9 +142,8 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
                "Matching lines from the wikis ([own] is yours, others are the family's):\n"
                + ("\n".join(f"- {line}" for line in wiki_lines) or "- none")
                + "\n\nOpen checklist items in the family's wikis (mention only those that fit "
-               "the question):\n"
-               + ("\n".join(f"- {t.text}{shared_todos.where(t)}" for t in checklist)
-                  or "- none"))
+               "the question; a note on a list says when it matters):\n"
+               + ("\n".join(f"- {line}" for line in checklist) or "- none"))
     return await llm.text(QUESTION_SYSTEM.format(name=settings.name),
                           f"Facts:\n{context}\n\nQuestion from {msg.sender}: {cmd.text}",
                           max_tokens=400)
