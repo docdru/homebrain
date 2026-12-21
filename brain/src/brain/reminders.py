@@ -110,7 +110,7 @@ async def all_items(gw: Gateway, settings: Settings) -> list[todo_mod.Todo]:
         text = await gw.wiki_page(page)
         if text:
             items.extend(todo_mod.parse(page, text))
-    items.extend((await shared_todos.collect(gw, settings))[1])
+    items.extend(await shared_todos.due_items(gw, settings))
     return items
 
 

@@ -42,10 +42,8 @@ class Settings:
     briefs_prefix: str = "Briefs/"
     files_inbox: str | None = "/Inbox/"
     max_docs_per_brief: int = 5
-    # Open items in shared (read-only) wikis. "todos" and the brief list items from pages
-    # under these prefixes ("family:Lists/" or "Lists/" for every shared wiki; "*" = all).
-    shared_todo_pages: list[str] = field(default_factory=list)
-    # Items with a due date in shared wikis: "all" pages, only the "listed" ones, or "off".
+    # Open items in shared (read-only) wikis with a due date go into the brief and reminders
+    # ("all"), or not ("off"). Items without a date are only used when asked.
     shared_due: str = "all"
     # Page in the brain's wiki where "remind: …" adds action items.
     reminders_page: str = "Notes/Reminders.md"
@@ -77,6 +75,5 @@ class Settings:
             max_docs_per_brief=int(env.get("MAX_DOCS_PER_BRIEF", "5")),
             reminders_page=env.get("REMINDERS_PAGE", cls.reminders_page),
             reminder_time=_time(env.get("REMINDER_TIME", "09:00")),
-            shared_todo_pages=_list(env.get("SHARED_TODO_PAGES", "")),
-            shared_due=_choice(env.get("SHARED_DUE", "all"), {"all", "listed", "off"}),
+            shared_due=_choice(env.get("SHARED_DUE", "all"), {"all", "off"}),
         )
