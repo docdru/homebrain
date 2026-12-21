@@ -29,7 +29,8 @@ class Runner:
         self.settings = settings
         self.gw = gw
         self.store = store
-        self.llm = Llm(gw, settings.model)
+        self.llm = Llm(gw, settings.model, settings.reasoning,
+                   settings.think_tokens)
         self._last_reminder_check: datetime | None = None
 
     async def tick_brief(self, now: datetime) -> None:

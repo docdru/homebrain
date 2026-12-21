@@ -59,6 +59,7 @@ class Upstreams:
         if host == "host.docker.internal":
             body = json.loads(request.content)
             return httpx.Response(200, json={"model": body["model"], "stream": body["stream"],
+                                             "reasoning_effort": body.get("reasoning_effort"),
                                              "choices": [{"message": {"content": "hi"}}]})
         return httpx.Response(599, text=f"unexpected host {host}")
 
