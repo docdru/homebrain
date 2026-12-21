@@ -17,6 +17,7 @@ from datetime import date, datetime, time, timedelta
 
 from pydantic import BaseModel, Field
 
+from . import shared_todos
 from . import todos as todo_mod
 from .gateway_client import Gateway
 from .llm import Llm, LlmError
@@ -109,6 +110,7 @@ async def all_items(gw: Gateway, settings: Settings) -> list[todo_mod.Todo]:
         text = await gw.wiki_page(page)
         if text:
             items.extend(todo_mod.parse(page, text))
+    items.extend(await shared_todos.due_items(gw, settings))
     return items
 
 
@@ -135,6 +137,9 @@ async def cancel(number: int, gw: Gateway, store: Store) -> str:
     if not 1 <= number <= len(listed):
         return 'Send "reminders" first, then cancel one by its number.'
     page, line, title = listed[number - 1]
+    if shared_todos.is_shared(page):
+        where = page.removesuffix(".md")
+        return f'"{title}" is in {where}, which I can only read; tick it off there.'
     content = await gw.wiki_page(page) or ""
     lines = content.split("\n")
     if line not in lines:

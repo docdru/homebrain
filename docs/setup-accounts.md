@@ -184,6 +184,19 @@ it in its action-item view (grouped by due date), and you can edit or tick it of
 brain posts every open item that has a due date, on that page or on the todo pages, in the group
 at its time (`at:`), or at `REMINDER_TIME` (09:00) on its day.
 
+**Checklists in the family wiki** count too, read-only. Any open `- [ ]` item there with
+`due: YYYY-MM-DD` gets into the brief and is posted when due (`SHARED_DUE=all`, or `off`).
+Items without a date never come up on their own: `todos` lists them with their page, and a
+question to the brain ("Hausgeist, what do we still need for the ski trip?") gets the open
+items that fit it. The brain can't change the family wiki, so these items are ticked off in
+GitQuire, and `cancel reminder` refuses them.
+
+A **comment on a checklist** says when it matters, for example `<!-- relevant from mid-January -->`
+on the page, or a GitQuire comment thread there ("before every ski trip"). On days when the
+comment fits, the brief lists that checklist's open items; once a day the model is asked only
+"does this note mean the list matters today?". Questions to the brain see the comment next to
+the items. Lists without a comment stay out of the brief.
+
 GitQuire pulls about every 30 seconds, so the brain's pages appear within a minute, and the
 family's edits reach the brain the same way.
 

@@ -9,6 +9,7 @@ written into the clone's config or shown in a process list.
 
 import asyncio
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -19,6 +20,9 @@ from ..http import authelia_headers, basic
 
 PULL_INTERVAL_SECONDS = 20
 MAX_PAGE_BYTES = 512 * 1024
+OPEN_TASK = re.compile(r"^\s*[-*]\s+\[ \]\s+\S")
+# A GitQuire comment thread ("[^c-7f3a]: text") or a one-line HTML comment ("<!-- text -->").
+PAGE_COMMENT = re.compile(r"^\s*(\[\^c-[\w-]+\]:\s*\S|<!--.*\S.*-->\s*$)")
 
 
 class WikiError(Exception):
@@ -170,6 +174,31 @@ class WikiConnector:
                     hits.append((rel, line.strip()[:300]))
                     if len(hits) >= limit:
                         return hits
+        return hits
+
+    async def open_tasks(self, limit: int = 1000) -> list[tuple[str, str]]:
+        """Every open '- [ ]' line on every page, outside code blocks, and the comment lines
+        of pages that have open items (they can say when a checklist matters)."""
+        hits: list[tuple[str, str]] = []
+        for rel in await self.list_pages():
+            text = (self.dir / rel).read_text(encoding="utf-8", errors="replace")
+            in_fence = False
+            tasks: list[str] = []
+            comments: list[str] = []
+            for line in text.splitlines():
+                if line.lstrip().startswith("```"):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
+                if OPEN_TASK.match(line):
+                    tasks.append(line.strip()[:300])
+                elif PAGE_COMMENT.match(line):
+                    comments.append(line.strip()[:300])
+            if tasks:
+                hits.extend((rel, line) for line in comments[:5] + tasks)
+                if len(hits) >= limit:
+                    return hits[:limit]
         return hits
 
     async def write(self, path: str, content: str, message: str | None) -> str:

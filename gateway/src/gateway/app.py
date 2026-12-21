@@ -213,6 +213,17 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         audit.record(action, True, wiki=wiki_id, count=len(hits))
         return WikiSearchResult(hits=[WikiHit(path=p, line=line) for p, line in hits])
 
+    @app.get("/v1/shared-wikis/{wiki_id}/tasks")
+    async def shared_tasks(wiki_id: str) -> WikiSearchResult:
+        action = "shared_wiki.tasks"
+        w = need_shared(action, wiki_id)
+        try:
+            hits = await w.open_tasks()
+        except WikiError as exc:
+            raise upstream_failed(action, exc) from exc
+        audit.record(action, True, wiki=wiki_id, count=len(hits))
+        return WikiSearchResult(hits=[WikiHit(path=p, line=line) for p, line in hits])
+
     @app.get("/v1/shared-wikis/{wiki_id}/pages/{path:path}")
     async def shared_read(wiki_id: str, path: str) -> WikiPage:
         action = "shared_wiki.read"
