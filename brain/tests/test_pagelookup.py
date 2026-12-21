@@ -26,11 +26,26 @@ def test_candidates(question, cand):
     assert candidates(question) == [cand]
 
 
+@pytest.mark.parametrize("question", [
+    "open 24/7?", "milk and/or bread", "input/output", "see https://example.com/foo/bar",
+    "1/2 cup",
+])
+def test_ordinary_text_is_not_a_page(question):
+    assert candidates(question) == []
+
+
+async def test_exact_page_wins_over_a_longer_one(fake, gw):
+    fake.shared_pages["family"] = {"old/garden/todos.md": "old", "garden/todos.md": "new"}
+    assert await pagelookup.find(gw, "garden/todos", ["family"]) == [("family:garden/todos",
+                                                                      "new")]
+
+
 async def test_named_page_is_read_from_the_shared_wiki(fake, gw):
     fake.shared_pages["family"] = FAMILY
-    found = await pagelookup.find(gw, "What is written on family-wiki/garden/ideas?")
+    found = await pagelookup.find(gw, "What is written on family-wiki/garden/ideas?",
+                                  ["family"])
     assert found == [("family:garden/ideas", FAMILY["garden/ideas.md"])]
-    assert await pagelookup.find(gw, "what about garden/nothing?") == []
+    assert await pagelookup.find(gw, "what about garden/nothing?", ["family"]) == []
 
 
 async def test_question_gets_the_page_and_follow_ups_keep_context(fake, gw, llm, settings,
@@ -45,6 +60,20 @@ async def test_question_gets_the_page_and_follow_ups_keep_context(fake, gw, llm,
     assert "Page family:garden/ideas" in prompt
     assert "- Alex: What is written on family-wiki/garden/ideas?" in prompt
     assert "- you: Solar panels." in prompt
+
+
+async def test_only_questions_are_remembered(fake, gw, llm, settings, store):
+    await chat.handle(dm("todo: secret gift"), gw, llm, settings, store)
+    assert store.keys("history:") == []
+
+
+def test_old_history_is_deleted_from_disk(store):
+    now = datetime(2026, 12, 21, 21, 0, tzinfo=ZoneInfo("Europe/Berlin"))
+    chat.remember(store, dm("hi"), "hello", now)
+    chat.prune_history(store, now.replace(hour=21, minute=10))
+    assert store.keys("history:") == ["history:s-dan"]
+    chat.prune_history(store, now.replace(hour=22))
+    assert store.keys("history:") == []
 
 
 def test_history_expires(store):

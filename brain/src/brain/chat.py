@@ -99,6 +99,18 @@ def recent(store: Store, msg: InboundMessage, now: datetime) -> list[dict[str, s
     return [t for t in turns if t.get("t", 0) >= cutoff][-HISTORY_TURNS:]
 
 
+def prune_history(store: Store, now: datetime) -> None:
+    """Delete chat history older than the window, so nothing said stays on disk longer."""
+    cutoff = (now - timedelta(minutes=HISTORY_MINUTES)).timestamp()
+    for key in store.keys("history:"):
+        turns = json.loads(store.get(key, "[]") or "[]")
+        kept = [t for t in turns if t.get("t", 0) >= cutoff]
+        if not kept:
+            store.delete(key)
+        elif len(kept) != len(turns):
+            store.set(key, json.dumps(kept))
+
+
 def remember(store: Store, msg: InboundMessage, reply: str, now: datetime) -> None:
     turns = recent(store, msg, now)
     turns += [{"t": now.timestamp(), "who": msg.sender, "text": msg.text[:500]},
@@ -114,7 +126,8 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
         return None
     now = datetime.now(settings.tz)
     reply = await _answer(cmd, msg, gw, llm, settings, store, now)
-    if reply:
+    if reply and cmd.kind == "question":
+        # Only questions are kept, for follow-ups; commands need no context.
         remember(store, msg, reply, now)
     return reply
 
@@ -174,8 +187,12 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
     history = recent(store, msg, now)
     # The page a question names (a path or a GitQuire link), also from a follow-up like
     # "please check" right after it.
+    try:
+        readable = (await gw.capabilities()).shared_wikis
+    except Exception:  # noqa: BLE001
+        readable = []
     named_pages = await pagelookup.find(
-        gw, " ".join([*(t["text"] for t in history if t["who"] != "you"), cmd.text]))
+        gw, " ".join([*(t["text"] for t in history if t["who"] != "you"), cmd.text]), readable)
     context = (f"Now: {now:%A %d %B %Y %H:%M}\n\n{render(facts, settings.tz, days=7)}\n\n"
                f"Recent notes:\n{recent_notes or '- none'}\n\n"
                "Matching lines from the wikis ([own] is yours, others are the family's):\n"
@@ -183,10 +200,6 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
                + "\n\nOpen checklist items in the family's wikis (mention only those that fit "
                "the question; a note on a list says when it matters):\n"
                + ("\n".join(f"- {line}" for line in checklist) or "- none"))
-    try:
-        readable = (await gw.capabilities()).shared_wikis
-    except Exception:  # noqa: BLE001
-        readable = []
     context += ("\n\nFamily wikis you can read: " + (", ".join(readable) or
                 "none (none is configured, so say so if asked about one)"))
     for label, text in named_pages:
