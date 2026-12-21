@@ -175,6 +175,8 @@ class SignalConfig(Strict):
         return normalize_group_id(value)
 
     max_per_day: int = Field(default=30, ge=1, le=500)
+    # Accept 1:1 messages from the senders above and let the brain answer them privately.
+    direct_messages: bool = True
 
 
 class LlmConfig(Strict):

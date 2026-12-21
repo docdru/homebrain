@@ -14,6 +14,7 @@ class FakeGateway:
     file_texts: dict[str, str] = field(default_factory=dict)
     inbox: list[dict] = field(default_factory=list)
     sent: list[str] = field(default_factory=list)
+    sent_private: list[tuple[str, str]] = field(default_factory=list)
     llm_replies: list[str] = field(default_factory=list)
     llm_calls: list[dict] = field(default_factory=list)
     llm_fails: bool = False
@@ -64,7 +65,10 @@ class FakeGateway:
             return httpx.Response(200, json={"messages": [m for m in self.inbox
                                                           if m["id"] > after]})
         if path == "/v1/messages":
-            self.sent.append(body["text"])
+            if body.get("to"):
+                self.sent_private.append((body["to"], body["text"]))
+            else:
+                self.sent.append(body["text"])
             return httpx.Response(200, json={"status": "sent"})
         if path == "/v1/llm/chat/completions":
             self.llm_calls.append(body)

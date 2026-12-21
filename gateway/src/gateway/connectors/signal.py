@@ -1,7 +1,8 @@
 """Signal through signal-cli-rest-api in json-rpc mode.
 
-Sending goes only to the family group, with a daily cap. Receiving keeps only text messages
-that allowlisted family members post in that group; everything else is dropped.
+Sending goes to the family group, or privately to one allowlisted family member, with a daily
+cap. Receiving keeps only text messages from allowlisted family members, posted in that group or
+(with direct_messages) sent to the brain 1:1; everything else is dropped.
 """
 
 import asyncio
@@ -62,7 +63,20 @@ class SignalConnector:
         self.state_file.write_text(json.dumps({"date": date.today().isoformat(),
                                                "count": count}))
 
-    async def send_to_group(self, text: str) -> None:
+    def recipient(self, name: str | None) -> str:
+        """The group, or the one allowlisted sender with this display name."""
+        if name is None:
+            return self.config.group_id
+        if not self.config.direct_messages:
+            raise SendRefused("direct messages are off")
+        keys = [k for k, v in self.config.senders.items() if v == name]
+        if not keys:
+            raise SendRefused("not an allowed recipient")
+        # Several ids for one person (UUID and number): any reaches them; prefer the UUID.
+        return sorted(keys, key=lambda k: k.startswith("+"))[0]
+
+    async def send(self, text: str, to: str | None = None) -> None:
+        recipient = self.recipient(to)
         sent = self._sent_today()
         if sent >= self.config.max_per_day:
             raise SendRefused("daily message limit reached")
@@ -70,7 +84,7 @@ class SignalConnector:
             resp = await http.post(f"{self.base}/v2/send", json={
                 "message": text,
                 "number": self.config.number,
-                "recipients": [self.config.group_id],
+                "recipients": [recipient],
             })
         if resp.status_code >= 400:
             raise httpx.HTTPStatusError(f"signal send: HTTP {resp.status_code}",
@@ -108,13 +122,16 @@ class SignalConnector:
         if sender is None:
             self.audit.record("signal.receive", False, reason="unknown sender")
             return None
-        if group_id != self.group_internal:
+        if group_id is None and not self.config.direct_messages:
+            self.audit.record("signal.receive", False, reason="direct messages are off")
+            return None
+        if group_id is not None and group_id != self.group_internal:
             self.audit.record("signal.receive", False, reason="not the family group")
             return None
         msg = InboundMessage(id=self._next_id, sender=self.config.senders[sender],
                              text=text.strip()[:4000],
                              timestamp=int(env.get("timestamp") or time.time() * 1000),
-                             in_group=True)
+                             in_group=group_id is not None)
         self._next_id += 1
         self.inbox.append(msg)
         self.audit.record("signal.receive", True, id=msg.id)

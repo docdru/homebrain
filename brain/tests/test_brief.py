@@ -89,3 +89,16 @@ async def test_runner_handles_chat_and_moves_the_cursor(fake, gw, settings, stor
     await runner.tick_chat()
     assert fake.sent == ["Added to Todos/Family."]
     assert store.get("inbox_after") == "11"
+
+
+async def test_private_messages_get_private_answers_without_the_name(fake, gw, settings,
+                                                                    store):
+    fake.inbox = [{"id": 20, "sender": "Sam", "text": "todo: tickets", "timestamp": 0,
+                   "in_group": False},
+                  {"id": 21, "sender": "Sam", "text": "what's on tomorrow?", "timestamp": 0,
+                   "in_group": False}]
+    fake.llm_replies = ["Nothing much."]
+    await Runner(settings, gw, store).tick_chat()
+    assert fake.sent == []
+    assert fake.sent_private == [("Sam", "Added to Todos/Family."), ("Sam", "Nothing much.")]
+    assert "- [ ] tickets" in fake.pages["Todos/Family.md"]
