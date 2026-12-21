@@ -1,9 +1,8 @@
 """Open items from wikis shared read-only with the brain (for example the family wiki).
 
-The gateway hands over every open '- [ ]' line; which ones count is decided here:
-SHARED_TODO_PAGES picks the pages whose items "todos" and the brief list, and SHARED_DUE
-whether items with a due date anywhere get into the brief and reminders. The brain cannot
-change these pages, so items are ticked off in the wiki itself.
+Items with a due date go into the brief and are posted when due (SHARED_DUE=all). Items without
+one never come up on their own: "todos" lists them, and a question to the brain gets the ones
+that fit it. The brain cannot change these pages, so items are ticked off in the wiki itself.
 """
 
 import logging
@@ -13,6 +12,8 @@ from .gateway_client import Gateway
 from .settings import Settings
 
 log = logging.getLogger(__name__)
+
+MAX_FOR_QUESTION = 60
 
 
 def label(wiki: str, path: str) -> str:
@@ -24,26 +25,13 @@ def is_shared(page: str) -> bool:
     return ":" in page
 
 
-def _listed(wiki: str, path: str, settings: Settings) -> bool:
-    for prefix in settings.shared_todo_pages:
-        if prefix == "*":
-            return True
-        w, sep, rest = prefix.partition(":")
-        if sep:
-            if w == wiki and (rest in {"", "*"} or path.startswith(rest)):
-                return True
-        elif path.startswith(prefix):
-            return True
-    return False
+def where(item: todo_mod.Todo) -> str:
+    return f" ({item.page.removesuffix('.md')})" if is_shared(item.page) else ""
 
 
-async def collect(gw: Gateway, settings: Settings) -> tuple[list[todo_mod.Todo],
-                                                           list[todo_mod.Todo]]:
-    """Returns (items to list, items with a due date to remind of)."""
-    if not settings.shared_todo_pages and settings.shared_due == "off":
-        return [], []
-    listed: list[todo_mod.Todo] = []
-    due: list[todo_mod.Todo] = []
+async def open_items(gw: Gateway) -> list[todo_mod.Todo]:
+    """Every open item in every shared wiki."""
+    items: list[todo_mod.Todo] = []
     for wiki in (await gw.capabilities()).shared_wikis:
         try:
             hits = await gw.shared_tasks(wiki)
@@ -51,13 +39,20 @@ async def collect(gw: Gateway, settings: Settings) -> tuple[list[todo_mod.Todo],
             log.warning("shared wiki %s tasks: %s", wiki, exc)
             continue
         for hit in hits:
-            for item in todo_mod.parse(label(wiki, hit.path), hit.line):
-                if item.done:
-                    continue
-                on_list = _listed(wiki, hit.path, settings)
-                if on_list:
-                    listed.append(item)
-                if item.due and (settings.shared_due == "all"
-                                 or (settings.shared_due == "listed" and on_list)):
-                    due.append(item)
-    return listed, due
+            items.extend(i for i in todo_mod.parse(label(wiki, hit.path), hit.line)
+                         if not i.done)
+    return items
+
+
+async def due_items(gw: Gateway, settings: Settings) -> list[todo_mod.Todo]:
+    if settings.shared_due == "off":
+        return []
+    return [i for i in await open_items(gw) if i.due]
+
+
+def for_question(items: list[todo_mod.Todo], terms: list[str]) -> list[todo_mod.Todo]:
+    """Items whose page or text matches the question come first; the model picks what fits."""
+    def score(item: todo_mod.Todo) -> int:
+        page, text = item.page.lower(), item.text.lower()
+        return -sum(2 * (t in page) + (t in text) for t in terms)
+    return sorted(items, key=score)[:MAX_FOR_QUESTION]

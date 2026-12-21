@@ -185,10 +185,10 @@ brain posts every open item that has a due date, on that page or on the todo pag
 at its time (`at:`), or at `REMINDER_TIME` (09:00) on its day.
 
 **Checklists in the family wiki** count too, read-only. Any open `- [ ]` item there with
-`due: YYYY-MM-DD` gets into the brief and is posted when due (`SHARED_DUE=all`; `listed` or
-`off` narrows that). `todos` and the brief list open items only from the pages or folders in
-`SHARED_TODO_PAGES`, for example `family:Lists/,family:Haushalt/Einkauf.md`, so old checklists
-elsewhere stay out. The brain can't change the family wiki, so these items are ticked off in
+`due: YYYY-MM-DD` gets into the brief and is posted when due (`SHARED_DUE=all`, or `off`).
+Items without a date never come up on their own: `todos` lists them with their page, and a
+question to the brain ("Hausgeist, what do we still need for the ski trip?") gets the open
+items that fit it. The brain can't change the family wiki, so these items are ticked off in
 GitQuire, and `cancel reminder` refuses them.
 
 GitQuire pulls about every 30 seconds, so the brain's pages appear within a minute, and the

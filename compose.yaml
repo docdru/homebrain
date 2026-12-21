@@ -42,7 +42,6 @@ services:
       FILES_INBOX: ${FILES_INBOX-/Inbox/}
       REMINDERS_PAGE: ${REMINDERS_PAGE:-Notes/Reminders.md}
       REMINDER_TIME: ${REMINDER_TIME:-09:00}
-      SHARED_TODO_PAGES: ${SHARED_TODO_PAGES:-}
       SHARED_DUE: ${SHARED_DUE:-all}
     volumes:
       - brain_data:/data
