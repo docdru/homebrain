@@ -22,6 +22,22 @@ def wiki_remote(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
+def family_remote(tmp_path: Path) -> Path:
+    """A family wiki shared read-only with the brain."""
+    bare = tmp_path / "family.git"
+    git("init", "--bare", "--initial-branch=main", str(bare), cwd=tmp_path)
+    seed = tmp_path / "family-seed"
+    git("clone", str(bare), str(seed), cwd=tmp_path)
+    (seed / "Haushalt").mkdir()
+    (seed / "Haushalt" / "Müllabfuhr.md").write_text(
+        "# Müllabfuhr\n\nGelbe Tonne: jeden zweiten Dienstag.\n")
+    git("add", ".", cwd=seed)
+    git("commit", "-m", "seed", cwd=seed)
+    git("push", "origin", "HEAD:main", cwd=seed)
+    return bare
+
+
+@pytest.fixture
 def secrets_dir(tmp_path: Path) -> Path:
     d = tmp_path / "secrets"
     d.mkdir()

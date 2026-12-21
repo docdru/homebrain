@@ -79,6 +79,7 @@ Read:
 
 - `GET /v1/calendar/events?start=&end=&calendars=`: expanded occurrences (recurrences and time zones resolved by the gateway), with hidden fields removed per calendar
 - `GET /v1/wiki/pages/{path}`, `GET /v1/wiki/list?prefix=`, `GET /v1/wiki/search?q=`: the brain's own wiki
+- `GET /v1/shared-wikis/{id}/pages/{path}`, `…/list`, `…/search`: family wikis shared with the brain's Forgejo user, read only (no write route exists)
 - `GET /v1/files/list?dir=`, `GET /v1/files/text?path=`: the brain's own Seafile library; text is extracted from `.txt`, `.md` and `.pdf`
 - `GET /v1/messages/inbox?after=`: new messages from allowlisted senders only
 
@@ -105,7 +106,7 @@ One YAML file, `config/access.yaml` (git-ignored), with a committed `config/acce
 
 ### The wiki: the brain's own Forgejo user, through git
 
-GitQuire stores each wiki in a git repository on Forgejo and pulls about every 30 seconds, so a push from the gateway shows up in the wiki within a minute. Forgejo signs people in through Authelia, so the brain's Authelia user is also its Forgejo user, and Forgejo permissions decide which wiki repositories it can reach, as for any family member. The gateway clones only the brain's wiki and pushes over HTTPS as that user, with a Forgejo access token limited to that one repository ("Specific repositories", `write:repository`). The account has no Forgejo password because it signs in through Authelia, and git needs a password or a token, so the token is its git login. Typed links and properties are plain Markdown and frontmatter, so nothing is lost. If we later want GitQuire's MCP tools (search, views, comments), the same user can create a GitQuire agent token and the gateway can add that behind the same API.
+GitQuire stores each wiki in a git repository on Forgejo and pulls about every 30 seconds, so a push from the gateway shows up in the wiki within a minute. Forgejo signs people in through Authelia, so the brain's Authelia user is also its Forgejo user, and Forgejo permissions decide which wiki repositories it can reach, as for any family member. The gateway clones the brain's own wiki and pushes over HTTPS as that user, with a Forgejo access token limited to the brain's repositories ("Specific repositories", `write:repository`). Family wikis shared with that user (Read in Forgejo) are cloned too, read only: the gateway has no route to write them, and Forgejo refuses the account's writes there anyway. The brain searches them when answering questions (added 2026-12-21). The account has no Forgejo password because it signs in through Authelia, and git needs a password or a token, so the token is its git login. Typed links and properties are plain Markdown and frontmatter, so nothing is lost. If we later want GitQuire's MCP tools (search, views, comments), the same user can create a GitQuire agent token and the gateway can add that behind the same API.
 
 ### Brain design
 
@@ -171,10 +172,9 @@ The brain gets its own Authelia user, like a family member, and the family share
 2. **Eval set** of 20–30 fixture cases, including German letters and injection attempts, and a runner to compare models on the Air.
 3. **Contacts and birthdays** (CardDAV, read only, name and birthday only).
 4. **Weather** (Open-Meteo, location in private config) and **town pages** (fixed URL list, change detection).
-5. **Reading family wikis** the family shares with the brain's Forgejo user, read-only through the gateway.
-6. **Shopping list** once its API is known.
-7. **Email**: a separate mailbox for the brain that the family forwards to, treated as untrusted input.
-8. **Dedicated hardware**: `compose.gpu.yaml`, a larger model chosen with the same evals, host firewall, backups of the brain's SQLite and Signal volumes.
+5. **Shopping list** once its API is known.
+6. **Email**: a separate mailbox for the brain that the family forwards to, treated as untrusted input.
+7. **Dedicated hardware**: `compose.gpu.yaml`, a larger model chosen with the same evals, host firewall, backups of the brain's SQLite and Signal volumes.
 
 ## 6. Repository layout
 
@@ -217,7 +217,7 @@ Stack: Python 3.13, `uv` workspace, FastAPI + `httpx`, `icalendar` + `recurring-
 
 ## 9. Still open
 
-- Which family wikis, if any, to share with the brain's Forgejo user for reading.
+Nothing at the moment.
 
 ## 10. Sources checked
 
