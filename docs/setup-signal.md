@@ -41,13 +41,19 @@ Set `NUMBER` to the brain's number in international format, e.g. `NUMBER=+49…`
    curl "http://127.0.0.1:8080/v1/groups/$NUMBER"
    ```
 
-6. Put the number, the group id and the family members' numbers (`senders`) into
+6. Put the number, the group id and the family members as `senders` into
    `config/access.yaml`, then start everything normally. This closes the port again and switches
    Signal to `json-rpc` mode, which the gateway listens to:
 
    ```sh
    docker compose up -d
    ```
+
+For `senders`, use the member UUIDs that the group listing shows (`members`), one per person,
+with a name. Phone numbers are accepted too, but with Signal's phone number privacy incoming
+messages often carry only the UUID, so UUIDs are the reliable choice. To see which UUID is
+whom, have each person write in the group and look at `sourceUuid` in
+`curl "http://127.0.0.1:8080/v1/receive/$NUMBER"` (still in setup mode).
 
 Only messages from the listed `senders`, in that group, reach the brain. It only ever posts to
 that group, at most `max_per_day` messages a day.

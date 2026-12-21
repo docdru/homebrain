@@ -24,7 +24,8 @@ def make_config(wiki_remote: Path | None = None, authelia: bool = True,
                   "library": "lib1", "writable_dirs": ["/Brain/"],
                   "behind_authelia": authelia},
         "signal": {"number": "+10000000000", "group_id": GROUP_ID,
-                   "senders": {"+10000000001": "Alex", "+10000000002": "Sam"},
+                   "senders": {"+10000000001": "Alex",
+                               "8F0C3B1A-1111-4222-8333-944455556666": "Sam"},
                    "max_per_day": 2},
         "llm": {"models": ["test-model"]},
     }
@@ -228,3 +229,24 @@ async def test_shared_wiki_connector_refuses_writes(tmp_path, secrets_dir, famil
         await w.write("Notes/x", "x", None)
     with pytest.raises(PathRefused):
         w._commit_and_push("Haushalt/Müllabfuhr.md", "x")
+
+
+def envelope_uuid(uuid: str, text: str) -> dict:
+    return {"envelope": {"source": uuid, "sourceUuid": uuid, "sourceNumber": None,
+                         "timestamp": 1,
+                         "dataMessage": {"message": text,
+                                         "groupInfo": {"groupId": GROUP_INTERNAL}}}}
+
+
+def test_senders_can_be_uuids_when_numbers_are_hidden(api):
+    signal = api.app_state.signal
+    msg = signal.accept(envelope_uuid("8f0c3b1a-1111-4222-8333-944455556666", "todo: milk"))
+    assert msg and msg.sender == "Sam"
+    assert signal.accept(envelope_uuid("00000000-1111-4222-8333-944455556666", "hi")) is None
+
+
+@pytest.mark.parametrize("sender", ["0049 123", "Sam", "+0123456789", "not-a-uuid"])
+def test_sender_keys_must_be_numbers_or_uuids(sender):
+    with pytest.raises(ValueError):
+        AccessConfig.model_validate({"signal": {"number": "+10000000000", "group_id": GROUP_ID,
+                                                "senders": {sender: "x"}}})
