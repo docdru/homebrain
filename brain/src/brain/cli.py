@@ -21,7 +21,7 @@ async def _brief(settings: Settings, day: date, send: bool) -> None:
     gw = Gateway(settings.gateway_url)
     try:
         store = Store(settings.db_path)
-        brief = await compose(gw, Llm(gw, settings.model), settings, store, day)
+        brief = await compose(gw, Llm(gw, settings.model, settings.reasoning), settings, store, day)
         print(brief.text)
         if send:
             await deliver(gw, settings, store, brief)
