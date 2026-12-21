@@ -7,6 +7,7 @@ cap. Receiving keeps only text messages from allowlisted family members, posted 
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import time
@@ -27,6 +28,10 @@ log = logging.getLogger(__name__)
 
 
 class SendRefused(Exception):
+    pass
+
+
+class RecipientRefused(SendRefused):
     pass
 
 
@@ -63,20 +68,24 @@ class SignalConnector:
         self.state_file.write_text(json.dumps({"date": date.today().isoformat(),
                                                "count": count}))
 
-    def recipient(self, name: str | None) -> str:
-        """The group, or the one allowlisted sender with this display name."""
-        if name is None:
+    @staticmethod
+    def sender_id(key: str) -> str:
+        """Opaque id the brain gets for a sender and can reply to; it is not the number."""
+        return "s-" + hashlib.sha256(key.encode()).hexdigest()[:16]
+
+    def recipient(self, to: str | None) -> str:
+        """The group, or the one allowlisted sender whose sender_id this is."""
+        if to is None:
             return self.config.group_id
         if not self.config.direct_messages:
-            raise SendRefused("direct messages are off")
-        keys = [k for k, v in self.config.senders.items() if v == name]
-        if not keys:
-            raise SendRefused("not an allowed recipient")
-        # Several ids for one person (UUID and number): any reaches them; prefer the UUID.
-        return sorted(keys, key=lambda k: k.startswith("+"))[0]
+            raise RecipientRefused("direct messages are off")
+        for key in self.config.senders:
+            if self.sender_id(key) == to:
+                return key
+        raise RecipientRefused("not an allowed recipient")
 
-    async def send(self, text: str, to: str | None = None) -> None:
-        recipient = self.recipient(to)
+    async def send(self, text: str, recipient: str) -> None:
+        """Send to a recipient from recipient()."""
         sent = self._sent_today()
         if sent >= self.config.max_per_day:
             raise SendRefused("daily message limit reached")
@@ -131,7 +140,7 @@ class SignalConnector:
         msg = InboundMessage(id=self._next_id, sender=self.config.senders[sender],
                              text=text.strip()[:4000],
                              timestamp=int(env.get("timestamp") or time.time() * 1000),
-                             in_group=group_id is not None)
+                             in_group=group_id is not None, sender_id=self.sender_id(sender))
         self._next_id += 1
         self.inbox.append(msg)
         self.audit.record("signal.receive", True, id=msg.id)
