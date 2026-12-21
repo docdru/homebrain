@@ -82,7 +82,10 @@ class SeafileConnector:
                                data={"username": user, "password": password},
                                headers=self._extra())
         if resp.status_code != 200:
-            raise FilesError(f"Seafile login failed: HTTP {resp.status_code}")
+            # Seafile says why, e.g. "Unable to login with provided credentials."; never
+            # includes the password.
+            reason = resp.text[:200].replace("\n", " ")
+            raise FilesError(f"Seafile login failed: HTTP {resp.status_code} {reason}")
         return resp.json()["token"]
 
     async def _api(self, method: str, path: str, **kwargs: object) -> httpx.Response:

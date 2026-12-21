@@ -4,6 +4,7 @@
 the secrets directory and are referenced by name, so the YAML never holds a credential.
 """
 
+import base64
 import os
 import re
 from pathlib import Path, PurePosixPath
@@ -105,6 +106,43 @@ class FilesConfig(Strict):
         return value
 
 
+_B64 = re.compile(r"[A-Za-z0-9+/]+=*")
+
+
+def _b64decode_lenient(text: str) -> bytes:
+    """Standard base64 with or without its '=' padding."""
+    body = text.rstrip("=")
+    return base64.b64decode(body + "=" * (-len(body) % 4), validate=True)
+
+
+def normalize_group_id(value: str) -> str:
+    """Returns the group id as signal-cli-rest-api uses it: 'group.' + base64 of the internal
+    id, which is itself base64. Accepts that 'id' (with or without padding) or the group's
+    'internal_id' from GET /v1/groups/<number>, with or without the 'group.' prefix."""
+    v = value.strip()
+    body = v.removeprefix("group.")
+    hint = ("signal.group_id must be the 'id' (group.…) or 'internal_id' from "
+            "GET /v1/groups/<number>, with no placeholder '…'")
+    if not body or not _B64.fullmatch(body):
+        raise ValueError(hint)
+    try:
+        inner = _b64decode_lenient(body).decode("ascii")
+        if _B64.fullmatch(inner) and len(_b64decode_lenient(inner)) >= 16:
+            internal = inner
+        else:
+            raise ValueError
+    except ValueError:
+        # Not an 'id': maybe the internal_id (32 random bytes, base64) itself.
+        try:
+            if len(_b64decode_lenient(body)) < 16:
+                raise ValueError
+        except ValueError as exc:
+            raise ValueError(hint) from exc
+        internal = body
+    internal = base64.b64encode(_b64decode_lenient(internal)).decode("ascii")  # re-pad
+    return "group." + base64.b64encode(internal.encode("ascii")).decode("ascii")
+
+
 class SignalConfig(Strict):
     url: str = "http://signal:8080"
     # The brain's own number, in international format.
@@ -130,13 +168,20 @@ class SignalConfig(Strict):
             else:
                 raise ValueError(f"sender must be a +phone number or a UUID: {key!r}")
         return out
+
+    @field_validator("group_id")
+    @classmethod
+    def _group_id(cls, value: str) -> str:
+        return normalize_group_id(value)
+
     max_per_day: int = Field(default=30, ge=1, le=500)
 
 
 class LlmConfig(Strict):
     url: str = "http://host.docker.internal:11434"
     models: list[str] = Field(min_length=1)
-    timeout_seconds: float = 300
+    # Thinking models on a laptop can take minutes for one answer.
+    timeout_seconds: float = 900
 
 
 class AccessConfig(Strict):
@@ -206,8 +251,18 @@ class Secrets:
     def user_and_password(self, name: str) -> tuple[str, str]:
         value = self.get(name)
         user, sep, password = value.partition(":")
-        if not sep or not user or not password:
-            raise ConfigError(f"secret {name!r} must have the form user:password")
+        if not sep:
+            problem = "it has no ':'"
+        elif not user:
+            problem = "the part before ':' (user) is empty"
+        elif not password:
+            problem = "the part after ':' (password or token) is empty"
+        elif "\n" in value:
+            problem = "it has more than one line"
+        else:
+            return user, password
+        raise ConfigError(f"secret {name!r} must be one line of the form user:password, "
+                          f"but {problem}")
         return user, password
 
 

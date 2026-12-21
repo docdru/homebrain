@@ -2,7 +2,7 @@ import base64
 import subprocess
 from pathlib import Path
 
-GROUP_INTERNAL = "family-group-internal-id"
+GROUP_INTERNAL = base64.b64encode(bytes(range(32))).decode()  # real ids: 32 bytes
 GROUP_ID = "group." + base64.b64encode(GROUP_INTERNAL.encode()).decode()
 
 
