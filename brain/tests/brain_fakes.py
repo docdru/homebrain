@@ -29,6 +29,12 @@ class FakeGateway:
                 "calendars": ["family"], "wiki": True, "shared_wikis": list(self.shared_pages),
                 "wiki_writable_prefixes": [], "files": False, "files_writable_dirs": [],
                 "messaging": True, "llm_models": ["test-model"]})
+        if path.startswith("/v1/shared-wikis/") and path.endswith("/tasks"):
+            pages = self.shared_pages[path.split("/")[3]]
+            return httpx.Response(200, json={"hits": [
+                {"path": p, "line": line.strip()} for p, text in pages.items()
+                for line in text.splitlines()
+                if line.lstrip().startswith(("- [ ]", "<!--", "[^c-"))]})
         if path == "/v1/wiki/search" or path.startswith("/v1/shared-wikis/"):
             pages = (self.pages if path == "/v1/wiki/search"
                      else self.shared_pages[path.split("/")[3]])

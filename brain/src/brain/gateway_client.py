@@ -53,6 +53,11 @@ class Gateway:
         route = f"/v1/shared-wikis/{shared}/search" if shared else "/v1/wiki/search"
         return WikiSearchResult.model_validate((await self._get(route, q=query)).json()).hits
 
+    async def shared_tasks(self, wiki: str) -> list[WikiHit]:
+        """Open '- [ ]' lines from a wiki shared read-only with the brain."""
+        resp = await self._get(f"/v1/shared-wikis/{wiki}/tasks")
+        return WikiSearchResult.model_validate(resp.json()).hits
+
     async def wiki_list(self, prefix: str = "") -> list[str]:
         return WikiList.model_validate((await self._get("/v1/wiki/list", prefix=prefix)).json()
                                        ).paths
