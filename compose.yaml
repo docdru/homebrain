@@ -37,6 +37,7 @@ services:
       BRAIN_REASONING: ${BRAIN_REASONING:-none}
       BRAIN_THINK_TOKENS: ${BRAIN_THINK_TOKENS:-4096}
       BRAIN_NAME: ${BRAIN_NAME:-Brain}
+      BRAIN_PEOPLE: ${BRAIN_PEOPLE:-}
       TODO_PAGES: ${TODO_PAGES:-Todos/Family.md}
       NOTES_PAGE: ${NOTES_PAGE:-Notes/Inbox.md}
       FILES_INBOX: ${FILES_INBOX-/Inbox/}

@@ -4,7 +4,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
-from . import chat, reminders
+from . import chat, people, reminders
 from .brief import compose, deliver
 from .gateway_client import Gateway
 from .llm import Llm
@@ -65,7 +65,7 @@ class Runner:
             try:
                 reply = await chat.handle(msg, self.gw, self.llm, self.settings, self.store)
                 if reply:
-                    await self.gw.send(reply, to=to)
+                    await self.gw.send(people.to_display(reply, self.settings.people), to=to)
             except Exception as exc:  # noqa: BLE001 - one bad message must not stop the loop
                 log.warning("message %s: %s", msg.id, exc)
                 try:
