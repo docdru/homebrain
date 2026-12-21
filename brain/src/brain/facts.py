@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from homebrain_contracts import Event
 from pydantic import BaseModel, Field
 
+from . import reminders as reminders_mod
 from . import todos as todo_mod
 from .gateway_client import Gateway
 from .llm import Llm, LlmError
@@ -37,6 +38,7 @@ class Facts:
     day: date
     events: list[Event] = field(default_factory=list)
     open_todos: list[todo_mod.Todo] = field(default_factory=list)
+    reminders: list[todo_mod.Todo] = field(default_factory=list)
     documents: list[Document] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
@@ -73,6 +75,15 @@ async def gather(gw: Gateway, llm: Llm, settings: Settings, store: Store, day: d
             continue
         if text:
             facts.open_todos.extend(t for t in todo_mod.parse(page, text) if not t.done)
+    try:
+        end_day = day + timedelta(days=days)
+        facts.reminders = sorted(
+            (i for i in await reminders_mod.all_items(gw, settings)
+             if not i.done and i.due and day <= i.due < end_day),
+            key=lambda i: reminders_mod.due_at(i, settings))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("reminders: %s", exc)
+        facts.problems.append("reminders unavailable")
     if with_documents and settings.files_inbox:
         facts.documents = await new_documents(gw, llm, settings, store, facts)
     return facts
@@ -153,6 +164,13 @@ def render(facts: Facts, tz: ZoneInfo, days: int = 2) -> str:
             lines.extend(f"- {x}" for x in items)
         else:
             lines.append("- nothing")
+    if facts.reminders:
+        lines.append("")
+        lines.append("Reminders due:")
+        for r in facts.reminders:
+            assert r.due
+            when = r.due.strftime("%a %d %b") + (f" {r.at.strftime('%H:%M')}" if r.at else "")
+            lines.append(f"- {when}: {r.text}")
     lines.append("")
     lines.append(f"Open todos ({len(facts.open_todos)}):")
     lines.extend(f"- {t.text}" for t in facts.open_todos[:15])

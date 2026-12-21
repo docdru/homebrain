@@ -19,8 +19,7 @@ def make_config(wiki_remote: Path | None = None, authelia: bool = True,
     raw = {
         "calendars": [{"id": "family", "url": "https://dav.example.org/cal/family/",
                        "credential": "rustical", "hide_fields": ["description"]}],
-        "own_calendar": {"url": "https://dav.example.org/cal/brain/", "credential": "rustical",
-                         "max_new_per_day": 3},
+
         "files": {"url": "https://files.example.org", "credential": "seafile",
                   "library": "lib1", "writable_dirs": ["/Brain/"],
                   "behind_authelia": authelia},
@@ -55,10 +54,8 @@ def test_routes_are_the_documented_ones(api):
     writes = sorted((m, r.path) for r in api.app.routes for m in getattr(r, "methods", ())
                     if m not in {"GET", "HEAD"})
     assert writes == [
-        ("DELETE", "/v1/own-calendar/events/{uid}"),
         ("POST", "/v1/llm/chat/completions"),
         ("POST", "/v1/messages"),
-        ("POST", "/v1/own-calendar/events"),
         ("POST", "/v1/wiki/append/{path:path}"),
         ("PUT", "/v1/files/text"),
         ("PUT", "/v1/wiki/pages/{path:path}"),
@@ -66,7 +63,7 @@ def test_routes_are_the_documented_ones(api):
 
 
 def test_calendar_expands_recurrence_and_hides_fields(api, upstreams):
-    resp = api.get("/v1/calendar/events", params={**WEEK, "calendars": "family"})
+    resp = api.get("/v1/calendar/events", params=WEEK)
     assert resp.status_code == 200
     events = resp.json()["events"]
     titles = [e["title"] for e in events]
@@ -89,6 +86,7 @@ def test_calendar_rules(api):
 
 def test_no_other_routes(api):
     for method, path in [("DELETE", "/v1/calendar/events"), ("PUT", "/v1/calendar/events"),
+                         ("POST", "/v1/own-calendar/events"),
                          ("POST", "/v1/web/fetch"), ("GET", "/docs"), ("GET", "/openapi.json")]:
         assert api.request(method, path).status_code in {404, 405}
 
@@ -195,70 +193,6 @@ def test_audit_log_has_no_content(api, tmp_path):
     api.post("/v1/wiki/append/Notes/Inbox", json={"text": "very private note"})
     log = (tmp_path / "data" / "audit" / "audit.jsonl").read_text()
     assert "wiki.append" in log and "very private" not in log
-
-
-def test_own_calendar_create_read_delete(api, upstreams):
-    created = api.post("/v1/own-calendar/events", json={
-        "title": "Order gift for Oma", "start": "2026-12-23T09:00:00+01:00",
-        "alarm_minutes_before": 0})
-    assert created.status_code == 200
-    uid = created.json()["uid"]
-    assert list(upstreams.own_events) == [f"{uid}.ics"]
-    ics = upstreams.own_events[f"{uid}.ics"].decode()
-    assert "DTSTART:20261223T080000Z" in ics and "BEGIN:VALARM" in ics
-    put = next(r for r in upstreams.requests if r.method == "PUT")
-    assert put.headers["If-None-Match"] == "*"
-
-    events = api.get("/v1/calendar/events", params={**WEEK, "calendars": "brain"}).json()
-    assert [e["title"] for e in events["events"]] == ["Order gift for Oma"]
-    assert api.get("/v1/capabilities").json()["own_calendar"] == "brain"
-
-    assert api.delete(f"/v1/own-calendar/events/{uid}").status_code == 200
-    assert upstreams.own_events == {}
-    assert api.delete(f"/v1/own-calendar/events/{uid}").status_code == 404
-
-
-def test_own_calendar_all_day_event(api, upstreams):
-    resp = api.post("/v1/own-calendar/events", json={
-        "title": "Bin day", "start": "2026-12-24", "alarm_minutes_before": -540})
-    assert resp.status_code == 200
-    ics = next(iter(upstreams.own_events.values())).decode()
-    assert "DTSTART;VALUE=DATE:20261224" in ics and "DTEND;VALUE=DATE:20261225" in ics
-    assert "TRIGGER:PT9H" in ics
-
-
-@pytest.mark.parametrize("uid", ["swim-1", "../family/swim-1", "homebrain-x",
-                                 "homebrain-" + "0" * 31])
-def test_own_calendar_cannot_delete_other_events(api, upstreams, uid):
-    assert api.delete(f"/v1/own-calendar/events/{uid}").status_code in {403, 404}
-    assert not any(r.method == "DELETE" for r in upstreams.requests)
-
-
-@pytest.mark.parametrize("body", [
-    {"title": "x", "start": "2026-12-23T09:00:00"},
-    {"title": "x", "start": "2026-12-23T09:00:00+01:00", "end": "2026-12-23T08:00:00+01:00"},
-    {"title": "x", "start": "2026-12-23", "end": "2026-12-23T10:00:00+01:00"},
-    {"title": "", "start": "2026-12-23"},
-])
-def test_own_calendar_rejects_bad_events(api, upstreams, body):
-    assert api.post("/v1/own-calendar/events", json=body).status_code in {400, 422}
-    assert upstreams.own_events == {}
-
-
-def test_own_calendar_daily_cap(api):
-    for _ in range(3):
-        assert api.post("/v1/own-calendar/events",
-                        json={"title": "x", "start": "2026-12-24"}).status_code == 200
-    assert api.post("/v1/own-calendar/events",
-                    json={"title": "x", "start": "2026-12-24"}).status_code == 429
-
-
-def test_family_calendars_never_get_writes(api, upstreams):
-    api.post("/v1/own-calendar/events", json={"title": "x", "start": "2026-12-24"})
-    api.get("/v1/calendar/events", params=WEEK)
-    for r in upstreams.requests:
-        if r.url.path.startswith("/cal/family/"):
-            assert r.method == "REPORT"
 
 
 def test_shared_wiki_is_readable(api):
