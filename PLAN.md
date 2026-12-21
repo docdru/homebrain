@@ -11,7 +11,7 @@ A locally hosted family assistant that:
 - **reads** family data: calendars (CalDAV on RustiCal), and later contacts, weather and a few town web pages;
 - **keeps its own memory and notes** in its own GitQuire wiki, which the family can read and edit too (todos are plain lists there);
 - **keeps its own files** in its own Seafile account, with its library shared with the family;
-- **reminds** the family through **its own calendar**, which everyone subscribes to on their phones, and **notes things** they do not want to forget;
+- **reminds** the family with messages in the group when wiki action items are due, and **notes things** they do not want to forget;
 - **talks** through a dedicated Signal number in the family group;
 - runs on open-weight models on hardware at home, with no cloud AI.
 
@@ -19,7 +19,7 @@ The brain writes in English, but much of what it reads (letters, school notes, w
 
 ### Hard requirements
 
-1. **No write access to family data.** The brain writes only to spaces it owns: its own calendar, its wiki, its Seafile library and the family group chat.
+1. **No write access to family data.** The brain writes only to spaces it owns: its wiki, its Seafile library and the family group chat.
 2. **The brain holds no credentials.** A gateway holds them all and enforces written access rules.
 3. **The brain can reach nothing but the gateway.** No internet, no LAN, no direct path to the model server.
 4. **Small and readable.** Plain Python that one person can read in an evening. No agent framework.
@@ -38,7 +38,8 @@ The brain writes in English, but much of what it reads (letters, school notes, w
 | Question | Decision |
 |---|---|
 | Typed gateway API or method-filtering CalDAV proxy | **Typed API.** The gateway speaks CalDAV itself and offers a small JSON API. |
-| MVP scope | Calendar (read), the brain's own calendar for reminders (write, added 2026-12-21), the brain's own GitQuire wiki (write), its own Seafile library (read and write), Signal, a local model via Ollama. |
+| MVP scope | Group calendars (read), the brain's own GitQuire wiki (write) and shared family wikis (read), its own Seafile library (read and write), Signal, a local model via Ollama. |
+| Reminders | Action items with `due:` in the brain's wiki, posted in the group when due. A calendar of its own was built and then dropped on 2026-12-21: the family would not look at it, and GitQuire's action-item view covers the overview. |
 | Todos | Plain Markdown task lists (`- [ ] …`) on pages in the brain's wiki. No separate todo app. |
 | Signal number | A dedicated second SIM. |
 | Language | Briefs in English; German input must be handled. |
@@ -56,7 +57,6 @@ Why OrbStack: it uses the least memory and CPU of the three on Apple silicon, st
                  brain_net (internal, no route out)            egress_net
 ┌──────────────┐        ┌───────────────────────────┐
 │    brain     │  HTTP  │          gateway          │──► RustiCal (CalDAV, read only)
-│              │        │                           │──► RustiCal: brain's own calendar (write)
 │              ├───────►│  credentials + access     │──► brain's wiki repo on Forgejo (git) ──► GitQuire
 │ no secrets   │        │  rules + audit log        │──► Seafile (brain's own library)
 │ no internet  │        │                           │──► signal-cli-rest-api ──► Signal
@@ -79,12 +79,12 @@ Read:
 
 - `GET /v1/calendar/events?start=&end=&calendars=`: expanded occurrences (recurrences and time zones resolved by the gateway), with hidden fields removed per calendar
 - `GET /v1/wiki/pages/{path}`, `GET /v1/wiki/list?prefix=`, `GET /v1/wiki/search?q=`: the brain's own wiki
+- `GET /v1/shared-wikis/{id}/pages/{path}`, `…/list`, `…/search`: family wikis shared with the brain's Forgejo user, read only (no write route exists)
 - `GET /v1/files/list?dir=`, `GET /v1/files/text?path=`: the brain's own Seafile library; text is extracted from `.txt`, `.md` and `.pdf`
 - `GET /v1/messages/inbox?after=`: new messages from allowlisted senders only
 
 Write, each limited to brain-owned targets:
 
-- `POST /v1/own-calendar/events`, `DELETE /v1/own-calendar/events/{uid}`: only in the brain's own calendar, only new events with ids the gateway generates and deletions of those, with a daily cap. Its events are read through the same `GET /v1/calendar/events` as the family's
 
 - `PUT /v1/wiki/pages/{path}`, `POST /v1/wiki/append/{path}`: only inside the brain's wiki, only `.md`, only under the configured prefixes
 - `PUT /v1/files/text?path=`: only inside the brain's library, only `.md` and `.txt`, only under the configured folders (default `/Brain/`)
@@ -100,12 +100,12 @@ One YAML file, `config/access.yaml` (git-ignored), with a committed `config/acce
 
 - Anything not listed is denied.
 - The gateway **refuses to start** if a referenced secret is missing or a writable prefix is unsafe.
-- The CalDAV client for family calendars can only send `PROPFIND`, `REPORT` and `GET`. Read-only holds by construction, not only by rule, because RustiCal has no documented read-only sharing. A separate writing client is bound to the brain's own calendar collection, and the gateway refuses to start if that collection is one of the family's calendars.
+- The CalDAV client for family calendars can only send `PROPFIND`, `REPORT` and `GET`. Read-only holds by construction, not only by rule, because RustiCal has no documented read-only sharing.
 - Every request is written to an append-only audit log (time, route, decision, no content).
 
 ### The wiki: the brain's own Forgejo user, through git
 
-GitQuire stores each wiki in a git repository on Forgejo and pulls about every 30 seconds, so a push from the gateway shows up in the wiki within a minute. Forgejo signs people in through Authelia, so the brain's Authelia user is also its Forgejo user, and Forgejo permissions decide which wiki repositories it can reach, as for any family member. The gateway clones only the brain's wiki and pushes over HTTPS as that user, with a Forgejo access token limited to that one repository ("Specific repositories", `write:repository`). The account has no Forgejo password because it signs in through Authelia, and git needs a password or a token, so the token is its git login. Typed links and properties are plain Markdown and frontmatter, so nothing is lost. If we later want GitQuire's MCP tools (search, views, comments), the same user can create a GitQuire agent token and the gateway can add that behind the same API.
+GitQuire stores each wiki in a git repository on Forgejo and pulls about every 30 seconds, so a push from the gateway shows up in the wiki within a minute. Forgejo signs people in through Authelia, so the brain's Authelia user is also its Forgejo user, and Forgejo permissions decide which wiki repositories it can reach, as for any family member. The gateway clones the brain's own wiki and pushes over HTTPS as that user, with a Forgejo access token limited to the brain's repositories ("Specific repositories", `write:repository`). Family wikis shared with that user (Read in Forgejo) are cloned too, read only: the gateway has no route to write them, and Forgejo refuses the account's writes there anyway. The brain searches them when answering questions (added 2026-12-21). The account has no Forgejo password because it signs in through Authelia, and git needs a password or a token, so the token is its git login. Typed links and properties are plain Markdown and frontmatter, so nothing is lost. If we later want GitQuire's MCP tools (search, views, comments), the same user can create a GitQuire agent token and the gateway can add that behind the same API.
 
 ### Brain design
 
@@ -113,7 +113,7 @@ Principle: **code gathers the facts, the model only writes and interprets.**
 
 - **Morning brief**: code fetches today's and tomorrow's events, open todos from the wiki, and new documents in the shared Seafile inbox folder. Each new document is summarised in English by a separate model call that gets no tools and must return a fixed JSON shape (quarantined reading). The model then writes the brief from the facts. If the model fails, a plain facts-only brief is sent instead. The brief goes to the group and is saved as `Briefs/YYYY-MM-DD.md` in the wiki.
 - **Chat**: deterministic commands in the family group, in English or German: `note: …` / `notiz: …`, `todo: …` / `aufgabe: …`, `todos`, `remind: …` / `erinnere uns: …`, `reminders`, `cancel reminder N`, `brief`, `help`.
-- **Reminders**: the brain's own calendar, shared with the family in RustiCal, so reminders reach everyone's phones with an alert. A wiki note only gets seen when someone opens it; anything with a time goes in the calendar, memory and context go in the wiki. For `remind: …`, the model only reads the title, date and time out of that one message; code checks them (not in the past, at most a year ahead) and creates the event, and the reply states the date so a misreading is caught at once. A message addressed to the brain by name gets an answer written from a facts block (next 7 days, open todos). The model never chooses actions.
+- **Reminders**: action items in the brain's wiki (`- [ ] order the gift (Alex) due: 2026-12-26 at: 09:00` on `Notes/Reminders.md`), which GitQuire lists by due date and the family can edit or tick off. Every minute the brain posts open items that are due, from that page and the todo pages, once each, with catch-up after sleep. For `remind: …`, the model only reads the title, date and time out of that one message; code checks them (not in the past, at most a year ahead) and writes the line, and the reply states the date so a misreading is caught at once. A message addressed to the brain by name gets an answer written from a facts block (next 7 days, open todos). The model never chooses actions.
 - **Scheduler**: a small loop with persisted "last run" dates. A laptop sleeps, so a missed brief runs once on wake (until a configurable cut-off) instead of being skipped or repeated.
 - **LLM client**: about 50 lines over the OpenAI-compatible API through the gateway. No LangChain.
 
@@ -159,22 +159,21 @@ The brain gets its own Authelia user, like a family member, and the family share
 ### MVP (this pull request)
 
 - Repo skeleton, `.gitignore`, CI (ruff, tests, gitleaks, `docker compose config`, isolation test), Dependabot, `SECURITY.md`.
-- Gateway: config and secrets loading, audit log, read-only CalDAV with recurrence expansion, the brain's own calendar (create and delete its own events), wiki over git as the brain's Forgejo user, Seafile library, Signal send and receive with allowlists and a daily cap, LLM proxy with a model allowlist.
-- Brain: morning brief (configurable time, catch-up after sleep), wiki page per brief, chat commands, notes and todos in the wiki, reminders in its own calendar, document summaries from the Seafile inbox folder.
+- Gateway: config and secrets loading, audit log, read-only CalDAV with recurrence expansion, wiki over git as the brain's Forgejo user, Seafile library, Signal send and receive with allowlists and a daily cap, LLM proxy with a model allowlist.
+- Brain: morning brief (configurable time, catch-up after sleep), wiki page per brief, chat commands, notes, todos and reminders in the wiki with messages when due, document summaries from the Seafile inbox folder.
 - Docs: `docs/setup-mac.md`, `docs/setup-signal.md`, `docs/setup-accounts.md`.
 - Tests use fake upstreams (HTTP mocks and a local bare git repo); no real data and no real model in CI.
 - Done when: CI is green, and on the Mac the family group gets a brief at 07:00 and can add notes and todos.
 
 ### Next
 
-1. **Reminders from documents**: when a summarised letter has a due date, the brief offers a reminder and a family member confirms it with one reply, so untrusted text never adds events by itself.
+1. **Reminders from documents**: when a summarised letter has a due date, the brief offers a reminder and a family member confirms it with one reply, so untrusted text never adds reminders by itself.
 2. **Eval set** of 20–30 fixture cases, including German letters and injection attempts, and a runner to compare models on the Air.
 3. **Contacts and birthdays** (CardDAV, read only, name and birthday only).
 4. **Weather** (Open-Meteo, location in private config) and **town pages** (fixed URL list, change detection).
-5. **Reading family wikis** the family shares with the brain's Forgejo user, read-only through the gateway.
-6. **Shopping list** once its API is known.
-7. **Email**: a separate mailbox for the brain that the family forwards to, treated as untrusted input.
-8. **Dedicated hardware**: `compose.gpu.yaml`, a larger model chosen with the same evals, host firewall, backups of the brain's SQLite and Signal volumes.
+5. **Shopping list** once its API is known.
+6. **Email**: a separate mailbox for the brain that the family forwards to, treated as untrusted input.
+7. **Dedicated hardware**: `compose.gpu.yaml`, a larger model chosen with the same evals, host firewall, backups of the brain's SQLite and Signal volumes.
 
 ## 6. Repository layout
 
@@ -206,8 +205,8 @@ Stack: Python 3.13, `uv` workspace, FastAPI + `httpx`, `icalendar` + `recurring-
 
 | Threat | Answer |
 |---|---|
-| Brain or model is tricked into changing family data | No route to family data exists except calendar reads; the family-calendar client cannot send writes; the writing client is bound to the brain's own calendar |
-| Brain floods the shared calendar | New events only from a family member's `remind:` message, a daily cap at the gateway, and deletion limited to the brain's own events |
+| Brain or model is tricked into changing family data | No route to family data exists except reads (calendars, shared wikis); the CalDAV client cannot send writes |
+| Brain floods the group with reminders | Each due item is posted once; messages have a daily cap at the gateway |
 | Brain is tricked into leaking data | No outbound path except the family group and its own wiki and library, which the family already sees |
 | Stranger messages the brain | Sender allowlist at the gateway; unknown senders dropped and logged |
 | Brain's Authelia password leaks | One-factor rule limited to the brain's user and domains; services the brain does not need stay two-factor; password can be rotated in one file |
@@ -217,7 +216,7 @@ Stack: Python 3.13, `uv` workspace, FastAPI + `httpx`, `icalendar` + `recurring-
 
 ## 9. Still open
 
-- Which family wikis, if any, to share with the brain's Forgejo user for reading.
+Nothing at the moment.
 
 ## 10. Sources checked
 

@@ -30,10 +30,13 @@ class PathRefused(Exception):
 
 
 class WikiConnector:
-    def __init__(self, access: AccessConfig, secrets: Secrets, workdir: Path) -> None:
-        assert access.wiki is not None
+    def __init__(self, access: AccessConfig, secrets: Secrets, workdir: Path,
+                 config: WikiConfig | None = None, read_only: bool = False) -> None:
+        wiki = config or access.wiki
+        assert wiki is not None
         self.access = access
-        self.config: WikiConfig = access.wiki
+        self.config: WikiConfig = wiki
+        self.read_only = read_only
         self.secrets = secrets
         self.dir = workdir
         self._lock = asyncio.Lock()
@@ -102,6 +105,8 @@ class WikiConnector:
         self._last_pull = time.monotonic()
 
     def _commit_and_push(self, rel: str, message: str) -> None:
+        if self.read_only:
+            raise PathRefused("this wiki is read only")
         self._git("add", "--", rel)
         if not self._git("status", "--porcelain", "--", rel).strip():
             return
@@ -131,6 +136,8 @@ class WikiConnector:
         return rel, full
 
     def writable(self, rel: str) -> bool:
+        if self.read_only:
+            return False
         return any(rel.startswith(p) for p in self.config.writable_prefixes)
 
     # --- API ----------------------------------------------------------------------------
