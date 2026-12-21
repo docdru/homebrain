@@ -180,7 +180,8 @@ class SignalConfig(Strict):
 class LlmConfig(Strict):
     url: str = "http://host.docker.internal:11434"
     models: list[str] = Field(min_length=1)
-    timeout_seconds: float = 300
+    # Thinking models on a laptop can take minutes for one answer.
+    timeout_seconds: float = 900
 
 
 class AccessConfig(Strict):

@@ -82,6 +82,6 @@ class Gateway:
         resp.raise_for_status()
 
     async def chat(self, payload: dict[str, object]) -> dict[str, object]:
-        resp = await self.http.post("/v1/llm/chat/completions", json=payload, timeout=600)
+        resp = await self.http.post("/v1/llm/chat/completions", json=payload, timeout=960)
         resp.raise_for_status()
         return resp.json()
