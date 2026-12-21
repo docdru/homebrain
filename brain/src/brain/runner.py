@@ -60,14 +60,16 @@ class Runner:
     async def tick_chat(self) -> None:
         after = int(self.store.get("inbox_after", "0") or 0)
         for msg in await self.gw.inbox(after):
+            # A private message gets a private answer.
+            to = None if msg.in_group else (msg.sender_id or None)
             try:
                 reply = await chat.handle(msg, self.gw, self.llm, self.settings, self.store)
                 if reply:
-                    await self.gw.send(reply)
+                    await self.gw.send(reply, to=to)
             except Exception as exc:  # noqa: BLE001 - one bad message must not stop the loop
                 log.warning("message %s: %s", msg.id, exc)
                 try:
-                    await self.gw.send("Sorry, that did not work. Try again later.")
+                    await self.gw.send("Sorry, that did not work. Try again later.", to=to)
                 except Exception:  # noqa: BLE001, S110
                     pass
             self.store.set("inbox_after", str(msg.id))

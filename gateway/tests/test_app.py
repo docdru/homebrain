@@ -163,6 +163,35 @@ def test_messages_go_only_to_the_group_with_a_daily_cap(api, upstreams):
     assert api.post("/v1/messages", json={"text": "three"}).status_code == 429
 
 
+def test_private_replies_only_to_allowlisted_people(api, upstreams):
+    signal = api.app_state.signal
+    msg = signal.accept(envelope("+10000000001", "hi", group=None))
+    assert msg.sender_id.startswith("s-") and "1000" not in msg.sender_id
+    assert api.post("/v1/messages", json={"text": "hi", "to": msg.sender_id}).status_code == 200
+    assert upstreams.sent[0]["recipients"] == ["+10000000001"]
+    for bad in ("+19999999999", "+10000000001", "Alex", "s-0000000000000000"):
+        assert api.post("/v1/messages", json={"text": "hi", "to": bad}).status_code == 403
+    assert len(upstreams.sent) == 1
+
+
+def test_private_reply_goes_to_the_writer_even_with_shared_names(api, upstreams):
+    signal = api.app_state.signal
+    senders = {"+10000000001": "Alex", "+10000000009": "Alex"}
+    signal.config = signal.config.model_copy(update={"senders": senders})
+    second = signal.accept(envelope("+10000000009", "hi", group=None))
+    assert api.post("/v1/messages", json={"text": "hi", "to": second.sender_id}
+                    ).status_code == 200
+    assert upstreams.sent[-1]["recipients"] == ["+10000000009"]
+
+
+def test_direct_messages_can_be_turned_off(api):
+    signal = api.app_state.signal
+    signal.config = signal.config.model_copy(update={"direct_messages": False})
+    assert signal.accept(envelope("+10000000001", "hi", group=None)) is None
+    to = signal.sender_id("+10000000001")
+    assert api.post("/v1/messages", json={"text": "hi", "to": to}).status_code == 403
+
+
 def envelope(sender: str, text: str, group: str | None = GROUP_INTERNAL) -> dict:
     data: dict = {"message": text}
     if group:
@@ -170,11 +199,13 @@ def envelope(sender: str, text: str, group: str | None = GROUP_INTERNAL) -> dict
     return {"envelope": {"sourceNumber": sender, "timestamp": 1, "dataMessage": data}}
 
 
-def test_inbox_keeps_only_family_messages_in_the_group(api):
+def test_inbox_keeps_only_family_messages(api):
     signal = api.app_state.signal
     assert signal.accept(envelope("+19999999999", "hi")) is None
+    assert signal.accept(envelope("+19999999999", "hi", group=None)) is None
     assert signal.accept(envelope("+10000000001", "hi", group="other")) is None
-    assert signal.accept(envelope("+10000000001", "hi", group=None)) is None
+    direct = signal.accept(envelope("+10000000001", "hi", group=None))
+    assert direct and direct.in_group is False and direct.sender == "Alex"
     msg = signal.accept(envelope("+10000000001", "todo: milk"))
     assert msg and msg.sender == "Alex"
     inbox = api.get("/v1/messages/inbox", params={"after": msg.id - 1}).json()["messages"]
