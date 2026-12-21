@@ -16,6 +16,7 @@ from datetime import date
 
 from pydantic import BaseModel
 
+from . import people as people_mod
 from . import todos as todo_mod
 from .gateway_client import Gateway
 from .llm import Llm
@@ -91,15 +92,28 @@ async def due_items(gw: Gateway, settings: Settings) -> list[todo_mod.Todo]:
     return [i for i in await open_items(gw) if i.due]
 
 
-def for_question(lists: list[Checklist], terms: list[str]) -> list[str]:
+def assigned(item: todo_mod.Todo, people: dict[str, str], asker: str = "") -> str:
+    """' [assigned to: Alex (you)]' worked out by code, so the model never matches logins."""
+    who = people_mod.assignees(item.text, people)
+    if not who:
+        return " [assigned to: nobody]"
+    names = [f"{w} (that is you, the person asking)" if asker and w.lower() == asker.lower()
+             else w for w in who]
+    return f" [assigned to: {', '.join(names)}]"
+
+
+def for_question(lists: list[Checklist], terms: list[str], people: dict[str, str] | None = None,
+                 asker: str = "") -> list[str]:
     """Lines for a question's facts: matching pages and items first, notes alongside."""
+    people = people or {}
     rows: list[tuple[int, str]] = []
     for cl in lists:
         note = f" [note on the list: {'; '.join(cl.notes)}]" if cl.notes else ""
         for item in cl.items:
             page, text = cl.page.lower(), item.text.lower()
             score = sum(2 * (t in page) + (t in text) for t in terms)
-            rows.append((-score, f"{item.text} ({cl.name}){note}"))
+            shown = people_mod.to_display(item.text, people)
+            rows.append((-score, f"{shown} ({cl.name}){assigned(item, people, asker)}{note}"))
     return [line for _, line in sorted(rows, key=lambda r: r[0])[:MAX_FOR_QUESTION]]
 
 

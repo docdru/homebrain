@@ -18,6 +18,7 @@ page. In the group, family members can write:
 | `note: …` / `notiz: …` | appended to `Notes/Inbox` in the brain's wiki |
 | `todo: …` / `aufgabe: …` | added as `- [ ] …` to `Todos/Family` |
 | `todos` / `aufgaben` | lists open todos |
+| `my todos` / `meine aufgaben` | lists the open todos assigned to you (by @mention) |
 | `remind: Friday 9:00 order the gift` / `erinnere uns: …` | adds an action item with `due:` to `Notes/Reminders`, posted in the group at that time |
 | `reminders` / `erinnerungen`, `cancel reminder 2` | lists upcoming reminders, removes one |
 | `brief` | today's brief again |

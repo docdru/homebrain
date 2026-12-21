@@ -55,5 +55,23 @@ def to_wiki(text: str, people: dict[str, str]) -> str:
     return MENTION.sub(repl, text)
 
 
+def assignees(text: str, people: dict[str, str]) -> list[str]:
+    """Who an item is assigned to, by name: '@alex fix the gate' -> ['Alex'].
+    A mention of someone not in BRAIN_PEOPLE is kept as the bare login."""
+    by_login = {login.lower(): name for name, login in people.items()}
+    out: list[str] = []
+    for m in MENTION.finditer(_full_names(text, people)):
+        who = by_login.get(m[1].lower()) or next(
+            (n for n in people if n.lower() == m[1].lower()), m[1])
+        if who.lower() not in {o.lower() for o in out}:
+            out.append(who)
+    return out
+
+
+def is_for(text: str, name: str, people: dict[str, str]) -> bool:
+    """True if the item mentions this person, by login or by name."""
+    return name.strip().lower() in {who.lower() for who in assignees(text, people)}
+
+
 def describe(people: dict[str, str]) -> str:
     return ", ".join(f"{name} = @{login}" for name, login in people.items()) or "none set"
