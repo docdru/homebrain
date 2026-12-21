@@ -80,3 +80,33 @@ def test_secret_names_cannot_escape(secrets_dir):
 def test_safe_paths(path, ok):
     assert is_safe_relative_path(path) is ok
 
+
+
+@pytest.mark.parametrize("content", [
+    "hausgeist:abc_def", "hausgeist$family:abc_def", "hausgeist:a$b:c_d\n",
+])
+def test_secret_user_and_password_accepts_special_chars(tmp_path, content):
+    (tmp_path / "rustical").write_text(content)
+    user, password = Secrets(tmp_path).user_and_password("rustical")
+    assert user.startswith("hausgeist") and password
+
+
+@pytest.mark.parametrize("content,problem", [
+    ("only_a_token", "no ':'"), (":token", "user"), ("hausgeist:", "empty"),
+    ("hausgeist:a\nb", "more than one line"),
+])
+def test_secret_errors_say_what_is_wrong(tmp_path, content, problem):
+    (tmp_path / "rustical").write_text(content)
+    with pytest.raises(ConfigError, match=problem):
+        Secrets(tmp_path).user_and_password("rustical")
+
+
+@pytest.mark.parametrize("group_id", ["group.…", "group.", "abc", "group.ab!c"])
+def test_bad_signal_group_id_is_a_config_error(tmp_path, group_id):
+    with pytest.raises(ConfigError, match="group_id"):
+        load_config(write(tmp_path, f"""
+signal:
+  number: "+491700000000"
+  group_id: "{group_id}"
+  senders: {{}}
+"""))

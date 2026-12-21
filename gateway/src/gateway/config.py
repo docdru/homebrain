@@ -4,6 +4,7 @@
 the secrets directory and are referenced by name, so the YAML never holds a credential.
 """
 
+import base64
 import os
 import re
 from pathlib import Path, PurePosixPath
@@ -130,6 +131,22 @@ class SignalConfig(Strict):
             else:
                 raise ValueError(f"sender must be a +phone number or a UUID: {key!r}")
         return out
+
+    @field_validator("group_id")
+    @classmethod
+    def _group_id(cls, value: str) -> str:
+        v = value.strip()
+        body = v.removeprefix("group.")
+        if (not v.startswith("group.") or not body
+                or not re.fullmatch(r"[A-Za-z0-9+/=]+", body)):
+            raise ValueError("signal.group_id must be the id from GET /v1/groups, "
+                             "like 'group.' followed by base64 (no placeholder '…')")
+        try:
+            base64.b64decode(body, validate=True)
+        except ValueError as exc:
+            raise ValueError("signal.group_id is not valid base64 after 'group.'") from exc
+        return v
+
     max_per_day: int = Field(default=30, ge=1, le=500)
 
 
@@ -206,8 +223,18 @@ class Secrets:
     def user_and_password(self, name: str) -> tuple[str, str]:
         value = self.get(name)
         user, sep, password = value.partition(":")
-        if not sep or not user or not password:
-            raise ConfigError(f"secret {name!r} must have the form user:password")
+        if not sep:
+            problem = "it has no ':'"
+        elif not user:
+            problem = "the part before ':' (user) is empty"
+        elif not password:
+            problem = "the part after ':' (password or token) is empty"
+        elif "\n" in value:
+            problem = "it has more than one line"
+        else:
+            return user, password
+        raise ConfigError(f"secret {name!r} must be one line of the form user:password, "
+                          f"but {problem}")
         return user, password
 
 
