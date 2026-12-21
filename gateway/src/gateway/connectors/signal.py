@@ -19,7 +19,7 @@ import websockets
 from homebrain_contracts import InboundMessage
 
 from ..audit import AuditLog
-from ..config import SignalConfig
+from ..config import SignalConfig, normalize_group_id
 from ..http import client
 
 log = logging.getLogger(__name__)
@@ -31,9 +31,7 @@ class SendRefused(Exception):
 
 def internal_group_id(group_id: str) -> str:
     """signal-cli-rest-api ids are 'group.' + base64 of the internal id that envelopes carry."""
-    if not group_id.startswith("group."):
-        raise ValueError("group_id must start with 'group.'")
-    return base64.b64decode(group_id.removeprefix("group.")).decode()
+    return base64.b64decode(normalize_group_id(group_id).removeprefix("group.")).decode()
 
 
 class SignalConnector:
