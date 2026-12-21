@@ -17,27 +17,25 @@ class FakeGateway:
     llm_replies: list[str] = field(default_factory=list)
     llm_calls: list[dict] = field(default_factory=list)
     llm_fails: bool = False
-    own_events: list[dict] = field(default_factory=list)
+    shared_pages: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path, method = request.url.path, request.method
         body = json.loads(request.content) if request.content else {}
         if path == "/v1/calendar/events":
-            if request.url.params.get("calendars") == "brain":
-                return httpx.Response(200, json={"events": [
-                    {"calendar": "brain", "uid": e["uid"], "title": e["title"],
-                     "start": e["start"], "end": e.get("end")} for e in self.own_events]})
             return httpx.Response(200, json={"events": self.events})
-        if path == "/v1/own-calendar/events" and method == "POST":
-            uid = f"homebrain-{len(self.own_events):032x}"
-            self.own_events.append({**body, "uid": uid})
-            return httpx.Response(200, json={"uid": uid})
-        if path.startswith("/v1/own-calendar/events/") and method == "DELETE":
-            uid = path.rsplit("/", 1)[-1]
-            before = len(self.own_events)
-            self.own_events = [e for e in self.own_events if e["uid"] != uid]
-            return httpx.Response(200 if len(self.own_events) < before else 404,
-                                  json={"status": "deleted"})
+        if path == "/v1/capabilities":
+            return httpx.Response(200, json={
+                "calendars": ["family"], "wiki": True, "shared_wikis": list(self.shared_pages),
+                "wiki_writable_prefixes": [], "files": False, "files_writable_dirs": [],
+                "messaging": True, "llm_models": ["test-model"]})
+        if path == "/v1/wiki/search" or path.startswith("/v1/shared-wikis/"):
+            pages = (self.pages if path == "/v1/wiki/search"
+                     else self.shared_pages[path.split("/")[3]])
+            q = request.url.params["q"].lower()
+            return httpx.Response(200, json={"hits": [
+                {"path": p, "line": line} for p, text in pages.items()
+                for line in text.splitlines() if q in line.lower()]})
         if path.startswith("/v1/wiki/pages/"):
             page = path.removeprefix("/v1/wiki/pages/")
             if method == "PUT":

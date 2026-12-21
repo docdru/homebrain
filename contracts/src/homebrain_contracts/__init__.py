@@ -40,22 +40,6 @@ class EventsResponse(BaseModel):
     events: list[Event]
 
 
-class OwnEventCreate(BaseModel):
-    """An event in the brain's own calendar, which the family subscribes to on their phones."""
-
-    title: str = Field(min_length=1, max_length=200)
-    start: When
-    end: When | None = None
-    description: str | None = Field(default=None, max_length=2000)
-    # Alert this many minutes before the start (negative: after it, e.g. -540 for 09:00 on an
-    # all-day event). None for no alert.
-    alarm_minutes_before: int | None = Field(default=None, ge=-1440, le=10080)
-
-
-class OwnEventCreated(BaseModel):
-    uid: str
-
-
 class WikiPage(BaseModel):
     path: str
     content: str
@@ -125,8 +109,8 @@ class OutboundMessage(BaseModel):
 
 class Capabilities(BaseModel):
     calendars: list[str]
-    own_calendar: str | None = None
     wiki: bool
+    shared_wikis: list[str] = []
     wiki_writable_prefixes: list[str]
     files: bool
     files_writable_dirs: list[str]

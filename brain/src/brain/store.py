@@ -12,6 +12,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS seen_files (
                 path TEXT PRIMARY KEY, mtime INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS sent_reminders (key TEXT PRIMARY KEY);
         """)
         self.db.commit()
 
@@ -27,6 +28,14 @@ class Store:
     def file_seen(self, path: str, mtime: int) -> bool:
         row = self.db.execute("SELECT mtime FROM seen_files WHERE path = ?", (path,)).fetchone()
         return bool(row) and row[0] >= mtime
+
+    def reminder_sent(self, key: str) -> bool:
+        return self.db.execute("SELECT 1 FROM sent_reminders WHERE key = ?", (key,)
+                               ).fetchone() is not None
+
+    def mark_reminder(self, key: str) -> None:
+        self.db.execute("INSERT OR IGNORE INTO sent_reminders (key) VALUES (?)", (key,))
+        self.db.commit()
 
     def mark_file(self, path: str, mtime: int) -> None:
         self.db.execute("INSERT INTO seen_files (path, mtime) VALUES (?, ?) "
