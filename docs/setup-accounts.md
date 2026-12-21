@@ -91,41 +91,33 @@ Do not use the default `HeaderAuthorization` strategy here: it reads the same `A
 header that Seafile tokens and DAV app tokens use. Header logins count as one factor, which
 the rule above allows.
 
-## RustiCal (calendars)
+## RustiCal (calendars, read only)
 
 RustiCal shares calendars through groups: a group is a principal with its own calendars
 (`/caldav/principal/<group>/<calendar>/`), and every member can use them. Members can read and
-write; there is no read-only membership.
+write; there is no read-only membership. The brain only reads group calendars; personal
+calendars stay private.
 
 1. **Account**: sign in to RustiCal's web UI once as the brain through Authelia (a private
    window). RustiCal creates the user on first OIDC sign-in when `allow_sign_up` is on. If your
-   `[oidc]` section has `require_group`, the brain must pass it, or leave it out of that group
-   and create the user with RustiCal's CLI instead.
+   `[oidc]` section has `require_group`, the brain must pass it, or create the user with
+   RustiCal's CLI instead.
 2. **Membership**: make the brain a member of the family's RustiCal group. If memberships come
    from Authelia groups (`[oidc.assign_memberships]`), the brain is deliberately in no Authelia
    group, so add the membership once with RustiCal's CLI on the server.
 3. **App token**: in RustiCal's web UI, signed in as the brain, create an app token.
    `secrets/rustical`: `<brain user>:<app token>`. DAV uses Basic auth with the user id and
    the token.
-4. **Its own calendar**: in the family group, create a calendar for the brain, e.g. id
-   `hausgeist`. Everyone in the group sees it on their phones (clients that follow
-   `calendar-home-set` find group calendars on their own; Apple Calendar needs it added through
-   `/caldav-compat/principal/<group>`).
-5. **`access.yaml`**: list the family calendars under `calendars` and the brain's calendar under
-   `own_calendar`, all with the `rustical` credential:
+4. **`access.yaml`**: list the group calendars the brain should read:
 
    ```yaml
    calendars:
      - id: family
-       url: https://dav.example.org/caldav/principal/<group>/<family calendar>/
+       url: https://dav.example.org/caldav/principal/<group>/<calendar>/
        credential: rustical
-   own_calendar:
-     id: brain
-     url: https://dav.example.org/caldav/principal/<group>/hausgeist/
-     credential: rustical
    ```
 
-6. **Check access** before starting the gateway (this lists the calendar, it changes nothing):
+5. **Check access** before starting the gateway (this lists the calendars, it changes nothing):
 
    ```sh
    curl -u '<brain user>:<app token>' -X PROPFIND -H 'Depth: 1' \
@@ -135,11 +127,11 @@ write; there is no read-only membership.
    If that is refused, RustiCal may want the group login form `<user>$<group>` as the user name;
    then use that form in `secrets/rustical` too.
 
-Membership lets the brain's token write to the family calendars too. The gateway is what keeps
-them read-only: its client for `calendars` can only send `PROPFIND`, `REPORT` and `GET`. A
-separate client is bound to the `own_calendar` collection and can only create new events (with
-ids it generates) and delete the ones it created, at most `max_new_per_day` a day. The gateway
-refuses to start if `own_calendar` is one of the `calendars`.
+Membership lets the brain's token write to the group calendars. The gateway is what keeps them
+read-only: its CalDAV client can only send `PROPFIND`, `REPORT` and `GET`, and there is no write
+route.
+
+Reminders do not need a calendar: they are action items in the brain's wiki (see below).
 
 ## Seafile (the brain's own library)
 
@@ -185,6 +177,12 @@ repository permissions decide which wikis it can reach, like for any family memb
 
 When someone asks the brain a question in the group, it searches its own wiki and the shared
 wikis for matching lines and answers from those, naming the page.
+
+**Reminders** live in the brain's wiki too. `remind: Friday 9:00 order the gift` adds
+`- [ ] order the gift (Alex) due: 2026-12-26 at: 09:00` to `Notes/Reminders.md`. GitQuire shows
+it in its action-item view (grouped by due date), and you can edit or tick it off there. The
+brain posts every open item that has a due date, on that page or on the todo pages, in the group
+at its time (`at:`), or at `REMINDER_TIME` (09:00) on its day.
 
 GitQuire pulls about every 30 seconds, so the brain's pages appear within a minute, and the
 family's edits reach the brain the same way.

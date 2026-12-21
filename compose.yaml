@@ -38,8 +38,8 @@ services:
       TODO_PAGES: ${TODO_PAGES:-Todos/Family.md}
       NOTES_PAGE: ${NOTES_PAGE:-Notes/Inbox.md}
       FILES_INBOX: ${FILES_INBOX-/Inbox/}
-      OWN_CALENDAR: ${OWN_CALENDAR-brain}
-      ALL_DAY_ALERT: ${ALL_DAY_ALERT:-09:00}
+      REMINDERS_PAGE: ${REMINDERS_PAGE:-Notes/Reminders.md}
+      REMINDER_TIME: ${REMINDER_TIME:-09:00}
     volumes:
       - brain_data:/data
     networks: [brain_net]

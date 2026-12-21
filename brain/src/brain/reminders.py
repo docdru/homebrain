@@ -1,23 +1,35 @@
-"""Reminders in the brain's own calendar, which the family subscribes to on their phones.
+"""Reminders as action items in the brain's own wiki, with a Signal message when they are due.
 
-Code decides that a reminder is created (the family wrote "remind: …"); the model only reads
-the date, time and title out of that one message, and code checks what it returns.
+`remind: Friday 9:00 order the gift` adds `- [ ] order the gift (Alex) due: 2026-12-26 at: 09:00`
+to the reminders page. GitQuire lists it with the other action items and the family can edit or
+tick it off there. Any open item with a due date on the reminders page or a todo page gets a
+message in the group at its time (or at REMINDER_TIME when it has none).
+
+Code decides that a reminder is created (the family wrote "remind: …"); the model only reads the
+date, time and title out of that one message, and code checks what it returns.
 """
 
+import hashlib
 import json
+import logging
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
-from homebrain_contracts import Event, OwnEventCreate
 from pydantic import BaseModel, Field
 
+from . import todos as todo_mod
 from .gateway_client import Gateway
 from .llm import Llm, LlmError
 from .settings import Settings
 from .store import Store
 
+log = logging.getLogger(__name__)
+
 LIST_KEY = "reminder_list"
 MAX_AHEAD = timedelta(days=366)
+# A reminder missed while the computer slept is still sent within this window.
+CATCH_UP = timedelta(hours=12)
+EXAMPLE = '"remind: Friday 9:00 order the gift"'
 
 EXTRACT_SYSTEM = """You read one reminder request from a family chat and return its parts.
 Today is {today}. The family's time zone is {tz}.
@@ -56,23 +68,20 @@ def check(fields: ReminderFields, now: datetime) -> Planned:
         raise ReminderRejected("That is more than a year away.")
     if at and datetime.combine(day, at, now.tzinfo) <= now:
         raise ReminderRejected("That time has passed.")
-    return Planned(title=" ".join(fields.title.split()), day=day, at=at)
+    title = todo_mod.one_line(fields.title, 200)
+    # Keep the line parseable: no stray due:/at: in the title, no mentions that notify.
+    title = todo_mod.DUE.sub("", todo_mod.AT.sub("", title)).replace("@", "")
+    return Planned(title=" ".join(title.split()) or "Reminder", day=day, at=at)
 
 
-def to_event(p: Planned, settings: Settings, requested_by: str) -> OwnEventCreate:
-    note = f"Asked for by {requested_by} in the family chat."
-    if p.at:
-        start = datetime.combine(p.day, p.at, settings.tz)
-        return OwnEventCreate(title=p.title, start=start, end=start + timedelta(minutes=30),
-                              description=note, alarm_minutes_before=0)
-    alert = settings.all_day_alert
-    return OwnEventCreate(title=p.title, start=p.day, description=note,
-                          alarm_minutes_before=-(alert.hour * 60 + alert.minute))
+def to_line(p: Planned, requested_by: str) -> str:
+    line = f"- [ ] {p.title} ({todo_mod.one_line(requested_by, 40)}) due: {p.day.isoformat()}"
+    return line + (f" at: {p.at.strftime('%H:%M')}" if p.at else "")
 
 
-def describe(p: Planned) -> str:
-    when = p.day.strftime("%a %d %b")
-    return f"{when} {p.at.strftime('%H:%M')}" if p.at else f"{when} (all day)"
+def describe(day: date, at: time | None) -> str:
+    when = day.strftime("%a %d %b")
+    return f"{when} {at.strftime('%H:%M')}" if at else when
 
 
 async def create(text: str, sender: str, gw: Gateway, llm: Llm, settings: Settings) -> str:
@@ -82,42 +91,78 @@ async def create(text: str, sender: str, gw: Gateway, llm: Llm, settings: Settin
             EXTRACT_SYSTEM.format(today=now.strftime("%A %Y-%m-%d"), tz=settings.tz.key),
             text, ReminderFields, max_tokens=200)
     except LlmError:
-        return "I could not work out when. Try e.g. \"remind: Friday 9:00 order the gift\"."
+        return f"I could not work out when. Try e.g. {EXAMPLE}."
     try:
         planned = check(fields, now)
     except ReminderRejected as exc:
-        return f"{exc} Try e.g. \"remind: Friday 9:00 order the gift\"."
-    await gw.own_event_create(to_event(planned, settings, sender))
-    return (f"Reminder set: {describe(planned)}, {planned.title}. "
-            "It is in the Home Brain calendar. \"reminders\" lists them.")
+        return f"{exc} Try e.g. {EXAMPLE}."
+    await gw.wiki_append(settings.reminders_page, to_line(planned, sender),
+                         f"Reminder from {sender}")
+    at = planned.at or settings.reminder_time
+    return (f"Reminder set: {planned.title}, {describe(planned.day, at)}. I'll post it here "
+            f"then. It is in {settings.reminders_page.removesuffix('.md')}.")
 
 
-def _when(e: Event, settings: Settings) -> str:
-    if isinstance(e.start, datetime):
-        return e.start.astimezone(settings.tz).strftime("%a %d %b %H:%M")
-    return e.start.strftime("%a %d %b")
+async def all_items(gw: Gateway, settings: Settings) -> list[todo_mod.Todo]:
+    items: list[todo_mod.Todo] = []
+    for page in settings.reminder_sources:
+        text = await gw.wiki_page(page)
+        if text:
+            items.extend(todo_mod.parse(page, text))
+    return items
+
+
+def due_at(item: todo_mod.Todo, settings: Settings) -> datetime:
+    assert item.due
+    return datetime.combine(item.due, item.at or settings.reminder_time, settings.tz)
 
 
 async def upcoming(gw: Gateway, settings: Settings, store: Store) -> str:
-    assert settings.own_calendar
-    now = datetime.now(settings.tz)
-    events = await gw.events(now - timedelta(hours=1), now + timedelta(days=60),
-                             calendars=[settings.own_calendar])
-    store.set(LIST_KEY, json.dumps([[e.uid, e.title] for e in events[:20]]))
-    if not events:
-        return "No reminders in the next 60 days."
-    lines = [f"{i}. {_when(e, settings)}: {e.title}" for i, e in enumerate(events[:20], 1)]
-    return ("Reminders:\n" + "\n".join(lines)
-            + "\n\"cancel reminder 2\" removes number 2.")
+    today = datetime.now(settings.tz).date()
+    items = sorted((i for i in await all_items(gw, settings)
+                    if not i.done and i.due and i.due >= today),
+                   key=lambda i: due_at(i, settings))[:20]
+    store.set(LIST_KEY, json.dumps([[i.page, i.line, i.text] for i in items]))
+    if not items:
+        return "No reminders coming up."
+    lines = [f"{n}. {describe(i.due, i.at)}: {i.text}"  # type: ignore[arg-type]
+             for n, i in enumerate(items, 1)]
+    return "Reminders:\n" + "\n".join(lines) + '\n"cancel reminder 2" removes number 2.'
 
 
 async def cancel(number: int, gw: Gateway, store: Store) -> str:
     listed = json.loads(store.get(LIST_KEY, "[]") or "[]")
     if not 1 <= number <= len(listed):
-        return "Send \"reminders\" first, then cancel one by its number."
-    uid, title = listed[number - 1]
-    if not await gw.own_event_delete(uid):
-        return f"\"{title}\" was already gone."
+        return 'Send "reminders" first, then cancel one by its number.'
+    page, line, title = listed[number - 1]
+    content = await gw.wiki_page(page) or ""
+    lines = content.split("\n")
+    if line not in lines:
+        return f'"{title}" has changed or is gone; edit it in the wiki.'
+    lines[lines.index(line)] = line.replace("[ ]", "[x]", 1) + " → cancelled"
+    await gw.wiki_write(page, "\n".join(lines), f"Cancel reminder: {title}")
     del listed[number - 1]
     store.set(LIST_KEY, json.dumps(listed))
     return f"Cancelled: {title}."
+
+
+def _key(item: todo_mod.Todo) -> str:
+    raw = f"{item.page}|{item.text}|{item.due}|{item.at}"
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+async def send_due(gw: Gateway, settings: Settings, store: Store, now: datetime) -> int:
+    """Post every open item that is due now (or was, within the catch-up window)."""
+    sent = 0
+    for item in await all_items(gw, settings):
+        if item.done or not item.due:
+            continue
+        when = due_at(item, settings)
+        if not (now - CATCH_UP <= when <= now) or store.reminder_sent(_key(item)):
+            continue
+        late = " (sent late, the computer was asleep)" if now - when > timedelta(minutes=15) \
+            else ""
+        await gw.send(f"⏰ Reminder: {item.text}{late}")
+        store.mark_reminder(_key(item))
+        sent += 1
+    return sent
