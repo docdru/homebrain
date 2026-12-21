@@ -6,6 +6,8 @@ from datetime import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from . import people as people_mod
+
 
 def _time(value: str) -> time:
     hours, _, minutes = value.partition(":")
@@ -39,9 +41,13 @@ class Settings:
     name: str = "Brain"
     todo_pages: list[str] = field(default_factory=lambda: ["Todos/Family.md"])
     notes_page: str = "Notes/Inbox.md"
+    # Facts the family taught the brain with "learn: …"; editable in GitQuire.
+    conventions_page: str = "Notes/Conventions.md"
     briefs_prefix: str = "Briefs/"
     files_inbox: str | None = "/Inbox/"
     max_docs_per_brief: int = 5
+    # Names (as in Signal) -> GitQuire/Forgejo logins, for @mentions in the wiki.
+    people: dict[str, str] = field(default_factory=dict)
     # Open items in shared (read-only) wikis with a due date go into the brief and reminders
     # ("all"), or not ("off"). Items without a date are only used when asked.
     shared_due: str = "all"
@@ -70,10 +76,12 @@ class Settings:
             name=env.get("BRAIN_NAME", cls.name),
             todo_pages=_list(env.get("TODO_PAGES", "Todos/Family.md")),
             notes_page=env.get("NOTES_PAGE", cls.notes_page),
+            conventions_page=env.get("CONVENTIONS_PAGE", cls.conventions_page),
             briefs_prefix=env.get("BRIEFS_PREFIX", cls.briefs_prefix),
             files_inbox=env.get("FILES_INBOX", "/Inbox/") or None,
             max_docs_per_brief=int(env.get("MAX_DOCS_PER_BRIEF", "5")),
             reminders_page=env.get("REMINDERS_PAGE", cls.reminders_page),
             reminder_time=_time(env.get("REMINDER_TIME", "09:00")),
+            people=people_mod.parse(env.get("BRAIN_PEOPLE", "")),
             shared_due=_choice(env.get("SHARED_DUE", "all"), {"all", "off"}),
         )
