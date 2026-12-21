@@ -164,19 +164,32 @@ def test_messages_go_only_to_the_group_with_a_daily_cap(api, upstreams):
 
 
 def test_private_replies_only_to_allowlisted_people(api, upstreams):
-    assert api.post("/v1/messages", json={"text": "hi", "to": "Alex"}).status_code == 200
+    signal = api.app_state.signal
+    msg = signal.accept(envelope("+10000000001", "hi", group=None))
+    assert msg.sender_id.startswith("s-") and "1000" not in msg.sender_id
+    assert api.post("/v1/messages", json={"text": "hi", "to": msg.sender_id}).status_code == 200
     assert upstreams.sent[0]["recipients"] == ["+10000000001"]
-    assert api.post("/v1/messages", json={"text": "hi", "to": "+19999999999"}
-                    ).status_code == 403
-    assert api.post("/v1/messages", json={"text": "hi", "to": "Mallory"}).status_code == 403
+    for bad in ("+19999999999", "+10000000001", "Alex", "s-0000000000000000"):
+        assert api.post("/v1/messages", json={"text": "hi", "to": bad}).status_code == 403
     assert len(upstreams.sent) == 1
+
+
+def test_private_reply_goes_to_the_writer_even_with_shared_names(api, upstreams):
+    signal = api.app_state.signal
+    senders = {"+10000000001": "Alex", "+10000000009": "Alex"}
+    signal.config = signal.config.model_copy(update={"senders": senders})
+    second = signal.accept(envelope("+10000000009", "hi", group=None))
+    assert api.post("/v1/messages", json={"text": "hi", "to": second.sender_id}
+                    ).status_code == 200
+    assert upstreams.sent[-1]["recipients"] == ["+10000000009"]
 
 
 def test_direct_messages_can_be_turned_off(api):
     signal = api.app_state.signal
     signal.config = signal.config.model_copy(update={"direct_messages": False})
     assert signal.accept(envelope("+10000000001", "hi", group=None)) is None
-    assert api.post("/v1/messages", json={"text": "hi", "to": "Alex"}).status_code == 403
+    to = signal.sender_id("+10000000001")
+    assert api.post("/v1/messages", json={"text": "hi", "to": to}).status_code == 403
 
 
 def envelope(sender: str, text: str, group: str | None = GROUP_INTERNAL) -> dict:

@@ -297,11 +297,11 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         if signal is None:
             raise deny("messages.send", 404, "no messaging configured")
         try:
-            signal.recipient(body.to)
+            recipient = signal.recipient(body.to)
         except SendRefused as exc:
             raise deny("messages.send", 403, str(exc), private=True) from exc
         try:
-            await signal.send(body.text, to=body.to)
+            await signal.send(body.text, recipient)
         except SendRefused as exc:
             raise deny("messages.send", 429, str(exc)) from exc
         except httpx.HTTPError as exc:
