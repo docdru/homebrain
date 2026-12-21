@@ -190,6 +190,15 @@ def test_llm_model_allowlist_and_no_streaming(api):
     assert bad.status_code == 403
 
 
+def test_llm_reasoning_effort_is_passed_or_refused(api):
+    ok = api.post("/v1/llm/chat/completions",
+                  json={"model": "test-model", "messages": [], "reasoning_effort": "none"})
+    assert ok.status_code == 200 and ok.json()["reasoning_effort"] == "none"
+    bad = api.post("/v1/llm/chat/completions",
+                   json={"model": "test-model", "messages": [], "reasoning_effort": "x" * 50})
+    assert bad.status_code == 400
+
+
 def test_audit_log_has_no_content(api, tmp_path):
     api.post("/v1/wiki/append/Notes/Inbox", json={"text": "very private note"})
     log = (tmp_path / "data" / "audit" / "audit.jsonl").read_text()

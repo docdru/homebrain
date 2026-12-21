@@ -24,6 +24,9 @@ class Settings:
     brief_time: time = time(7, 0)
     brief_cutoff: time = time(12, 0)
     model: str = "qwen3.5:9b"
+    # Passed as reasoning_effort. "none" turns a thinking model's reasoning off, so the
+    # token budget goes to the answer; "" leaves the model's default.
+    reasoning: str = "none"
     name: str = "Brain"
     todo_pages: list[str] = field(default_factory=lambda: ["Todos/Family.md"])
     notes_page: str = "Notes/Inbox.md"
@@ -50,6 +53,7 @@ class Settings:
             brief_time=_time(env.get("BRIEF_TIME", "07:00")),
             brief_cutoff=_time(env.get("BRIEF_CUTOFF", "12:00")),
             model=env.get("BRAIN_MODEL", cls.model),
+            reasoning=env.get("BRAIN_REASONING", cls.reasoning),
             name=env.get("BRAIN_NAME", cls.name),
             todo_pages=_list(env.get("TODO_PAGES", "Todos/Family.md")),
             notes_page=env.get("NOTES_PAGE", cls.notes_page),

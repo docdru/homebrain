@@ -36,7 +36,8 @@ log = logging.getLogger(__name__)
 
 MAX_RANGE = timedelta(days=62)
 LLM_FIELDS = {"model", "messages", "temperature", "max_tokens", "response_format", "top_p",
-              "seed", "stop"}
+              "seed", "stop", "reasoning_effort"}
+REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high"}
 
 
 def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
@@ -304,6 +305,8 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         if model not in config.llm.models:
             raise deny(action, 403, "model not allowed", model=str(model)[:80])
         payload = {k: v for k, v in body.items() if k in LLM_FIELDS}
+        if payload.get("reasoning_effort", "none") not in REASONING_EFFORTS:
+            raise deny(action, 400, "reasoning_effort not allowed")
         payload["stream"] = False
         try:
             async with httpx.AsyncClient(timeout=config.llm.timeout_seconds,
