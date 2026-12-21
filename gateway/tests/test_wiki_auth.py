@@ -45,3 +45,23 @@ def test_wiki_access_rules(secrets_dir, wiki, match):
     (secrets_dir / "forgejo").write_text("homebrain:t\n")
     with pytest.raises(ConfigError, match=match):
         check_secrets(AccessConfig.model_validate({"wiki": wiki}), Secrets(secrets_dir))
+
+
+async def test_clone_error_is_one_line_with_a_hint(secrets_dir, tmp_path, wiki_remote):
+    from gateway.connectors.wiki import WikiError
+    cfg = access(str(wiki_remote), branch="master")
+    wiki = WikiConnector(cfg, Secrets(secrets_dir), tmp_path / "wiki")
+    with pytest.raises(WikiError) as err:
+        await wiki.list_pages()
+    msg = str(err.value)
+    assert "\n" not in msg and "Cloning into" not in msg
+    assert "master" in msg and "hint" in msg
+
+
+def test_git_errors_hide_credentials(secrets_dir, tmp_path):
+    cfg = access("https://git.example.org/x.git", credential="forgejo")
+    (secrets_dir / "forgejo").write_text("homebrain:t\n")
+    wiki = WikiConnector(cfg, Secrets(secrets_dir), tmp_path / "wiki")
+    text = wiki._explain("fatal: unable to access 'https://bot:secret@git.example.org/x.git/'"
+                         "\nAuthorization: Basic c2VjcmV0")
+    assert "secret" not in text and "c2VjcmV0" not in text

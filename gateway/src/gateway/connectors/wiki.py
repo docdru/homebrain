@@ -90,8 +90,24 @@ class WikiConnector:
         result = subprocess.run(["git", *args], cwd=cwd or self.dir, env=self._env(),
                                 capture_output=True, text=True, timeout=120, check=False)
         if result.returncode != 0:
-            raise WikiError(f"git {args[0]} failed: {result.stderr.strip()[-500:]}")
+            raise WikiError(f"git {args[0]} failed: {self._explain(result.stderr)}")
         return result.stdout
+
+    def _explain(self, stderr: str) -> str:
+        """git's error on one log line, without credentials, with a hint for common causes."""
+        lines = [ln.strip() for ln in stderr.splitlines()
+                 if ln.strip() and not ln.startswith("Cloning into")]
+        text = " | ".join(lines)[-800:]
+        text = re.sub(r"(https?://)[^/@\s]+@", r"\1***@", text)
+        text = re.sub(r"(?i)(authorization:\s*\w+\s+)\S+", r"\1***", text)
+        low = text.lower()
+        if "remote branch" in low and "not found" in low:
+            text += f" (hint: the repository has no branch '{self.config.branch}'; set branch:)"
+        elif "authentication failed" in low or " 401" in low or "403" in low:
+            text += " (hint: the token or its repository access, or Authelia in front of git)"
+        elif "not found" in low or " 404" in low:
+            text += " (hint: check the clone URL, and that the token covers this repository)"
+        return text or "no output"
 
     def _ensure_clone(self) -> None:
         if (self.dir / ".git").is_dir():
