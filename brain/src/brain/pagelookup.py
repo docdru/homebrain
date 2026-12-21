@@ -15,7 +15,11 @@ log = logging.getLogger(__name__)
 MAX_PAGES = 2
 MAX_CHARS = 4000
 URL = re.compile(r"https?://\S+")
-PATHLIKE = re.compile(r"[\wÄÖÜäöüß.-]+(?:/[\wÄÖÜäöüß.-]+)+")
+# Every segment needs two letters, so "24/7" or "1/2" is not a page.
+_SEG = r"(?=[\w.-]*[A-Za-zÄÖÜäöüß][\w.-]*[A-Za-zÄÖÜäöüß])[\wÄÖÜäöüß.-]+"
+PATHLIKE = re.compile(rf"(?<![\w/]){_SEG}(?:/{_SEG})+(?![\w/])")
+# Common word pairs that look like paths.
+NOT_PAGES = {"and/or", "und/oder", "input/output", "on/off", "yes/no", "ja/nein"}
 
 
 def _norm(path: str) -> str:
@@ -30,10 +34,12 @@ def candidates(question: str) -> list[str]:
     for url in URL.findall(question):
         rest = rest.replace(url, " ")
         parts = urlsplit(url.rstrip("?.,!)"))
-        # GitQuire links put the page after '#/': …/w/forgejo/owner/Repo/#/house/todos
-        out.append(parts.fragment.lstrip("/") if parts.fragment else parts.path)
+        # Only GitQuire page links, which put the page after '#/':
+        # …/w/forgejo/owner/Repo/#/house/todos
+        if parts.fragment.startswith("/"):
+            out.append(parts.fragment.lstrip("/"))
     out.extend(PATHLIKE.findall(rest))
-    return [c for c in (_norm(c) for c in out) if c]
+    return [c for c in (_norm(c) for c in out) if c and c not in NOT_PAGES]
 
 
 def _matches(page: str, cand: str) -> bool:
@@ -42,16 +48,12 @@ def _matches(page: str, cand: str) -> bool:
         "/" in cand and key.endswith("/" + cand))
 
 
-async def find(gw: Gateway, question: str) -> list[tuple[str, str]]:
-    """(label, content) of the pages the question names, at most MAX_PAGES."""
+async def find(gw: Gateway, question: str, shared: list[str]) -> list[tuple[str, str]]:
+    """(label, content) of the pages the question names, at most MAX_PAGES; `shared` are
+    the readable shared wikis."""
     cands = candidates(question)
     if not cands:
         return []
-    try:
-        shared = (await gw.capabilities()).shared_wikis
-    except Exception as exc:  # noqa: BLE001
-        log.warning("capabilities: %s", exc)
-        shared = []
     found: list[tuple[str, str]] = []
     for wiki in [*shared, None]:
         try:
@@ -60,13 +62,14 @@ async def find(gw: Gateway, question: str) -> list[tuple[str, str]]:
             log.warning("page list %s: %s", wiki or "own", exc)
             continue
         for cand in cands:
-            for page in pages:
-                if not _matches(page, cand):
-                    continue
+            # An exact match first, then the shortest path that ends with the candidate.
+            matching = sorted((p for p in pages if _matches(p, cand)),
+                              key=lambda p: (_norm(p) != cand, len(p)))
+            for page in matching:
                 text = await (gw.shared_page(wiki, page) if wiki else gw.wiki_page(page))
-                if text is not None:
-                    found.append((f"{wiki or 'own'}:{page.removesuffix('.md')}",
-                                  text[:MAX_CHARS]))
+                if text is None:
+                    continue  # gone since the listing
+                found.append((f"{wiki or 'own'}:{page.removesuffix('.md')}", text[:MAX_CHARS]))
                 if len(found) >= MAX_PAGES:
                     return found
                 break

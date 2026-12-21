@@ -25,6 +25,15 @@ class Store:
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
         self.db.commit()
 
+    def keys(self, prefix: str) -> list[str]:
+        rows = self.db.execute("SELECT key FROM kv WHERE substr(key, 1, ?) = ?",
+                               (len(prefix), prefix)).fetchall()
+        return [r[0] for r in rows]
+
+    def delete(self, key: str) -> None:
+        self.db.execute("DELETE FROM kv WHERE key = ?", (key,))
+        self.db.commit()
+
     def file_seen(self, path: str, mtime: int) -> bool:
         row = self.db.execute("SELECT mtime FROM seen_files WHERE path = ?", (path,)).fetchone()
         return bool(row) and row[0] >= mtime
