@@ -16,6 +16,7 @@ from homebrain_contracts import InboundMessage
 from . import (
     audience,
     birthdays,
+    changelog,
     conventions,
     dates,
     pagelookup,
@@ -48,6 +49,7 @@ HELP = """I understand:
 • brief to get today's brief again
 • answer all (or antworte immer) and I answer in the group without my name, except when you
   write to each other; answer by name (or antworte nur mit Namen) to stop. Now: {mode}
+• changelog (or änderungsprotokoll) to see my new features
 • {name}, <question> to ask about the calendar, birthdays, todos and notes (in a private
   chat with me, just the question)"""
 
@@ -78,7 +80,8 @@ ANSWER_NAMED = {"answer by name", "answer only by name", "only answer by name",
 @dataclass(frozen=True)
 class Command:
     # learn | note | todo | todos | mytodos | remind | reminders | cancel | birthdays | brief |
-    # dates | savedates | discarddates | forgetdates | answerall | answernamed | help | question
+    # dates | savedates | discarddates | forgetdates | answerall | answernamed | changelog |
+    # whichchanges | help | question
     kind: str
     text: str = ""
 
@@ -130,6 +133,12 @@ def parse(text: str, name: str, private: bool = False, named: bool = False) -> C
         return Command("birthdays")
     if word in {"brief", "briefing"}:
         return Command("brief")
+    if m := changelog.COMMAND.fullmatch(t):
+        return Command("changelog", "all" if m["all"] else "")
+    if addressed and changelog.ASKS_FOR_LIST.fullmatch(t):
+        return Command("changelog")
+    if addressed and changelog.VAGUE.fullmatch(t):
+        return Command("whichchanges")
     if word in ANSWER_ALL:
         return Command("answerall")
     if word in ANSWER_NAMED:
@@ -305,6 +314,10 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
         return (f"OK, I now answer only when you write \"{settings.name}, …\", mention me or "
                 "reply to me, and to commands. \"answer all\" (\"antworte immer\") changes "
                 "it back.")
+    if cmd.kind == "changelog":
+        return changelog.listing(everything=bool(cmd.text))
+    if cmd.kind == "whichchanges":
+        return changelog.WHICH_CHANGES
     if cmd.kind == "note":
         note = people.to_wiki(todo_mod.one_line(cmd.text), settings.people)
         line = f"- {now:%Y-%m-%d %H:%M} · {msg.sender}: {note}"
@@ -405,6 +418,7 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
     if known := birthdays.for_question(facts.birthdays, asked, now.date()):
         context += ("\n\nBirthdays from the contacts (dates and ages are already worked out):\n"
                     + "\n".join(f"- {line}" for line in known))
+    context += changelog.for_question(cmd.text)
     asked_before = " ".join(t["text"] for t in history if t["who"] != "you")
     saved_terms = wikisearch.terms(cmd.text) + wikisearch.terms(asked_before)
     if saved := dates.for_question(facts.date_sets, saved_terms, now.date()):

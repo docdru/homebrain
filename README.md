@@ -27,6 +27,7 @@ page. In the group, family members can write:
 | `dates` / `termine`, `forget dates <name>` | lists the saved sets of dates, removes one |
 | `brief` | today's brief again |
 | `Brain, <question>` | an answer from the calendar, birthdays, todos, notes and the wikis |
+| `changelog` / `änderungsprotokoll`, or `Brain, what are your new features?` | what is new in the brain itself, from [its change log](brain/src/brain/CHANGELOG.md) |
 | `answer all` / `antworte immer` | it answers without its name, except when you write to each other |
 | `answer by name` / `antworte nur mit Namen` | back to answering only when addressed (the default) |
 | `help` / `hilfe` | this list |
@@ -58,6 +59,10 @@ uv run ruff check .
 ```
 
 Tests use fake upstreams and an invented family; no real data and no real model.
+
+Every pull request that changes something the family can notice adds a line to
+[brain/src/brain/CHANGELOG.md](brain/src/brain/CHANGELOG.md). The brain lists its new
+features from that file.
 
 ## Licence
 
