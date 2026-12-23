@@ -6,7 +6,7 @@ replace the brain later talks to the gateway through these shapes.
 
 import re
 from datetime import date, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field
 
@@ -151,6 +151,12 @@ class InboundMessage(BaseModel):
     sender_id: str = ""
     # With files, the text may be empty.
     files: list[SharedFile] = []
+    # Who Signal says the message is for: an @mention picked from Signal's list, or a reply to
+    # (quote of) someone's message. A mention of the brain is taken out of the text; one of
+    # somebody else reads "@Name".
+    to_brain: Literal["mention", "reply"] | None = None
+    # Names from signal.senders, or "someone" for a person not listed there.
+    to_members: list[str] = []
 
 
 class Inbox(BaseModel):
@@ -162,6 +168,9 @@ class OutboundMessage(BaseModel):
     # None: the family group. Otherwise the sender_id of an inbound message, for a private
     # reply; the gateway maps it back to that person and refuses anything else.
     to: str | None = Field(default=None, min_length=1, max_length=80)
+    # The id of the inbound message this answers. One answer per message is not counted against
+    # the daily limit, so a busy chat can't use up the messages reserved for reminders.
+    in_reply_to: int | None = None
 
 
 class Capabilities(BaseModel):
@@ -175,4 +184,6 @@ class Capabilities(BaseModel):
     files: bool
     files_writable_dirs: list[str]
     messaging: bool
+    # Names of the people the brain listens to in Signal.
+    members: list[str] = []
     llm_models: list[str]

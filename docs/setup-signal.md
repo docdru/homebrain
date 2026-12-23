@@ -56,7 +56,33 @@ whom, have each person write in the group and look at `sourceUuid` in
 `curl "http://127.0.0.1:8080/v1/receive/$NUMBER"` (still in setup mode).
 
 Only messages from the listed `senders`, in that group, reach the brain. It only ever posts to
-that group, at most `max_per_day` messages a day.
+that group (or privately to a listed sender), at most `max_per_day` messages a day. One answer
+to each message you write is not counted, so a busy chat can't use up the reminders.
+
+## When it answers in the group
+
+Out of the box, the brain answers commands and messages addressed to it: by its name (with six
+letters or more, one typo is fine), with an @mention, or as a reply to one of its messages.
+
+Write `answer all` (`antworte immer`) in the group and it answers without its name too. The
+setting survives a restart; `answer by name` (`antworte nur mit Namen`) turns it off, and `help`
+shows it. It then stays quiet when a message
+
+- mentions someone else, or is a reply to someone else's message,
+- is written to a family member by name ("Sam, can you …", "…, Sam?"). It knows the names under
+  `senders` and in `BRAIN_PEOPLE`; "when does Sam have swimming?" is still a question for it,
+- answers something a family member was just asked,
+- is only "ok", "thanks" or an emoji, or
+- arrives late because the computer slept (15 minutes, for questions 3 hours).
+
+The model decides the rest and can choose to stay quiet, so it will sometimes get that wrong. To
+follow who talks to whom, the brain keeps the last few group messages for half an hour while
+this is on.
+
+👀 on your message means it is working on it. If that fails, it says so. If it finds the message
+wasn't for it after all, the 👀 goes away again. No 👀 and no answer means it did not take the
+message as meant for it. A remark that isn't a question gets no 👀, only an answer if there is
+one.
 
 ## Sharing dates as a calendar file
 

@@ -103,6 +103,7 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
             files=files is not None,
             files_writable_dirs=config.files.writable_dirs if config.files else [],
             messaging=signal is not None,
+            members=sorted(set(signal.config.senders.values())) if signal else [],
             llm_models=config.llm.models if config.llm else [],
         )
 
@@ -361,13 +362,33 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         except SendRefused as exc:
             raise deny("messages.send", 403, str(exc), private=True) from exc
         try:
-            await signal.send(body.text, recipient)
+            await signal.send(body.text, recipient, body.in_reply_to)
         except SendRefused as exc:
             raise deny("messages.send", 429, str(exc)) from exc
         except httpx.HTTPError as exc:
             raise upstream_failed("messages.send", exc) from exc
         audit.record("messages.send", True, chars=len(body.text), private=body.to is not None)
         return {"status": "sent"}
+
+    async def react(message_id: int, remove: bool) -> dict[str, str]:
+        if signal is None:
+            raise deny("messages.seen", 404, "no messaging configured")
+        try:
+            await signal.mark_seen(message_id, remove)
+        except SendRefused as exc:
+            raise deny("messages.seen", 404, str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise upstream_failed("messages.seen", exc) from exc
+        audit.record("messages.seen", True, id=message_id, remove=remove)
+        return {"status": "ok"}
+
+    @app.put("/v1/messages/{message_id}/seen")
+    async def seen(message_id: int) -> dict[str, str]:
+        return await react(message_id, remove=False)
+
+    @app.delete("/v1/messages/{message_id}/seen")
+    async def unseen(message_id: int) -> dict[str, str]:
+        return await react(message_id, remove=True)
 
     # --- model --------------------------------------------------------------------------
 

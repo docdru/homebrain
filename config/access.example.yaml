@@ -67,7 +67,7 @@ signal:
     # and number under the same name is fine.
     "00000000-0000-4000-8000-000000000001": Parent A
     "00000000-0000-4000-8000-000000000002": Parent B
-  max_per_day: 30
+  max_per_day: 30                    # one answer per message you write is not counted
   # Listed senders can also chat with the brain 1:1; it answers them privately.
   direct_messages: true
 
