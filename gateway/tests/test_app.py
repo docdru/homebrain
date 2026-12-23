@@ -56,10 +56,12 @@ def test_routes_are_the_documented_ones(api):
     writes = sorted((m, r.path) for r in api.app.routes for m in getattr(r, "methods", ())
                     if m not in {"GET", "HEAD"})
     assert writes == [
+        ("DELETE", "/v1/messages/{message_id}/seen"),
         ("POST", "/v1/llm/chat/completions"),
         ("POST", "/v1/messages"),
         ("POST", "/v1/wiki/append/{path:path}"),
         ("PUT", "/v1/files/text"),
+        ("PUT", "/v1/messages/{message_id}/seen"),
         ("PUT", "/v1/wiki/pages/{path:path}"),
     ]
 
@@ -212,6 +214,70 @@ def test_inbox_keeps_only_family_messages(api):
     inbox = api.get("/v1/messages/inbox", params={"after": msg.id - 1}).json()["messages"]
     assert [m["text"] for m in inbox] == ["todo: milk"]
     assert api.get("/v1/messages/inbox", params={"after": msg.id}).json()["messages"] == []
+
+
+SAM = "8f0c3b1a-1111-4222-8333-944455556666"
+BRAIN = {"number": "+10000000000", "uuid": "00000000-0000-4000-8000-0000000000aa"}
+
+
+def addressed(text: str, mentions: list | None = None, quote: dict | None = None) -> dict:
+    env = envelope("+10000000001", text)
+    env["envelope"]["dataMessage"] |= {"mentions": mentions or []} | (
+        {"quote": {"id": 1, "text": "x"} | quote} if quote else {})
+    return env
+
+
+def test_mentions_and_replies_tell_who_a_message_is_for(api):
+    accept = api.app_state.signal.accept
+    msg = accept(addressed("\ufffc what's on?", [BRAIN | {"start": 0, "length": 1}]))
+    assert (msg.text, msg.to_brain, msg.to_members) == ("what's on?", "mention", [])
+    # Positions count UTF-16 units: the emoji takes two.
+    msg = accept(addressed("🎉 todo \ufffc and \ufffc", [
+        {"number": None, "uuid": SAM, "start": 8, "length": 1},
+        {"number": None, "uuid": BRAIN["uuid"][:-1] + "b", "start": 14, "length": 1}]))
+    assert (msg.text, msg.to_brain) == ("🎉 todo @Sam and @someone", None)
+    assert msg.to_members == ["Sam", "someone"]
+    msg = accept(addressed("yes", quote={"authorNumber": BRAIN["number"],
+                                         "authorUuid": BRAIN["uuid"]}))
+    assert (msg.to_brain, msg.to_members) == ("reply", [])
+    msg = accept(addressed("yes", quote={"authorNumber": None, "authorUuid": SAM}))
+    assert (msg.to_brain, msg.to_members) == (None, ["Sam"])
+    msg = accept(addressed("and this", quote={"authorNumber": "+10000000001"}))  # their own
+    assert (msg.to_brain, msg.to_members) == (None, [])
+    msg = accept(addressed("odd", [{"start": 99, "length": 1}, "x", {"start": "a"}]))
+    assert msg.text == "odd"
+
+
+def test_answers_do_not_use_up_the_daily_limit(api, upstreams):
+    signal = api.app_state.signal
+
+    def send(**extra):
+        return api.post("/v1/messages", json={"text": "hi"} | extra).status_code
+    group = signal.accept(envelope("+10000000001", "a question"))
+    private = signal.accept(envelope("+10000000001", "a question", group=None))
+    assert send(in_reply_to=group.id) == 200
+    assert send(in_reply_to=private.id, to=private.sender_id) == 200
+    # Counted: a second answer, and one that goes to another chat than the message came from.
+    third = signal.accept(envelope("+10000000001", "secret", group=None))
+    assert send(in_reply_to=group.id) == 200
+    assert send(in_reply_to=third.id) == 200
+    assert send() == 429 and send(in_reply_to=1) == 429  # the limit in this test is 2
+    assert send(in_reply_to=third.id, to=third.sender_id) == 200
+
+
+def test_only_accepted_messages_get_the_one_reaction(api, upstreams):
+    msg = api.app_state.signal.accept(envelope("+10000000001", "a question"))
+    url = f"/v1/messages/{msg.id}/seen"
+    assert api.put("/v1/messages/1/seen").status_code == 404
+    assert api.delete(url).status_code == 200 and upstreams.reactions == []  # nothing to remove
+    for _ in range(2):
+        assert api.put(url).status_code == 200
+    for _ in range(2):
+        assert api.delete(url).status_code == 200
+    assert [m for m, _ in upstreams.reactions] == ["POST", "DELETE"]
+    assert upstreams.reactions[0][1] == {
+        "reaction": "👀", "recipient": GROUP_ID, "target_author": "+10000000001", "timestamp": 1}
+    assert upstreams.sent == []
 
 
 def with_file(sender: str, key: str = "a1.ics", kind: str = "application/octet-stream",

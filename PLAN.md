@@ -90,7 +90,8 @@ Write, each limited to brain-owned targets:
 
 - `PUT /v1/wiki/pages/{path}`, `POST /v1/wiki/append/{path}`: only inside the brain's wiki, only `.md`, only under the configured prefixes
 - `PUT /v1/files/text?path=`: only inside the brain's library, only `.md` and `.txt`, only under the configured folders (default `/Brain/`)
-- `POST /v1/messages`: only to the family group, rate limited
+- `POST /v1/messages`: only to the family group or privately to a listed sender, rate limited; one answer per received message is not counted
+- `PUT` and `DELETE /v1/messages/{id}/seen`: a 👀 reaction on a received message, no other emoji
 
 Model: `POST /v1/llm/chat/completions`, a pass-through to Ollama's OpenAI-compatible API with a model allowlist.
 
@@ -116,6 +117,7 @@ Principle: **code gathers the facts, the model only writes and interprets.**
 - **Morning brief**: code fetches today's and tomorrow's events, open todos from the wiki, and new documents in the shared Seafile inbox folder. Each new document is summarised in English by a separate model call that gets no tools and must return a fixed JSON shape (quarantined reading). The model then writes the brief from the facts. If the model fails, a plain facts-only brief is sent instead. The brief goes to the group and is saved as `Briefs/YYYY-MM-DD.md` in the wiki.
 - **Chat**: deterministic commands in the family group, in English or German: `note: …` / `notiz: …`, `todo: …` / `aufgabe: …`, `todos`, `remind: …` / `erinnere uns: …`, `reminders`, `cancel reminder N`, `brief`, `help`.
 - **Reminders**: action items in the brain's wiki (`- [ ] order the gift (Alex) due: 2026-12-26 at: 09:00` on `Notes/Reminders.md`), which GitQuire lists by due date and the family can edit or tick off. Every minute the brain posts open items that are due, from that page and the todo pages, once each, with catch-up after sleep. For `remind: …`, the model only reads the title, date and time out of that one message; code checks them (not in the past, at most a year ahead) and writes the line, and the reply states the date so a misreading is caught at once. A message addressed to the brain by name gets an answer written from a facts block (next 7 days, open todos). The model never chooses actions.
+- **Answering without the name**: `answer all` in the group makes the brain answer every message that is not for someone else; `answer by name` (the default) turns that off. Code decides the clear cases from Signal's mention and reply data, names, and who was just asked something. For the rest, the model answers or says SKIP in the same call, so it costs no extra one.
 - **Dates from shared files**: a family member shares a calendar file (`.ics`) in Signal, in the group or 1:1. The gateway reads it and writes repeats out as single dates; the brain shows them and saves them only when the same person answers `save dates` (or yes). Each set is a wiki page in `Notes/Dates/` with one editable line per date, not action items, so passed dates don't pile up as todos, and nothing goes into a family calendar. The brief shows the ones for today and tomorrow, questions get the coming ones, and those with a reminder in the file are posted in the group at that time. Sharing a file again replaces the days it covers and keeps the others. The model never sees the file. PDFs and photos are refused for now.
 - **Scheduler**: a small loop with persisted "last run" dates. A laptop sleeps, so a missed brief runs once on wake (until a configurable cut-off) instead of being skipped or repeated.
 - **Birthdays**: code works out the next date and the age, and posts one message a week before and on the day, to the group for shared contacts and privately for someone's own. Private birthdays never reach the brief, because it is composed only from what the group may see.
@@ -209,7 +211,7 @@ Stack: Python 3.13, `uv` workspace, FastAPI + `httpx`, `icalendar` + `recurring-
 | Threat | Answer |
 |---|---|
 | Brain or model is tricked into changing family data | No route to family data exists except reads (calendars, birthdays, shared wikis); the DAV client cannot send writes |
-| Brain floods the group with reminders | Each due item is posted once; messages have a daily cap at the gateway |
+| Brain floods the group with reminders | Each due item is posted once; messages have a daily cap at the gateway, apart from one answer per received message |
 | Brain is tricked into leaking data | No outbound path except the family group and its own wiki and library, which the family already sees |
 | A shared calendar file is hostile or broken | Only from listed senders; size, entries and repeat rules are limited; the gateway passes on only titles, dates and places; markup and mentions are removed; saved only after the sender confirms |
 | Stranger messages the brain | Sender allowlist at the gateway; unknown senders dropped and logged |
