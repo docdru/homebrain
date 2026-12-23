@@ -92,3 +92,15 @@ def test_a_refused_login_is_a_login_error_with_a_hint(secrets_dir, tmp_path, mon
     with pytest.raises(WikiLoginError) as err:
         wiki._git("pull")
     assert "login was refused" in str(err.value) and "secrets/forgejo" in str(err.value)
+
+
+@pytest.mark.parametrize("stderr,login", [
+    ("fatal: unable to access 'https://git.example.org/x.git/': "
+     "The requested URL returned error: 403", True),
+    ("error: RPC failed; HTTP 401 curl 22", True),
+    ("fatal: bad object 4013abc", False),
+    ("fatal: repository 'https://git.example.org/x.git/' not found", False),
+])
+def test_login_refused_matches_only_http_status(stderr, login):
+    from gateway.connectors.wiki import LOGIN_REFUSED
+    assert bool(LOGIN_REFUSED.search(stderr)) is login

@@ -258,6 +258,7 @@ class Secrets:
         user, sep, password = value.partition(":")
         if "\n" in value or "\r" in value:
             problem = "it has more than one line (was other text pasted into it?)"
+        # Control characters other than \n (0x0a) and \r (0x0d), which the check above covers.
         elif re.search(r"[\x00-\x09\x0b-\x1f\x7f]", value):
             problem = "it contains control characters"
         elif not sep:

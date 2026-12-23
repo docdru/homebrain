@@ -35,8 +35,8 @@ class WikiLoginError(WikiError):
 
 # What git prints when the host refuses the token. With the token in http.extraHeader, a 401
 # makes git ask for a user name, which it can't without a terminal.
-LOGIN_REFUSED = re.compile(r"could not read username|authentication failed|\b40[13]\b",
-                           re.IGNORECASE)
+LOGIN_REFUSED = re.compile(r"could not read username|authentication failed|"
+                           r"(?:returned error|http(?: status)?):?\s*40[13]\b", re.IGNORECASE)
 
 
 class PathRefused(Exception):
