@@ -80,3 +80,25 @@ def test_failure_reply_names_a_refused_wiki_login():
     assert "can't log in to the wiki" in failure_reply(error(502, "wiki.read: login failed"))
     assert failure_reply(error(502, "wiki.read: upstream error")).startswith("Sorry")
     assert failure_reply(ValueError("x")).startswith("Sorry")
+
+
+@pytest.mark.parametrize("reply,kept", [
+    ("I don't know.", False),
+    ("I don’t have that information.", False),
+    ("Das weiß ich leider nicht.", False),
+    ("Dazu habe ich keine Informationen.", False),
+    ("Swimming is at 17:00.", True),
+    ("Mia's is on 3 February. I don't know Sam's. " + "More about Mia. " * 12, True),
+])
+def test_only_useful_replies_stay_in_the_chat_context(reply, kept):
+    text = chat.earlier([{"who": "Alex", "text": "a question"}, {"who": "you", "text": reply}])
+    assert "- Alex: a question" in text and (reply in text) is kept
+
+
+async def test_earlier_replies_come_before_the_facts(fake, gw, llm, settings, store):
+    fake.llm_replies = ["Swimming at 17:00.", "At the pool."]
+    await chat.handle(msg("Brain, what's on Monday?"), gw, llm, settings, store)
+    await chat.handle(msg("Brain, where is that?"), gw, llm, settings, store)
+    prompt = fake.llm_calls[-1]["messages"][1]["content"]
+    assert prompt.index("- you: Swimming at 17:00.") < prompt.index("Current facts:")
+    assert prompt.rstrip().endswith("Question from Alex: where is that?")

@@ -127,5 +127,16 @@ async def test_own_contacts_are_used_only_in_the_private_chat(fake, gw, llm, set
         assert ("Colleague" in reply) is private and "Mia" in reply
 
 
+async def test_an_old_i_dont_know_does_not_hide_the_new_answer(fake, gw, llm, settings, store):
+    fake.birthdays = [bday("Colleague", TODAY, private=True)]
+    fake.llm_replies = ["I don't know when that is.", "On 21 December."]
+    ask = msg("Brain, when is Colleague's birthday?")
+    await chat.handle(ask, gw, llm, settings, store)
+    fake.birthdays[0]["private"] = False  # now shared with the family
+    await chat.handle(ask, gw, llm, settings, store)
+    prompt = fake.llm_calls[-1]["messages"][1]["content"]
+    assert "I don't know" not in prompt and "- Colleague: 21 December" in prompt
+
+
 async def test_birthdays_command_without_contacts(fake, gw, llm, settings, store):
     assert "no contacts" in await chat.handle(msg("birthdays"), gw, llm, settings, store)
