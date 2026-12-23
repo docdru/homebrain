@@ -138,34 +138,58 @@ shows 29 February only in leap years and silently leaves out contacts it can't u
 asks only for contacts with a birthday, passes on only the name and the date, and has no write
 route. Someone born on 29 February is listed on 28 February in ordinary years.
 
-**Shared contacts** work with the brain's existing token when the address book belongs to a
-group the brain is a member of. List the address books, then add the one you want to
-`access.yaml`:
+**Find the address in RustiCal's web page.** Sign in, open **Addressbooks** and click the address
+book. The browser's address has the two parts you need: whose it is, and the address book's ID
+(which can differ from the name shown on the page):
 
-```sh
-curl -u '<brain user>:<app token>' -X PROPFIND -H 'Depth: 1' \
-  https://dav.example.org/carddav/principal/<group>/
 ```
+browser:      https://dav.example.org/frontend/user/<owner>/addressbook/<address book ID>
+access.yaml:  https://dav.example.org/carddav/principal/<owner>/<address book ID>/
+```
+
+`<owner>` is the group's ID for a shared address book, and the person's RustiCal user ID for
+their own.
+
+**Shared contacts** work with the brain's existing token when the address book belongs to a
+group the brain is a member of. For a group `family` with an address book `shared`:
 
 ```yaml
 contacts:
-  - id: family
-    url: https://dav.example.org/carddav/principal/<group>/<address book>/
-    credential: rustical
+  - id: family                       # a label you choose
+    url: https://dav.example.org/carddav/principal/family/shared/
+    credential: rustical             # the brain's existing file, secrets/rustical
     visible_to: family
 ```
 
-**Someone's own contacts** need an app token from their account: signed in to RustiCal as
-themselves, they create one and put `<their user>:<app token>` in its own file, e.g.
-`secrets/rustical-parent-a`. RustiCal can't limit a token to reading or to contacts, so this one
-could do anything in that person's calendars and contacts; only the gateway holds it, and only
-to read the address book listed. Deleting the token in RustiCal ends the access.
+**Someone's own contacts** need an app token from their account. In this example, the person is
+called `Alex` in `signal.senders`, and their RustiCal user ID is `alex.example`:
 
-```yaml
-  - id: parent-a
-    url: https://dav.example.org/carddav/principal/<their user>/<address book>/
-    credential: rustical-parent-a
-    visible_to: [Parent A]
+1. Alex signs in to RustiCal as themselves and opens **Profile**. The heading shows the user ID
+   ("alex.example's Profile"). It is the ID they have in RustiCal, not their Signal name, number
+   or UUID.
+2. There, Alex creates an app token.
+3. Put both on one line in a new file, `secrets/rustical-alex`: `alex.example:<app token>`.
+4. Add the address book under `contacts:`:
+
+   ```yaml
+     - id: alex-contacts             # a label you choose
+       url: https://dav.example.org/carddav/principal/alex.example/private/
+       credential: rustical-alex     # the file name in secrets/
+       visible_to: [Alex]            # the name from signal.senders, not the number or UUID
+   ```
+
+RustiCal can't limit a token to reading or to contacts, so this one could do anything in that
+person's calendars and contacts; only the gateway holds it, and only to read the address book
+listed. Deleting the token in RustiCal ends the access.
+
+**Check an address** before starting the gateway. This changes nothing; curl asks for a password,
+which is the app token. `207` means it works,
+`401` that the user ID or token is wrong or the account has no access to that address book, and
+`404` that there is no such address book:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -u '<user ID>' -X PROPFIND -H 'Depth: 0' \
+  https://dav.example.org/carddav/principal/<owner>/<address book ID>/
 ```
 
 `visible_to` decides who is told. `family` means the group, the brief and its wiki page. A list
