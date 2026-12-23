@@ -36,6 +36,19 @@ class CalendarConfig(Strict):
     behind_authelia: bool = False
 
 
+class ContactsConfig(Strict):
+    """An address book the gateway reads birthdays from. Only names and birthdays leave it."""
+
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    url: str
+    # Secret file holding "user:app-token" for the DAV server.
+    credential: str
+    # "family": may appear in the group, the brief and its wiki page. A list of names (as in
+    # signal.senders): only in those people's private chats with the brain.
+    visible_to: Literal["family"] | list[str]
+    behind_authelia: bool = False
+
+
 class WikiConfig(Strict):
     # The brain's own wiki repository on the Git host behind GitQuire (e.g. Forgejo), as an
     # https:// URL. The brain's own Forgejo account (signed in through Authelia) needs write
@@ -189,6 +202,7 @@ class LlmConfig(Strict):
 class AccessConfig(Strict):
     authelia: AutheliaConfig | None = None
     calendars: list[CalendarConfig] = []
+    contacts: list[ContactsConfig] = []
     wiki: WikiConfig | None = None
     shared_wikis: list[SharedWikiConfig] = []
     files: FilesConfig | None = None
@@ -297,6 +311,26 @@ def _check_wiki(label: str, wiki: WikiConfig, config: AccessConfig, secrets: Sec
         raise ConfigError(f"{label} is behind Authelia but no authelia credential is set")
 
 
+def _check_contacts(config: AccessConfig, secrets: Secrets) -> None:
+    ids = [b.id for b in config.contacts]
+    if len(ids) != len(set(ids)):
+        raise ConfigError("contacts ids must be unique")
+    for book in config.contacts:
+        label = f"contacts {book.id!r}"
+        secrets.user_and_password(book.credential)
+        if book.behind_authelia and not config.authelia:
+            raise ConfigError(f"{label} is behind Authelia but no authelia credential is set")
+        if book.visible_to == "family":
+            continue
+        if not book.visible_to:
+            raise ConfigError(f"{label}: visible_to is empty; use family or a list of names")
+        if not config.signal or not config.signal.direct_messages:
+            raise ConfigError(f"{label}: visible_to with names needs signal.direct_messages, "
+                              "because these birthdays are only told privately")
+        if not set(book.visible_to) <= set(config.signal.senders.values()):
+            raise ConfigError(f"{label}: visible_to has a name that is not in signal.senders")
+
+
 def check_secrets(config: AccessConfig, secrets: Secrets) -> None:
     """Refuse to start when a referenced secret is missing or malformed."""
     if config.authelia:
@@ -305,6 +339,7 @@ def check_secrets(config: AccessConfig, secrets: Secrets) -> None:
         secrets.user_and_password(cal.credential)
         if cal.behind_authelia and not config.authelia:
             raise ConfigError(f"calendar {cal.id!r} is behind Authelia but no authelia credential")
+    _check_contacts(config, secrets)
     if config.files:
         secrets.user_and_password(config.files.credential)
         if config.files.behind_authelia and not config.authelia:

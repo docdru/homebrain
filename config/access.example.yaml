@@ -16,6 +16,18 @@ calendars:
     hide_fields: [description]       # never leaves the gateway
     behind_authelia: false
 
+contacts:
+  # Birthdays, read only. Of each contact, only the name and the birthday leave the gateway.
+  - id: family
+    url: https://dav.example.org/carddav/principal/family/contacts/   # the address book URL
+    credential: rustical
+    visible_to: family               # may appear in the group, the brief and its wiki page
+  # Someone's own address book, with an app token from their account in its own secret file.
+  # - id: parent-a
+  #   url: https://dav.example.org/carddav/principal/parent-a/contacts/
+  #   credential: rustical-parent-a
+  #   visible_to: [Parent A]         # names from signal.senders; only in their private chat
+
 wiki:
   # The brain's own GitQuire wiki repository on Forgejo. The brain pushes as its own Forgejo
   # user (signed up through Authelia), with an access token limited to this repository.

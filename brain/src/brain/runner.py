@@ -4,7 +4,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
-from . import chat, people, reminders
+from . import birthdays, chat, people, reminders
 from .brief import compose, deliver
 from .gateway_client import Gateway
 from .llm import Llm
@@ -31,6 +31,7 @@ class Runner:
         self.store = store
         self.llm = Llm(gw, settings.model, settings.reasoning,
                    settings.think_tokens)
+        self.birthdays = birthdays.Reminders(gw, settings, store)
         self._last_reminder_check: datetime | None = None
 
     async def tick_brief(self, now: datetime) -> None:
@@ -79,7 +80,8 @@ class Runner:
         log.info("brain running; brief at %s %s", self.settings.brief_time, self.settings.tz)
         while True:
             now = datetime.now(self.settings.tz)
-            for job in (self.tick_brief(now), self.tick_reminders(now), self.tick_chat()):
+            for job in (self.tick_brief(now), self.tick_reminders(now),
+                        self.birthdays.tick(now), self.tick_chat()):
                 try:
                     await job
                 except Exception as exc:  # noqa: BLE001 - retry on the next tick

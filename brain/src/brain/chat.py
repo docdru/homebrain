@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 from homebrain_contracts import InboundMessage
 
-from . import conventions, pagelookup, people, reminders, shared_todos, wikisearch
+from . import birthdays, conventions, pagelookup, people, reminders, shared_todos, wikisearch
 from . import todos as todo_mod
 from .facts import gather, render
 from .gateway_client import Gateway
@@ -30,9 +30,10 @@ HELP = """I understand:
 • remind: Friday 9:00 order the gift (or erinnere uns: …) to get a reminder in the
   family group at that time
 • reminders (or erinnerungen) to list them, cancel reminder 2 to remove one
+• birthdays (or geburtstage) to list the next birthdays from the contacts
 • brief to get today's brief again
-• {name}, <question> to ask about the calendar, todos and notes (in a private chat with me,
-  just the question)"""
+• {name}, <question> to ask about the calendar, birthdays, todos and notes (in a private
+  chat with me, just the question)"""
 
 QUESTION_SYSTEM = """You are {name}, the family's assistant, answering {where}.
 Answer in English, or in German if the question is in German. Use only the facts given; if they
@@ -44,7 +45,8 @@ yourself. Plain text, at most 6 lines."""
 
 @dataclass(frozen=True)
 class Command:
-    # learn | note | todo | todos | mytodos | remind | reminders | cancel | brief | help | question
+    # learn | note | todo | todos | mytodos | remind | reminders | cancel | birthdays | brief |
+    # help | question
     kind: str
     text: str = ""
 
@@ -84,6 +86,8 @@ def parse(text: str, name: str, private: bool = False) -> Command | None:
         return Command("mytodos")
     if word in {"reminders", "erinnerungen"}:
         return Command("reminders")
+    if word in {"birthdays", "geburtstage"}:
+        return Command("birthdays")
     if word in {"brief", "briefing"}:
         return Command("brief")
     if word in {"help", "hilfe"}:
@@ -212,6 +216,10 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
         if cmd.kind == "reminders":
             return await reminders.upcoming(gw, settings, store)
         return await reminders.cancel(int(cmd.text), gw, store)
+    # Birthdays from someone's own contacts are only for their private chat.
+    to = None if msg.in_group else (msg.sender_id or None)
+    if cmd.kind == "birthdays":
+        return await birthdays.listing(gw, now.date(), to)
     if cmd.kind == "brief":
         from .brief import compose, deliver  # local import avoids a cycle
 
@@ -219,7 +227,8 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
         await deliver(gw, settings, store, brief, send=False)
         return brief.text
     # question
-    facts = await gather(gw, llm, settings, store, now.date(), days=7, with_documents=False)
+    facts = await gather(gw, llm, settings, store, now.date(), days=7, with_documents=False,
+                         to=to)
     notes = await gw.wiki_page(settings.notes_page) or ""
     recent_notes = "\n".join(notes.strip().splitlines()[-20:])
     wiki_lines = await wikisearch.context(gw, cmd.text)
@@ -236,8 +245,8 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
         readable = (await gw.capabilities()).shared_wikis
     except Exception:  # noqa: BLE001
         readable = []
-    named_pages = await pagelookup.find(
-        gw, " ".join([*(t["text"] for t in history if t["who"] != "you"), cmd.text]), readable)
+    asked = " ".join([*(t["text"] for t in history if t["who"] != "you"), cmd.text])
+    named_pages = await pagelookup.find(gw, asked, readable)
     context = (f"Now: {now:%A %d %B %Y %H:%M}\n\n{render(facts, settings.tz, days=7)}\n\n"
                f"Recent notes:\n{recent_notes or '- none'}\n\n"
                "Matching lines from the wikis ([own] is yours, others are the family's):\n"
@@ -256,6 +265,9 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
                 f"person): {people.describe(settings.people)}")
     context += ("\n\nFamily wikis you can read: " + (", ".join(readable) or
                 "none (none is configured, so say so if asked about one)"))
+    if known := birthdays.for_question(facts.birthdays, asked, now.date()):
+        context += ("\n\nBirthdays from the contacts (dates and ages are already worked out):\n"
+                    + "\n".join(f"- {line}" for line in known))
     context += conventions.for_prompt(await conventions.load(gw, settings))
     for label, text in named_pages:
         context += f"\n\nPage {label} (as asked for):\n{text}"

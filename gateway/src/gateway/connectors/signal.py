@@ -84,6 +84,15 @@ class SignalConnector:
                 return key
         raise RecipientRefused("not an allowed recipient")
 
+    def person(self, to: str) -> str:
+        """The display name of the allowlisted sender whose sender_id this is."""
+        return self.config.senders[self.recipient(to)]
+
+    def id_of(self, person: str) -> str:
+        """The sender_id to reach a person at. Their UUID comes before their number."""
+        keys = [k for k, name in self.config.senders.items() if name == person]
+        return self.sender_id(min(keys, key=lambda k: k.startswith("+")))
+
     async def send(self, text: str, recipient: str) -> None:
         """Send to a recipient from recipient()."""
         sent = self._sent_today()
