@@ -61,3 +61,9 @@ async def test_questions_about_changes_get_the_log(fake, gw, llm, settings, stor
     with_log, without = [c["messages"][1]["content"] for c in fake.llm_calls]
     assert changelog.load()[-1].text in with_log
     assert "Changes to you" not in without
+
+
+@pytest.mark.parametrize("asked", ["was ist neu?", "What is new?", "was ist neu bei Geburtstagen?",
+                                   "Did you change since Monday?"])
+def test_wordings_that_bring_the_log_into_a_question(asked):
+    assert "Changes to you" in changelog.for_question(asked)

@@ -24,7 +24,7 @@ ASKS_FOR_LIST = re.compile(
 # Other questions that may be about a change ("what changed about birthdays?").
 ABOUT_CHANGES = re.compile(
     r"change ?log|\bchange[sd]?\b|\bwhat['’]?s new\b|\bnew (?:features?|in|with|since)\b"
-    r"|\bupdate[sd]?\b|\bversion\b|änder|\bneues?\b|\bneuerung|\bfunktion", re.IGNORECASE)
+    r"|\bupdate[sd]?\b|\bversion\b|änder|\bneu(?:e[ns]?)?\b|\bneuerung|\bfunktion", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -70,7 +70,7 @@ def listing(everything: bool = False) -> str:
 
 def for_question(asked: str) -> str:
     """The changes for the question prompt, or nothing if the question is about something else."""
-    if not ABOUT_CHANGES.search(asked):
+    if not (ASKS_FOR_LIST.fullmatch(asked) or ABOUT_CHANGES.search(asked)):
         return ""
     changes = load()
     text = ("\n\nChanges to you, the assistant, newest first (what you learned to do; not changes "
