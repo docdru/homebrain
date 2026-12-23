@@ -17,6 +17,11 @@ NAMES = ["Alex Example", "Sam"]
     ("Hausgeisst: todos", "todos"),
     ("Hi Hausgeist, what's on?", "what's on?"),
     ("What's on, Hausgeist?", "What's on?"),
+    ("ausgeist, what's on?", "what's on?"),
+    ("Mausgeist, what's on?", "what's on?"),
+    ("Hausgeits, what's on?", "what's on?"),
+    ("Hausgeistt what's on?", "what's on?"),
+    ("Huasgeits, what's on?", None),
     ("Hausgast kommt morgen", None),
     ("Our Hausgeist is slow", None),
     ("what's on?", None),
@@ -42,6 +47,10 @@ def test_no_typos_in_short_names(text):
     ("When does Sam have swimming?", None),
     ("Sam has swimming at five, right?", None),
     ("Is that Sam's bag?", None),
+    ("Sam's bag is where?", None),
+    ("Sam told you the time already?", None),
+    ("Alex could you call Oma", "Alex Example"),
+    ("When do we meet Alex and Sam?", None),
     ("mail sam@example.org", None),
     ("Samstag, was machen wir?", None),
 ])
@@ -106,6 +115,14 @@ async def test_an_answer_to_a_family_member_is_left_alone(fake, ask, store):
     fake.llm_replies = ["Swimming."]
     assert await ask("when is swimming?", "Sam") == "Swimming."
     assert "- Alex to Sam: Sam, can you get bread?" in fake.llm_calls[0]["messages"][1]["content"]
+
+
+async def test_an_earlier_question_still_counts_after_another_one(fake, ask, store):
+    audience.set_answers_all(store, True)
+    await ask("Sam, can you get bread?", "Alex")
+    await ask("Alex, did you call Oma?", "Kim")
+    assert await ask("I'll bring some at five", "Sam") is None
+    assert fake.llm_calls == []
 
 
 async def test_the_model_can_decide_it_is_not_for_the_brain(fake, ask, store):

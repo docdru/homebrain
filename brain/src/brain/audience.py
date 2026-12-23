@@ -110,7 +110,9 @@ def named_member(text: str, members: list[str], logins: dict[str, str]) -> str |
         return ats[m[1].lower()]
     start = rf"^(?:(?:{_GREETING}|{_THANKS})[\s,]+)?({any_name})"
     for pattern in (rf"{start}\s*(?:[,:!?]|$)",
-                    rf"{start}\s+(?:\w+\s+(?:you|du)|please|bitte)\b",
+                    # Not "Sam told you …": that is about Sam.
+                    rf"{start}\s+(?:(?:can|could|will|would|do|did|are|have|should)\s+you|"
+                    rf"\w+st\s+du|please|bitte)\b",
                     rf",\s*({any_name})\s*[?!.]*$"):
         if m := re.search(pattern, text.strip(), re.IGNORECASE):
             return names[m[1].lower()]
