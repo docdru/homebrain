@@ -45,6 +45,7 @@ def secrets_dir(tmp_path: Path) -> Path:
     d = tmp_path / "secrets"
     d.mkdir()
     (d / "rustical").write_text("homebrain:app-token-123\n")
+    (d / "rustical-alex").write_text("alex:app-token-456\n")
     (d / "seafile").write_text("homebrain@example.org:seafile-pass\n")
     (d / "authelia").write_text("homebrain:authelia-pass\n")
     return d

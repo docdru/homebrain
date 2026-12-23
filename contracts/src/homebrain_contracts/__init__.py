@@ -40,6 +40,24 @@ class EventsResponse(BaseModel):
     events: list[Event]
 
 
+class Birthday(BaseModel):
+    """From a contact. The gateway passes on nothing else about the person."""
+
+    name: str
+    month: int = Field(ge=1, le=12)
+    day: int = Field(ge=1, le=31)
+    # None when the contact has no birth year.
+    year: int | None = None
+    # From an address book that only the person asking may see, not the family.
+    private: bool = False
+
+
+class Birthdays(BaseModel):
+    birthdays: list[Birthday]
+    # Contacts with a birthday that has no usable date or name.
+    unreadable: int = 0
+
+
 class WikiPage(BaseModel):
     path: str
     content: str
@@ -114,6 +132,9 @@ class OutboundMessage(BaseModel):
 
 class Capabilities(BaseModel):
     calendars: list[str]
+    contacts: list[str] = []
+    # sender_id of each person who has an address book only they may see.
+    birthday_recipients: list[str] = []
     wiki: bool
     shared_wikis: list[str] = []
     wiki_writable_prefixes: list[str]
