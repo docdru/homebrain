@@ -71,6 +71,8 @@ dates are forgotten after a day.
 - The brief shows the ones for today and tomorrow, and you can ask about them.
 - A date is posted in the group only if it has a reminder in the file. In the wiki that is the
   `(remind: 2027-01-06 19:00)` at the end of its line; add, change or delete it there.
+  At most three reminders per date are taken from the file, the earliest ones, to the minute.
+  Changing a line shortly after its reminder was posted can post it once more.
 - Sharing the same or a newer file again replaces the days that file covers. Earlier and later
   dates on the page stay.
 - `dates` lists what is saved; `forget dates <name>` removes a set.
