@@ -82,12 +82,20 @@ async def test_reminders_wait_after_a_failure_then_catch_up(fake, gw, settings, 
     assert fake.sent == ["🎂 Today: Mia's birthday"]
 
 
-async def test_reminders_can_be_off_and_need_contacts(fake, gw, settings, store):
-    await Reminders(gw, settings, store).tick(NOW)  # none configured
+async def test_reminders_can_be_off(fake, gw, settings, store):
     fake.birthdays = [bday("Mia", TODAY)]
     off = replace(settings, birthday_remind_days=[])
-    await Reminders(gw, off, store).tick(NOW + timedelta(days=1))
+    await Reminders(gw, off, store).tick(NOW)
     assert fake.sent == []
+
+
+async def test_contacts_added_later_in_the_day_still_get_todays_reminder(fake, gw, settings,
+                                                                         store):
+    await Reminders(gw, settings, store).tick(NOW)  # none configured yet
+    assert fake.sent == []
+    fake.birthdays = [bday("Mia", TODAY)]
+    await Reminders(gw, settings, store).tick(NOW + timedelta(hours=2))
+    assert fake.sent == ["🎂 Today: Mia's birthday"]
 
 
 async def test_brief_and_its_page_never_have_private_birthdays(fake, gw, llm, settings, store):

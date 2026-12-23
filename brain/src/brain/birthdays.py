@@ -143,11 +143,13 @@ class Reminders:
                 or self.store.get("birthdays_done") == now.date().isoformat()
                 or (self._retry_at and now < self._retry_at)):
             return
-        # Set first, so any failure below waits before the next try.
+        # Set first, so anything unfinished below waits before the next try.
         self._retry_at = now + RETRY_AFTER
         caps = await self.gw.capabilities()
+        if not caps.contacts:
+            return  # look again later: they may be added today
         failed = False
-        for to in [None, *caps.birthday_recipients] if caps.contacts else []:
+        for to in [None, *caps.birthday_recipients]:
             try:
                 await self._remind(to, now.date())
             except Exception as exc:  # noqa: BLE001 - the others still get theirs
