@@ -4,7 +4,8 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
-from . import birthdays, chat, people, reminders
+from . import chat, people, reminders
+from .birthdays import Reminders as BirthdayReminders
 from .brief import compose, deliver
 from .gateway_client import Gateway
 from .llm import Llm
@@ -31,7 +32,7 @@ class Runner:
         self.store = store
         self.llm = Llm(gw, settings.model, settings.reasoning,
                    settings.think_tokens)
-        self.birthdays = birthdays.Reminders(gw, settings, store)
+        self.birthdays = BirthdayReminders(gw, settings, store)
         self._last_reminder_check: datetime | None = None
 
     async def tick_brief(self, now: datetime) -> None:
