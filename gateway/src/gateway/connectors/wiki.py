@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-from ..config import AccessConfig, Secrets, WikiConfig, is_safe_relative_path
+from ..config import AccessConfig, ConfigError, Secrets, WikiConfig, is_safe_relative_path
 from ..http import authelia_headers, basic
 
 PULL_INTERVAL_SECONDS = 20
@@ -27,6 +27,16 @@ PAGE_COMMENT = re.compile(r"^\s*(\[\^c-[\w-]+\]:\s*\S|<!--.*\S.*-->\s*$)")
 
 class WikiError(Exception):
     pass
+
+
+class WikiLoginError(WikiError):
+    """The Git host refused the login, or the credential file is unusable."""
+
+
+# What git prints when the host refuses the token. With the token in http.extraHeader, a 401
+# makes git ask for a user name, which it can't without a terminal.
+LOGIN_REFUSED = re.compile(r"could not read username|authentication failed|\b40[13]\b",
+                           re.IGNORECASE)
 
 
 class PathRefused(Exception):
@@ -61,7 +71,10 @@ class WikiConnector:
         }
         headers: list[str] = []
         if self.config.credential:
-            user, token = self.secrets.user_and_password(self.config.credential)
+            try:
+                user, token = self.secrets.user_and_password(self.config.credential, token=True)
+            except ConfigError as exc:  # the file is reread each call, so a bad edit shows here
+                raise WikiLoginError(str(exc)) from exc
             headers.append(f"Authorization: {basic(user, token)}")
         for name, value in authelia_headers(self.access, self.secrets,
                                             self.config.behind_authelia).items():
@@ -90,7 +103,8 @@ class WikiConnector:
         result = subprocess.run(["git", *args], cwd=cwd or self.dir, env=self._env(),
                                 capture_output=True, text=True, timeout=120, check=False)
         if result.returncode != 0:
-            raise WikiError(f"git {args[0]} failed: {self._explain(result.stderr)}")
+            error = WikiLoginError if LOGIN_REFUSED.search(result.stderr) else WikiError
+            raise error(f"git {args[0]} failed: {self._explain(result.stderr)}")
         return result.stdout
 
     def _explain(self, stderr: str) -> str:
@@ -103,8 +117,11 @@ class WikiConnector:
         low = text.lower()
         if "remote branch" in low and "not found" in low:
             text += f" (hint: the repository has no branch '{self.config.branch}'; set branch:)"
-        elif "authentication failed" in low or " 401" in low or "403" in low:
-            text += " (hint: the token or its repository access, or Authelia in front of git)"
+        elif LOGIN_REFUSED.search(low):
+            secret = f"secrets/{self.config.credential}" if self.config.credential else "the key"
+            text += (f" (hint: the login was refused; check that {secret} is exactly "
+                     "user:token on one line, that the token is valid and covers this "
+                     "repository, and Authelia in front of git)")
         elif "not found" in low or " 404" in low:
             text += " (hint: check the clone URL, and that the token covers this repository)"
         return text or "no output"

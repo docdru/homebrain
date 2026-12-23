@@ -250,22 +250,29 @@ class Secrets:
             raise ConfigError(f"secret {name!r} is missing (expected {p})")
         return p.read_text(encoding="utf-8").strip()
 
-    def user_and_password(self, name: str) -> tuple[str, str]:
+    def user_and_password(self, name: str, token: bool = False) -> tuple[str, str]:
+        """'user:password' from a secret file. With token=True (an access token, as for git),
+        neither part may contain spaces, which catches text pasted into the file by accident.
+        The error says what is wrong, never what the file contains."""
         value = self.get(name)
         user, sep, password = value.partition(":")
-        if not sep:
+        if "\n" in value or "\r" in value:
+            problem = "it has more than one line (was other text pasted into it?)"
+        elif re.search(r"[\x00-\x09\x0b-\x1f\x7f]", value):
+            problem = "it contains control characters"
+        elif not sep:
             problem = "it has no ':'"
         elif not user:
             problem = "the part before ':' (user) is empty"
         elif not password:
             problem = "the part after ':' (password or token) is empty"
-        elif "\n" in value:
-            problem = "it has more than one line"
+        elif token and re.search(r"\s", value):
+            problem = ("it contains spaces, which a user name and token never have "
+                       "(was other text pasted into it?)")
         else:
             return user, password
-        raise ConfigError(f"secret {name!r} must be one line of the form user:password, "
-                          f"but {problem}")
-        return user, password
+        form = "user:token" if token else "user:password"
+        raise ConfigError(f"secret {name!r} must be one line of the form {form}, but {problem}")
 
 
 def load_config(path: Path) -> AccessConfig:
@@ -285,7 +292,7 @@ def _check_wiki(label: str, wiki: WikiConfig, config: AccessConfig, secrets: Sec
     if remote.startswith("https://"):
         if not wiki.credential:
             raise ConfigError(f"{label}: an https:// repo needs a credential")
-        secrets.user_and_password(wiki.credential)
+        secrets.user_and_password(wiki.credential, token=True)
     elif wiki.credential:
         raise ConfigError(f"{label}: credential is only used with an https:// repo")
     if wiki.ssh_key:

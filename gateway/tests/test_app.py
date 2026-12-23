@@ -293,3 +293,14 @@ def test_sender_keys_must_be_numbers_or_uuids(sender):
     with pytest.raises(ValueError):
         AccessConfig.model_validate({"signal": {"number": "+10000000000", "group_id": GROUP_ID,
                                                 "senders": {sender: "x"}}})
+
+
+def test_a_refused_wiki_login_tells_the_brain_only_that(api, monkeypatch):
+    from gateway.connectors.wiki import WikiConnector, WikiLoginError
+
+    async def refused(self, path):
+        raise WikiLoginError("git pull failed: secret detail")
+    monkeypatch.setattr(WikiConnector, "read", refused)
+    resp = api.get("/v1/wiki/pages/Todos/Family.md")
+    assert resp.status_code == 502
+    assert resp.json()["detail"] == "wiki.read: login failed"
