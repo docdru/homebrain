@@ -28,7 +28,11 @@ page. In the group, family members can write:
 | `brief` | today's brief again |
 | `Brain, <question>` | an answer from the calendar, birthdays, todos, notes and the wikis |
 | `changelog` / `änderungsprotokoll`, or `Brain, what are your new features?` | what is new in the brain itself, from [its change log](brain/src/brain/CHANGELOG.md) |
+| `answer all` / `antworte immer` | it answers without its name, except when you write to each other |
+| `answer by name` / `antworte nur mit Namen` | back to answering only when addressed (the default) |
 | `help` / `hilfe` | this list |
+
+👀 on a message means it is working on it; if that fails, it says so.
 
 Documents dropped into the `Inbox` folder of the brain's Seafile library (German or English,
 `.pdf`, `.txt`, `.md`) are summarised in English in the next brief.

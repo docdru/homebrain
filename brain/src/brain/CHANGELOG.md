@@ -6,6 +6,10 @@ say, no code or setup details, one line each, no names or other private details.
 day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
 ## 2026-12-23
+- Write "answer all" in the family group and I answer there without my name, except when you write to each other. "answer by name" turns that off again.
+- 👀 on your message means I am working on it. If that fails, I say so.
+- You can also call me with an @mention or by replying to one of my messages, and one typo in a longer name is fine.
+- When I didn't know something and you ask again, I look it up afresh instead of repeating "I don't know".
 - Write "changelog", or ask me "what are your new features?", to see what I have learned to do.
 - Share a calendar file (.ics) with me and answer "save dates": I keep its dates, show them in the brief and use them to answer questions. "dates" lists what is saved, "forget dates" and its name removes a set.
 - I know the birthdays from the contacts I can read: they are in the brief, and I remind you a week before and on the day. "birthdays" lists the next ones.

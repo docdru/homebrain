@@ -89,13 +89,14 @@ class Runner:
             try:
                 reply = await chat.handle(msg, self.gw, self.llm, self.settings, self.store)
                 if reply:
-                    await self.gw.send(people.to_display(reply, self.settings.people), to=to)
+                    await self.gw.send(people.to_display(reply, self.settings.people), to=to,
+                                       in_reply_to=msg.id)
             except Exception as exc:  # noqa: BLE001 - one bad message must not stop the loop
                 log.warning("message %s: %s", msg.id, exc)
                 try:
-                    await self.gw.send(failure_reply(exc), to=to)
-                except Exception:  # noqa: BLE001, S110
-                    pass
+                    await self.gw.send(failure_reply(exc), to=to, in_reply_to=msg.id)
+                except Exception as exc2:  # noqa: BLE001
+                    log.warning("could not report the failure of message %s: %s", msg.id, exc2)
             self.store.set("inbox_after", str(msg.id))
         chat.prune_history(self.store, datetime.now(self.settings.tz))
         prune_dates(self.store, datetime.now(self.settings.tz))

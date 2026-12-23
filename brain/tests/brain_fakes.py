@@ -13,6 +13,11 @@ class FakeGateway:
     files: list[dict] = field(default_factory=list)
     file_texts: dict[str, str] = field(default_factory=dict)
     inbox: list[dict] = field(default_factory=list)
+    members: list[str] = field(default_factory=lambda: ["Alex", "Sam"])
+    # Message ids that have a 👀 now, and all that ever got one.
+    seen: list[int] = field(default_factory=list)
+    ever_seen: list[int] = field(default_factory=list)
+    answered: list[int | None] = field(default_factory=list)
     sent: list[str] = field(default_factory=list)
     sent_private: list[tuple[str, str]] = field(default_factory=list)
     llm_replies: list[str] = field(default_factory=list)
@@ -45,7 +50,7 @@ class FakeGateway:
                 "birthday_recipients": [] if self.birthdays is None else ["s-alex"],
                 "wiki": True, "shared_wikis": list(self.shared_pages),
                 "wiki_writable_prefixes": [], "files": False, "files_writable_dirs": [],
-                "messaging": True, "llm_models": ["test-model"]})
+                "messaging": True, "members": self.members, "llm_models": ["test-model"]})
         if path.startswith("/v1/shared-wikis/") and path.endswith("/tasks"):
             pages = self.shared_pages[path.split("/")[3]]
             return httpx.Response(200, json={"hits": [
@@ -96,11 +101,20 @@ class FakeGateway:
             if isinstance(found, dict):
                 return httpx.Response(200, json=found)
             return httpx.Response(422, json={"detail": found})
+        if path.startswith("/v1/messages/") and path.endswith("/seen"):
+            message = int(path.split("/")[3])
+            if method == "PUT":
+                self.seen.append(message)
+                self.ever_seen.append(message)
+            else:
+                self.seen.remove(message)
+            return httpx.Response(200, json={"status": "ok"})
         if path == "/v1/messages/inbox":
             after = int(request.url.params["after"])
             return httpx.Response(200, json={"messages": [m for m in self.inbox
                                                           if m["id"] > after]})
         if path == "/v1/messages":
+            self.answered.append(body.get("in_reply_to"))
             if body.get("to"):
                 self.sent_private.append((body["to"], body["text"]))
             else:

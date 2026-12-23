@@ -1,5 +1,6 @@
 """The brain's only connection to the world."""
 
+import logging
 from datetime import datetime
 
 import httpx
@@ -18,6 +19,8 @@ from homebrain_contracts import (
     WikiPage,
     WikiSearchResult,
 )
+
+log = logging.getLogger(__name__)
 
 
 class FileUnreadable(Exception):
@@ -121,11 +124,25 @@ class Gateway:
         resp.raise_for_status()
         return SharedDates.model_validate(resp.json())
 
-    async def send(self, text: str, to: str | None = None) -> None:
-        """To the family group, or privately to one family member (their display name)."""
-        resp = await self.http.post("/v1/messages",
-                                    json={"text": text} | ({"to": to} if to else {}))
+    async def send(self, text: str, to: str | None = None,
+                   in_reply_to: int | None = None) -> None:
+        """To the family group, or privately to one family member (their sender_id)."""
+        body: dict[str, object] = {"text": text}
+        if to:
+            body["to"] = to
+        if in_reply_to is not None:
+            body["in_reply_to"] = in_reply_to
+        resp = await self.http.post("/v1/messages", json=body)
         resp.raise_for_status()
+
+    async def seen(self, message_id: int, remove: bool = False) -> None:
+        """Put 👀 on a message, or take it back. Only a courtesy, so it never fails."""
+        try:
+            resp = await self.http.request("DELETE" if remove else "PUT",
+                                           f"/v1/messages/{message_id}/seen")
+            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            log.warning("reaction to message %s: %s", message_id, exc)
 
     async def chat(self, payload: dict[str, object]) -> dict[str, object]:
         resp = await self.http.post("/v1/llm/chat/completions", json=payload, timeout=960)
