@@ -8,7 +8,7 @@ Last checked against upstream docs: 2026-12-19.
 
 A locally hosted family assistant that:
 
-- **reads** family data: calendars (CalDAV on RustiCal), and later contacts, weather and a few town web pages;
+- **reads** family data: calendars (CalDAV on RustiCal), birthdays from contacts (CardDAV), and later weather and a few town web pages;
 - **keeps its own memory and notes** in its own GitQuire wiki, which the family can read and edit too (todos are plain lists there);
 - **keeps its own files** in its own Seafile account, with its library shared with the family;
 - **reminds** the family with messages in the group when wiki action items are due, and **notes things** they do not want to forget;
@@ -78,6 +78,7 @@ Why OrbStack: it uses the least memory and CPU of the three on Apple silicon, st
 Read:
 
 - `GET /v1/calendar/events?start=&end=&calendars=`: expanded occurrences (recurrences and time zones resolved by the gateway), with hidden fields removed per calendar
+- `GET /v1/birthdays?to=`: names and birthdays from the contacts, nothing else about a person. Without `to`, only address books the family may see; with `to` (a sender id), also that person's own, for their private chat
 - `GET /v1/wiki/pages/{path}`, `GET /v1/wiki/list?prefix=`, `GET /v1/wiki/search?q=`: the brain's own wiki
 - `GET /v1/shared-wikis/{id}/pages/{path}`, `…/list`, `…/search`: family wikis shared with the brain's Forgejo user, read only (no write route exists)
 - `GET /v1/files/list?dir=`, `GET /v1/files/text?path=`: the brain's own Seafile library; text is extracted from `.txt`, `.md` and `.pdf`
@@ -101,7 +102,7 @@ One YAML file, `config/access.yaml` (git-ignored), with a committed `config/acce
 
 - Anything not listed is denied.
 - The gateway **refuses to start** if a referenced secret is missing or a writable prefix is unsafe.
-- The CalDAV client for family calendars can only send `PROPFIND`, `REPORT` and `GET`. Read-only holds by construction, not only by rule, because RustiCal has no documented read-only sharing.
+- The DAV client for calendars and contacts can only send `PROPFIND`, `REPORT` and `GET`. Read-only holds by construction, not only by rule, because RustiCal has no documented read-only sharing.
 - Every request is written to an append-only audit log (time, route, decision, no content).
 
 ### The wiki: the brain's own Forgejo user, through git
@@ -117,6 +118,7 @@ Principle: **code gathers the facts, the model only writes and interprets.**
 - **Reminders**: action items in the brain's wiki (`- [ ] order the gift (Alex) due: 2026-12-26 at: 09:00` on `Notes/Reminders.md`), which GitQuire lists by due date and the family can edit or tick off. Every minute the brain posts open items that are due, from that page and the todo pages, once each, with catch-up after sleep. For `remind: …`, the model only reads the title, date and time out of that one message; code checks them (not in the past, at most a year ahead) and writes the line, and the reply states the date so a misreading is caught at once. A message addressed to the brain by name gets an answer written from a facts block (next 7 days, open todos). The model never chooses actions.
 - **Dates from shared files**: a family member shares a calendar file (`.ics`) in Signal, in the group or 1:1. The gateway reads it and writes repeats out as single dates; the brain shows them and saves them only when the same person answers `save dates` (or yes). Each set is a wiki page in `Notes/Dates/` with one editable line per date, not action items, so passed dates don't pile up as todos, and nothing goes into a family calendar. The brief shows the ones for today and tomorrow, questions get the coming ones, and those with a reminder in the file are posted in the group at that time. Sharing a file again replaces the days it covers and keeps the others. The model never sees the file. PDFs and photos are refused for now.
 - **Scheduler**: a small loop with persisted "last run" dates. A laptop sleeps, so a missed brief runs once on wake (until a configurable cut-off) instead of being skipped or repeated.
+- **Birthdays**: code works out the next date and the age, and posts one message a week before and on the day, to the group for shared contacts and privately for someone's own. Private birthdays never reach the brief, because it is composed only from what the group may see.
 - **LLM client**: about 50 lines over the OpenAI-compatible API through the gateway. No LangChain.
 
 ### Untrusted content
@@ -171,11 +173,10 @@ The brain gets its own Authelia user, like a family member, and the family share
 
 1. **Reminders from documents**: when a summarised letter has a due date, the brief offers a reminder and a family member confirms it with one reply, so untrusted text never adds reminders by itself.
 2. **Eval set** of 20–30 fixture cases, including German letters and injection attempts, and a runner to compare models on the Air.
-3. **Contacts and birthdays** (CardDAV, read only, name and birthday only).
-4. **Weather** (Open-Meteo, location in private config) and **town pages** (fixed URL list, change detection).
-5. **Shopping list** once its API is known.
-6. **Email**: a separate mailbox for the brain that the family forwards to, treated as untrusted input.
-7. **Dedicated hardware**: `compose.gpu.yaml`, a larger model chosen with the same evals, host firewall, backups of the brain's SQLite and Signal volumes.
+3. **Weather** (Open-Meteo, location in private config) and **town pages** (fixed URL list, change detection).
+4. **Shopping list** once its API is known.
+5. **Email**: a separate mailbox for the brain that the family forwards to, treated as untrusted input.
+6. **Dedicated hardware**: `compose.gpu.yaml`, a larger model chosen with the same evals, host firewall, backups of the brain's SQLite and Signal volumes.
 
 ## 6. Repository layout
 
@@ -207,7 +208,7 @@ Stack: Python 3.13, `uv` workspace, FastAPI + `httpx`, `icalendar` + `recurring-
 
 | Threat | Answer |
 |---|---|
-| Brain or model is tricked into changing family data | No route to family data exists except reads (calendars, shared wikis); the CalDAV client cannot send writes |
+| Brain or model is tricked into changing family data | No route to family data exists except reads (calendars, birthdays, shared wikis); the DAV client cannot send writes |
 | Brain floods the group with reminders | Each due item is posted once; messages have a daily cap at the gateway |
 | Brain is tricked into leaking data | No outbound path except the family group and its own wiki and library, which the family already sees |
 | A shared calendar file is hostile or broken | Only from listed senders; size, entries and repeat rules are limited; the gateway passes on only titles, dates and places; markup and mentions are removed; saved only after the sender confirms |

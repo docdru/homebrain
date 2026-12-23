@@ -4,7 +4,10 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
+import httpx
+
 from . import chat, people, reminders
+from .birthdays import Reminders as BirthdayReminders
 from .brief import compose, deliver
 from .dates import prune as prune_dates
 from .dates import send_due as send_due_dates
@@ -26,6 +29,20 @@ def brief_due(now: datetime, settings: Settings, last: str | None) -> str | None
     return "send" if now.time() < settings.brief_cutoff else "skip"
 
 
+def failure_reply(exc: Exception) -> str:
+    """What to tell the family when a message fails. The gateway says only the kind of failure;
+    the reason is in its log."""
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 502:
+        try:
+            detail = str(exc.response.json().get("detail", ""))
+        except ValueError:
+            detail = ""
+        if detail.endswith(": login failed"):  # only wiki routes report this
+            return ("I can't log in to the wiki right now, so that did not work. The gateway's "
+                    "log says why (often the wiki credential in secrets/).")
+    return "Sorry, that did not work. Try again later."
+
+
 class Runner:
     def __init__(self, settings: Settings, gw: Gateway, store: Store) -> None:
         self.settings = settings
@@ -33,6 +50,7 @@ class Runner:
         self.store = store
         self.llm = Llm(gw, settings.model, settings.reasoning,
                    settings.think_tokens)
+        self.birthdays = BirthdayReminders(gw, settings, store)
         self._last_reminder_check: datetime | None = None
 
     async def tick_brief(self, now: datetime) -> None:
@@ -75,7 +93,7 @@ class Runner:
             except Exception as exc:  # noqa: BLE001 - one bad message must not stop the loop
                 log.warning("message %s: %s", msg.id, exc)
                 try:
-                    await self.gw.send("Sorry, that did not work. Try again later.", to=to)
+                    await self.gw.send(failure_reply(exc), to=to)
                 except Exception:  # noqa: BLE001, S110
                     pass
             self.store.set("inbox_after", str(msg.id))
@@ -86,7 +104,8 @@ class Runner:
         log.info("brain running; brief at %s %s", self.settings.brief_time, self.settings.tz)
         while True:
             now = datetime.now(self.settings.tz)
-            for job in (self.tick_brief(now), self.tick_reminders(now), self.tick_chat()):
+            for job in (self.tick_brief(now), self.tick_reminders(now),
+                        self.birthdays.tick(now), self.tick_chat()):
                 try:
                     await job
                 except Exception as exc:  # noqa: BLE001 - retry on the next tick

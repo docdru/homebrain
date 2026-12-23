@@ -18,6 +18,9 @@ class FakeGateway:
     llm_replies: list[str] = field(default_factory=list)
     llm_calls: list[dict] = field(default_factory=list)
     llm_fails: bool = False
+    # None: no contacts configured. Private ones belong to the person with sender_id "s-alex".
+    birthdays: list[dict] | None = None
+    birthdays_fail: bool = False
     # (message id, file index) -> what the gateway read, or why it could not.
     shared_dates: dict[tuple[int, int], dict | str] = field(default_factory=dict)
     shared_pages: dict[str, dict[str, str]] = field(default_factory=dict)
@@ -27,9 +30,20 @@ class FakeGateway:
         body = json.loads(request.content) if request.content else {}
         if path == "/v1/calendar/events":
             return httpx.Response(200, json={"events": self.events})
+        if path == "/v1/birthdays":
+            if self.birthdays is None:
+                return httpx.Response(404)
+            if self.birthdays_fail:
+                return httpx.Response(502)
+            mine = request.url.params.get("to") == "s-alex"
+            return httpx.Response(200, json={"birthdays": [
+                b for b in self.birthdays if mine or not b.get("private")]})
         if path == "/v1/capabilities":
             return httpx.Response(200, json={
-                "calendars": ["family"], "wiki": True, "shared_wikis": list(self.shared_pages),
+                "calendars": ["family"],
+                "contacts": [] if self.birthdays is None else ["family", "alex"],
+                "birthday_recipients": [] if self.birthdays is None else ["s-alex"],
+                "wiki": True, "shared_wikis": list(self.shared_pages),
                 "wiki_writable_prefixes": [], "files": False, "files_writable_dirs": [],
                 "messaging": True, "llm_models": ["test-model"]})
         if path.startswith("/v1/shared-wikis/") and path.endswith("/tasks"):

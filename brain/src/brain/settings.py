@@ -57,6 +57,8 @@ class Settings:
     reminders_page: str = "Notes/Reminders.md"
     # Reminders without a time of day are posted at this time on their day.
     reminder_time: time = time(9, 0)
+    # How many days before a birthday to post it, at reminder_time; 0 is the day itself.
+    birthday_remind_days: list[int] = field(default_factory=lambda: [7, 0])
 
     @property
     def reminder_sources(self) -> list[str]:
@@ -85,6 +87,7 @@ class Settings:
             max_docs_per_brief=int(env.get("MAX_DOCS_PER_BRIEF", "5")),
             reminders_page=env.get("REMINDERS_PAGE", cls.reminders_page),
             reminder_time=_time(env.get("REMINDER_TIME", "09:00")),
+            birthday_remind_days=[int(d) for d in _list(env.get("BIRTHDAY_REMIND_DAYS", "7,0"))],
             people=people_mod.parse(env.get("BRAIN_PEOPLE", "")),
             shared_due=_choice(env.get("SHARED_DUE", "all"), {"all", "off"}),
         )

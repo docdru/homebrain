@@ -5,9 +5,10 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from homebrain_contracts import Event
+from homebrain_contracts import Birthday, Event
 from pydantic import BaseModel, Field
 
+from . import birthdays as birthdays_mod
 from . import dates as dates_mod
 from . import reminders as reminders_mod
 from . import shared_todos
@@ -39,6 +40,7 @@ class Document:
 class Facts:
     day: date
     events: list[Event] = field(default_factory=list)
+    birthdays: list[Birthday] = field(default_factory=list)
     open_todos: list[todo_mod.Todo] = field(default_factory=list)
     reminders: list[todo_mod.Todo] = field(default_factory=list)
     documents: list[Document] = field(default_factory=list)
@@ -64,7 +66,9 @@ def day_bounds(day: date, tz: ZoneInfo, days: int = 1) -> tuple[datetime, dateti
 
 
 async def gather(gw: Gateway, llm: Llm, settings: Settings, store: Store, day: date,
-                 days: int = 2, with_documents: bool = True) -> Facts:
+                 days: int = 2, with_documents: bool = True, to: str | None = None) -> Facts:
+    """With `to`, the facts include birthdays only that person may see: never use those for
+    the group or a wiki page."""
     facts = Facts(day=day)
     start, end = day_bounds(day, settings.tz, days)
     try:
@@ -72,6 +76,12 @@ async def gather(gw: Gateway, llm: Llm, settings: Settings, store: Store, day: d
     except Exception as exc:  # noqa: BLE001 - a brief without the calendar beats no brief
         log.warning("calendar: %s", exc)
         facts.problems.append("calendar unavailable")
+    try:
+        found = await gw.birthdays(to)
+        facts.birthdays = found.birthdays if found else []
+    except Exception as exc:  # noqa: BLE001
+        log.warning("birthdays: %s", exc)
+        facts.problems.append("birthdays unavailable")
     for page in settings.todo_pages:
         try:
             text = await gw.wiki_page(page)
@@ -181,6 +191,11 @@ def render(facts: Facts, tz: ZoneInfo, days: int = 2) -> str:
             lines.extend(f"- {x}" for x in items)
         else:
             lines.append("- nothing")
+    birthdays = birthdays_mod.within(facts.birthdays, facts.day, days)
+    if birthdays:
+        lines.append("")
+        lines.append("Birthdays:")
+        lines.extend(f"- {b}" for b in birthdays)
     if facts.reminders:
         lines.append("")
         lines.append("Reminders due:")

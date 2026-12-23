@@ -4,6 +4,7 @@ from datetime import datetime
 
 import httpx
 from homebrain_contracts import (
+    Birthdays,
     Capabilities,
     Event,
     EventsResponse,
@@ -43,6 +44,15 @@ class Gateway:
                                end=end.isoformat(),
                                calendars=",".join(calendars) if calendars else None)
         return EventsResponse.model_validate(resp.json()).events
+
+    async def birthdays(self, to: str | None = None) -> Birthdays | None:
+        """What the family group may see or, with a sender_id, what that person may. Tell the
+        second only to them. None when no contacts are configured."""
+        resp = await self.http.get("/v1/birthdays", params={"to": to} if to else {})
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        return Birthdays.model_validate(resp.json())
 
     async def wiki_page(self, path: str) -> str | None:
         resp = await self.http.get(f"/v1/wiki/pages/{path}")

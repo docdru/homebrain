@@ -131,6 +131,52 @@ Membership lets the brain's token write to the group calendars. The gateway is w
 read-only: its CalDAV client can only send `PROPFIND`, `REPORT` and `GET`, and there is no write
 route.
 
+### Contacts (birthdays, read only)
+
+The brain reads birthdays from address books, not from RustiCal's birthday calendar: that one
+shows 29 February only in leap years and silently leaves out contacts it can't use. The gateway
+asks only for contacts with a birthday, passes on only the name and the date, and has no write
+route. Someone born on 29 February is listed on 28 February in ordinary years.
+
+**Shared contacts** work with the brain's existing token when the address book belongs to a
+group the brain is a member of. List the address books, then add the one you want to
+`access.yaml`:
+
+```sh
+curl -u '<brain user>:<app token>' -X PROPFIND -H 'Depth: 1' \
+  https://dav.example.org/carddav/principal/<group>/
+```
+
+```yaml
+contacts:
+  - id: family
+    url: https://dav.example.org/carddav/principal/<group>/<address book>/
+    credential: rustical
+    visible_to: family
+```
+
+**Someone's own contacts** need an app token from their account: signed in to RustiCal as
+themselves, they create one and put `<their user>:<app token>` in its own file, e.g.
+`secrets/rustical-parent-a`. RustiCal can't limit a token to reading or to contacts, so this one
+could do anything in that person's calendars and contacts; only the gateway holds it, and only
+to read the address book listed. Deleting the token in RustiCal ends the access.
+
+```yaml
+  - id: parent-a
+    url: https://dav.example.org/carddav/principal/<their user>/<address book>/
+    credential: rustical-parent-a
+    visible_to: [Parent A]
+```
+
+`visible_to` decides who is told. `family` means the group, the brief and its wiki page. A list
+of names (as in `signal.senders`) means only those people, in their private chat with the brain;
+someone who is in a shared address book too counts as shared.
+
+Birthdays of today and tomorrow are in the brief. A message goes out at `REMINDER_TIME` a week
+before and on the day (`BIRTHDAY_REMIND_DAYS=7,0`), `birthdays` lists the next ones, and
+questions such as "when is Mia's birthday?" work too. After changing `access.yaml`, run
+`docker compose down && docker compose up -d`, because a plain `up` keeps the old file.
+
 Reminders do not need a calendar: they are action items in the brain's wiki (see below).
 
 ## Seafile (the brain's own library)

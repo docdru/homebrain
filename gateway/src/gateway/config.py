@@ -36,6 +36,19 @@ class CalendarConfig(Strict):
     behind_authelia: bool = False
 
 
+class ContactsConfig(Strict):
+    """An address book the gateway reads birthdays from. Only names and birthdays leave it."""
+
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    url: str
+    # Secret file holding "user:app-token" for the DAV server.
+    credential: str
+    # "family": may appear in the group, the brief and its wiki page. A list of names (as in
+    # signal.senders): only in those people's private chats with the brain.
+    visible_to: Literal["family"] | list[str]
+    behind_authelia: bool = False
+
+
 class WikiConfig(Strict):
     # The brain's own wiki repository on the Git host behind GitQuire (e.g. Forgejo), as an
     # https:// URL. The brain's own Forgejo account (signed in through Authelia) needs write
@@ -189,6 +202,7 @@ class LlmConfig(Strict):
 class AccessConfig(Strict):
     authelia: AutheliaConfig | None = None
     calendars: list[CalendarConfig] = []
+    contacts: list[ContactsConfig] = []
     wiki: WikiConfig | None = None
     shared_wikis: list[SharedWikiConfig] = []
     files: FilesConfig | None = None
@@ -250,22 +264,30 @@ class Secrets:
             raise ConfigError(f"secret {name!r} is missing (expected {p})")
         return p.read_text(encoding="utf-8").strip()
 
-    def user_and_password(self, name: str) -> tuple[str, str]:
+    def user_and_password(self, name: str, token: bool = False) -> tuple[str, str]:
+        """'user:password' from a secret file. With token=True (an access token, as for git),
+        neither part may contain spaces, which catches text pasted into the file by accident.
+        The error says what is wrong, never what the file contains."""
         value = self.get(name)
         user, sep, password = value.partition(":")
-        if not sep:
+        if "\n" in value or "\r" in value:
+            problem = "it has more than one line (was other text pasted into it?)"
+        # Control characters other than \n (0x0a) and \r (0x0d), which the check above covers.
+        elif re.search(r"[\x00-\x09\x0b-\x1f\x7f]", value):
+            problem = "it contains control characters"
+        elif not sep:
             problem = "it has no ':'"
         elif not user:
             problem = "the part before ':' (user) is empty"
         elif not password:
             problem = "the part after ':' (password or token) is empty"
-        elif "\n" in value:
-            problem = "it has more than one line"
+        elif token and re.search(r"\s", value):
+            problem = ("it contains spaces, which a user name and token never have "
+                       "(was other text pasted into it?)")
         else:
             return user, password
-        raise ConfigError(f"secret {name!r} must be one line of the form user:password, "
-                          f"but {problem}")
-        return user, password
+        form = "user:token" if token else "user:password"
+        raise ConfigError(f"secret {name!r} must be one line of the form {form}, but {problem}")
 
 
 def load_config(path: Path) -> AccessConfig:
@@ -285,7 +307,7 @@ def _check_wiki(label: str, wiki: WikiConfig, config: AccessConfig, secrets: Sec
     if remote.startswith("https://"):
         if not wiki.credential:
             raise ConfigError(f"{label}: an https:// repo needs a credential")
-        secrets.user_and_password(wiki.credential)
+        secrets.user_and_password(wiki.credential, token=True)
     elif wiki.credential:
         raise ConfigError(f"{label}: credential is only used with an https:// repo")
     if wiki.ssh_key:
@@ -297,6 +319,26 @@ def _check_wiki(label: str, wiki: WikiConfig, config: AccessConfig, secrets: Sec
         raise ConfigError(f"{label} is behind Authelia but no authelia credential is set")
 
 
+def _check_contacts(config: AccessConfig, secrets: Secrets) -> None:
+    ids = [b.id for b in config.contacts]
+    if len(ids) != len(set(ids)):
+        raise ConfigError("contacts ids must be unique")
+    for book in config.contacts:
+        label = f"contacts {book.id!r}"
+        secrets.user_and_password(book.credential)
+        if book.behind_authelia and not config.authelia:
+            raise ConfigError(f"{label} is behind Authelia but no authelia credential is set")
+        if book.visible_to == "family":
+            continue
+        if not book.visible_to:
+            raise ConfigError(f"{label}: visible_to is empty; use family or a list of names")
+        if not config.signal or not config.signal.direct_messages:
+            raise ConfigError(f"{label}: visible_to with names needs signal.direct_messages, "
+                              "because these birthdays are only told privately")
+        if not set(book.visible_to) <= set(config.signal.senders.values()):
+            raise ConfigError(f"{label}: visible_to has a name that is not in signal.senders")
+
+
 def check_secrets(config: AccessConfig, secrets: Secrets) -> None:
     """Refuse to start when a referenced secret is missing or malformed."""
     if config.authelia:
@@ -305,6 +347,7 @@ def check_secrets(config: AccessConfig, secrets: Secrets) -> None:
         secrets.user_and_password(cal.credential)
         if cal.behind_authelia and not config.authelia:
             raise ConfigError(f"calendar {cal.id!r} is behind Authelia but no authelia credential")
+    _check_contacts(config, secrets)
     if config.files:
         secrets.user_and_password(config.files.credential)
         if config.files.behind_authelia and not config.authelia:

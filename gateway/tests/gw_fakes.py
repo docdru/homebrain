@@ -27,6 +27,32 @@ END:VCALENDAR
 """
 
 
+def vcard(*lines: str) -> str:
+    return "\r\n".join(["BEGIN:VCARD", "VERSION:3.0", *lines, "END:VCARD", ""])
+
+
+FAMILY_CONTACTS = [
+    vcard("FN:Mia Example", "BDAY:2018-12-28", "TEL:+10000000099",
+          "ADR:;;1 Hidden Street;Town;;;"),
+    vcard("FN:Oma Example", "item1.BDAY;VALUE=date;X-APPLE-OMIT-YEAR=1604:1604-02-29"),
+    vcard("FN:Broken Date", "BDAY;VALUE=text:circa spring"),
+]
+ALEX_CONTACTS = [
+    vcard("FN:Oma Example", "BDAY:19500229"),
+    vcard("FN:Colleague Example", "BDAY:--0103", "EMAIL:colleague@example.org"),
+]
+
+
+def addressbook(*vcards: str) -> str:
+    responses = "".join(
+        f"<d:response><d:href>/card/{i}.vcf</d:href><d:propstat><d:prop>"
+        f"<c:address-data><![CDATA[{v}]]></c:address-data></d:prop>"
+        f"<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        for i, v in enumerate(vcards))
+    return ('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" '
+            f'xmlns:c="urn:ietf:params:xml:ns:carddav">{responses}</d:multistatus>')
+
+
 def multistatus(*items: str) -> str:
     responses = "".join(
         f"<d:response><d:href>/cal/{i}.ics</d:href><d:propstat><d:prop>"
@@ -51,6 +77,9 @@ class Upstreams:
         if host == "dav.example.org":
             if request.method != "REPORT":
                 return httpx.Response(405)
+            if path.startswith("/carddav/"):
+                book = FAMILY_CONTACTS if "/family/" in path else ALEX_CONTACTS
+                return httpx.Response(207, text=addressbook(*book))
             return httpx.Response(207, text=multistatus(ICS))
         if host == "files.example.org":
             return self._seafile(request, path)

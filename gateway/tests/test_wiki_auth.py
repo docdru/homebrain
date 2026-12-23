@@ -65,3 +65,42 @@ def test_git_errors_hide_credentials(secrets_dir, tmp_path):
     text = wiki._explain("fatal: unable to access 'https://bot:secret@git.example.org/x.git/'"
                          "\nAuthorization: Basic c2VjcmV0")
     assert "secret" not in text and "c2VjcmV0" not in text
+
+
+def test_a_credential_file_broken_after_start_is_a_login_error(secrets_dir, tmp_path):
+    from gateway.connectors.wiki import WikiLoginError
+    cfg = access("https://git.example.org/x.git", credential="forgejo")
+    (secrets_dir / "forgejo").write_text("homebrain:t\n")
+    wiki = WikiConnector(cfg, Secrets(secrets_dir), tmp_path / "wiki")
+    (secrets_dir / "forgejo").write_text("homebrain:fj-token-123\nnotes I pasted\n")
+    with pytest.raises(WikiLoginError, match="more than one line") as err:
+        wiki._env()
+    assert "fj-token-123" not in str(err.value) and "notes I pasted" not in str(err.value)
+
+
+def test_a_refused_login_is_a_login_error_with_a_hint(secrets_dir, tmp_path, monkeypatch):
+    import subprocess
+
+    from gateway.connectors.wiki import WikiLoginError
+    cfg = access("https://git.example.org/x.git", credential="forgejo")
+    (secrets_dir / "forgejo").write_text("homebrain:t\n")
+    wiki = WikiConnector(cfg, Secrets(secrets_dir), tmp_path / "wiki")
+    stderr = ("fatal: could not read Username for 'https://git.example.org': "
+              "terminal prompts disabled\n")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+        a, 128, "", stderr))
+    with pytest.raises(WikiLoginError) as err:
+        wiki._git("pull")
+    assert "login was refused" in str(err.value) and "secrets/forgejo" in str(err.value)
+
+
+@pytest.mark.parametrize("stderr,login", [
+    ("fatal: unable to access 'https://git.example.org/x.git/': "
+     "The requested URL returned error: 403", True),
+    ("error: RPC failed; HTTP 401 curl 22", True),
+    ("fatal: bad object 4013abc", False),
+    ("fatal: repository 'https://git.example.org/x.git/' not found", False),
+])
+def test_login_refused_matches_only_http_status(stderr, login):
+    from gateway.connectors.wiki import LOGIN_REFUSED
+    assert bool(LOGIN_REFUSED.search(stderr)) is login

@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Query
 from homebrain_contracts import (
+    Birthdays,
     Capabilities,
     EventsResponse,
     FileEntry,
@@ -32,9 +33,10 @@ from .config import AccessConfig, Secrets
 from .connectors import icsfile
 from .connectors import signal as signal_files
 from .connectors.caldav import CalendarConnector
+from .connectors.contacts import ContactsConnector
 from .connectors.seafile import FilePathRefused, FilesError, SeafileConnector
 from .connectors.signal import SendRefused, SignalConnector
-from .connectors.wiki import PathRefused, WikiConnector, WikiError
+from .connectors.wiki import PathRefused, WikiConnector, WikiError, WikiLoginError
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +51,7 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
                listen_signal: bool = True) -> FastAPI:
     audit = AuditLog(data_dir / "audit" / "audit.jsonl")
     calendars = CalendarConnector(config, secrets, transport)
+    contacts = ContactsConnector(config, secrets, transport)
     wiki = WikiConnector(config, secrets, data_dir / "wiki") if config.wiki else None
     shared_wikis = {
         w.id: WikiConnector(config, secrets, data_dir / "shared-wikis" / w.id, w.as_wiki(),
@@ -57,6 +60,9 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
     files = SeafileConnector(config, secrets, transport) if config.files else None
     signal = (SignalConnector(config.signal, data_dir / "signal", audit, transport)
               if config.signal else None)
+
+    private_readers = sorted({name for b in config.contacts if b.visible_to != "family"
+                              for name in b.visible_to})
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):  # type: ignore[no-untyped-def]
@@ -75,9 +81,11 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         return HTTPException(status_code=status, detail=reason)
 
     def upstream_failed(action: str, exc: Exception) -> HTTPException:
-        audit.record(action, False, reason="upstream error", error=type(exc).__name__)
+        # The brain gets only the kind of failure; the reason stays in the gateway's log.
+        reason = "login failed" if isinstance(exc, WikiLoginError) else "upstream error"
+        audit.record(action, False, reason=reason, error=type(exc).__name__)
         log.warning("%s failed: %s", action, exc)
-        return HTTPException(status_code=502, detail=f"{action}: upstream error")
+        return HTTPException(status_code=502, detail=f"{action}: {reason}")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -87,6 +95,8 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
     async def capabilities() -> Capabilities:
         return Capabilities(
             calendars=list(calendars.calendars),
+            contacts=[b.id for b in config.contacts],
+            birthday_recipients=[signal.id_of(p) for p in private_readers] if signal else [],
             wiki=wiki is not None,
             shared_wikis=list(shared_wikis),
             wiki_writable_prefixes=config.wiki.writable_prefixes if config.wiki else [],
@@ -117,6 +127,30 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
             raise upstream_failed(action, exc) from exc
         audit.record(action, True, calendars=ids, count=len(result))
         return EventsResponse(events=result)
+
+    # --- contacts: names and birthdays only ----------------------------------------------
+
+    @app.get("/v1/birthdays")
+    async def birthdays(to: str | None = Query(default=None, max_length=80)) -> Birthdays:
+        """What may be told to the family group, or with `to` (a sender_id) to that person."""
+        action = "contacts.birthdays"
+        if not config.contacts:
+            raise deny(action, 404, "no contacts configured")
+        person = None
+        if to is not None:
+            if signal is None:
+                raise deny(action, 404, "no messaging configured")
+            try:
+                person = signal.person(to)
+            except SendRefused as exc:
+                raise deny(action, 403, str(exc)) from exc
+        try:
+            found = await contacts.birthdays(person)
+        except Exception as exc:  # noqa: BLE001
+            raise upstream_failed(action, exc) from exc
+        audit.record(action, True, private=to is not None, count=len(found.birthdays),
+                     unreadable=found.unreadable)
+        return Birthdays(birthdays=found.birthdays, unreadable=found.unreadable)
 
     # --- wiki ---------------------------------------------------------------------------
 
