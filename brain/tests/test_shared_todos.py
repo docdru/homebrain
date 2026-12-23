@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from brain.facts import gather, render
@@ -59,6 +59,10 @@ async def test_shared_due_items_are_pinged_but_not_cancelled(fake, gw, llm, sett
     settings = replace(settings, reminder_time=time(9, 45))
     assert await reminders.send_due(gw, settings, store, NOW) == 1
     assert fake.sent == ["⏰ Reminder: Prune roses"]
+    # "reminders" lists from the real today, so give it an item that is still ahead.
+    ahead = (datetime.now(settings.tz).date() + timedelta(days=7)).isoformat()
+    later = {"Projects/Later.md": f"- [ ] Order seeds due: {ahead}\n"}
+    fake.shared_pages["family"] = {**FAMILY, **later}
     await chat.handle(msg("reminders"), gw, llm, settings, store)
     reply = await chat.handle(msg("cancel reminder 1"), gw, llm, settings, store)
     assert "only read" in reply

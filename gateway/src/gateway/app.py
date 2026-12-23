@@ -30,7 +30,7 @@ from .config import AccessConfig, Secrets
 from .connectors.caldav import CalendarConnector
 from .connectors.seafile import FilePathRefused, FilesError, SeafileConnector
 from .connectors.signal import SendRefused, SignalConnector
-from .connectors.wiki import PathRefused, WikiConnector, WikiError
+from .connectors.wiki import PathRefused, WikiConnector, WikiError, WikiLoginError
 
 log = logging.getLogger(__name__)
 
@@ -71,9 +71,11 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         return HTTPException(status_code=status, detail=reason)
 
     def upstream_failed(action: str, exc: Exception) -> HTTPException:
-        audit.record(action, False, reason="upstream error", error=type(exc).__name__)
+        # The brain gets only the kind of failure; the reason stays in the gateway's log.
+        reason = "login failed" if isinstance(exc, WikiLoginError) else "upstream error"
+        audit.record(action, False, reason=reason, error=type(exc).__name__)
         log.warning("%s failed: %s", action, exc)
-        return HTTPException(status_code=502, detail=f"{action}: upstream error")
+        return HTTPException(status_code=502, detail=f"{action}: {reason}")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

@@ -67,3 +67,16 @@ def test_search_terms_skip_filler_words():
     from brain.wikisearch import terms
     assert terms("wann kommt die gelbe Tonne morgen?") == ["gelbe", "tonne"]
     assert terms("When is the dentist appointment for Mia?") == ["appointment", "dentist"]
+
+
+def test_failure_reply_names_a_refused_wiki_login():
+    import httpx
+    from brain.runner import failure_reply
+
+    def error(status, detail):
+        req = httpx.Request("GET", "http://gw/v1/wiki/pages/x")
+        return httpx.HTTPStatusError("x", request=req, response=httpx.Response(
+            status, json={"detail": detail}, request=req))
+    assert "can't log in to the wiki" in failure_reply(error(502, "wiki.read: login failed"))
+    assert failure_reply(error(502, "wiki.read: upstream error")).startswith("Sorry")
+    assert failure_reply(ValueError("x")).startswith("Sorry")

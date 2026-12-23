@@ -101,6 +101,24 @@ def test_secret_errors_say_what_is_wrong(tmp_path, content, problem):
         Secrets(tmp_path).user_and_password("rustical")
 
 
+@pytest.mark.parametrize("content,problem", [
+    ("hausgeist:s3cr3t\nsome pasted text", "more than one line"),
+    ("hausgeist:s3cr3t some pasted text", "spaces"),
+    ("hausgeist:s3cr3t\tx", "control characters"),
+])
+def test_token_secret_with_pasted_text_is_refused_without_showing_it(tmp_path, content,
+                                                                      problem):
+    (tmp_path / "forgejo").write_text(content)
+    with pytest.raises(ConfigError, match=problem) as err:
+        Secrets(tmp_path).user_and_password("forgejo", token=True)
+    assert "s3cr3t" not in str(err.value) and "pasted" not in str(err.value).split("(")[0]
+
+
+def test_passwords_may_still_have_spaces(tmp_path):
+    (tmp_path / "seafile").write_text("bot:correct horse battery\n")
+    assert Secrets(tmp_path).user_and_password("seafile") == ("bot", "correct horse battery")
+
+
 @pytest.mark.parametrize("group_id", ["group.…", "group.", "abc", "group.ab!c"])
 def test_bad_signal_group_id_is_a_config_error(tmp_path, group_id):
     with pytest.raises(ConfigError, match="group_id"):
