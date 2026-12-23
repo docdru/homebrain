@@ -8,7 +8,7 @@ gateway only, at `/run/secrets`. Each secret is one file, referenced by its name
 |---|---|
 | `authelia` | `homebrain:<long random password>` (only if services check Authelia headers) |
 | `rustical` | `<rustical user>:<app token>` |
-| `rustical-<person>` | `<their rustical user>:<app token>`, only to read birthdays from their own contacts |
+| `rustical-<person>` | `<their RustiCal user ID>:<app token>`, only to read birthdays from their own contacts |
 | `seafile` | `<seafile login email>:<password>`, or `token:<api token>` |
 | `forgejo` | `homebrain:<Forgejo access token>` for the brain's wiki repository |
 
