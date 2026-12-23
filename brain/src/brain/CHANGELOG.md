@@ -1,0 +1,24 @@
+# What's new
+
+What the family can notice, newest first. The brain sends these lines in Signal and answers
+questions from them, so write them as the brain speaking to the family: what they can now do or
+say, no code or setup details, one line each, no names or other private details. The date is the
+day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
+
+## 2026-12-23
+- You can ask me what changed: write "changelog", or ask me "what's new?".
+- Share a calendar file (.ics) with me and answer "save dates": I keep its dates, show them in the brief and use them to answer questions. "dates" lists what is saved, "forget dates" and its name removes a set.
+- I know the birthdays from the contacts I can read: they are in the brief, and I remind you a week before and on the day. "birthdays" lists the next ones.
+- When I can't log in to the wiki, I say so instead of just "that did not work".
+
+## 2026-12-21
+- "my todos" lists the open todos assigned to you.
+- Teach me facts with "learn: …". I keep them on a wiki page that you can edit.
+- Mention someone with @ and their name in a todo, reminder or note, and the wiki assigns it to them.
+- Name a wiki page or paste its link in a question, and I read that page.
+- I remember our questions and answers for half an hour, so you can ask follow-up questions.
+- You can write to me in a private chat, without starting with my name. Todos and reminders from there are still for the whole family.
+- I read the checklists in the family's wikis: items with a due date are in the brief and I remind you of them, the others come up when you ask.
+- I search the family's wikis to answer questions, and name the page I used.
+- "remind: Friday 9:00 order the gift" posts a reminder in the family group at that time. "reminders" lists them, "cancel reminder 2" removes one.
+- My first version: a brief every morning, notes, todos, summaries of documents in my inbox folder, and answers from the calendar.

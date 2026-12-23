@@ -14,6 +14,7 @@ from homebrain_contracts import InboundMessage
 
 from . import (
     birthdays,
+    changelog,
     conventions,
     dates,
     pagelookup,
@@ -44,6 +45,7 @@ HELP = """I understand:
   answer save dates (or termine speichern)
 • dates (or termine) to list the saved dates, forget dates <name> to remove a set
 • brief to get today's brief again
+• changelog (or änderungen) to see what's new in me
 • {name}, <question> to ask about the calendar, birthdays, todos and notes (in a private
   chat with me, just the question)"""
 
@@ -58,7 +60,7 @@ yourself. Plain text, at most 6 lines."""
 @dataclass(frozen=True)
 class Command:
     # learn | note | todo | todos | mytodos | remind | reminders | cancel | birthdays | brief |
-    # dates | savedates | discarddates | forgetdates | help | question
+    # dates | savedates | discarddates | forgetdates | changelog | help | question
     kind: str
     text: str = ""
 
@@ -110,6 +112,10 @@ def parse(text: str, name: str, private: bool = False) -> Command | None:
         return Command("birthdays")
     if word in {"brief", "briefing"}:
         return Command("brief")
+    if m := re.fullmatch(r"(?:change ?log|änderungen)(?P<all>\s+(?:all|alle))?", word):
+        return Command("changelog", "all" if m["all"] else "")
+    if addressed and changelog.ASKS_FOR_LIST.fullmatch(t):
+        return Command("changelog")
     if word in {"help", "hilfe"}:
         return Command("help")
     if addressed and t:
@@ -208,6 +214,8 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
                   settings: Settings, store: Store, now: datetime) -> str | None:
     if cmd.kind == "help":
         return HELP.format(name=settings.name)
+    if cmd.kind == "changelog":
+        return changelog.listing(everything=bool(cmd.text))
     if cmd.kind == "note":
         note = people.to_wiki(todo_mod.one_line(cmd.text), settings.people)
         line = f"- {now:%Y-%m-%d %H:%M} · {msg.sender}: {note}"
@@ -308,6 +316,7 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
     if known := birthdays.for_question(facts.birthdays, asked, now.date()):
         context += ("\n\nBirthdays from the contacts (dates and ages are already worked out):\n"
                     + "\n".join(f"- {line}" for line in known))
+    context += changelog.for_question(cmd.text)
     asked_before = " ".join(t["text"] for t in history if t["who"] != "you")
     saved_terms = wikisearch.terms(cmd.text) + wikisearch.terms(asked_before)
     if saved := dates.for_question(facts.date_sets, saved_terms, now.date()):
