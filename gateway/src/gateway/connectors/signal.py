@@ -1,8 +1,9 @@
 """Signal through signal-cli-rest-api in json-rpc mode.
 
 Sending goes to the family group, or privately to one allowlisted family member, with a daily
-cap. Receiving keeps only text messages from allowlisted family members, posted in that group or
-(with direct_messages) sent to the brain 1:1; everything else is dropped.
+cap. Receiving keeps only messages from allowlisted family members, posted in that group or
+(with direct_messages) sent to the brain 1:1; everything else is dropped. Of attached files the
+brain learns the name; only calendar files are ever fetched, when it asks for their dates.
 """
 
 import asyncio
@@ -10,6 +11,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 import time
 from collections import deque
 from datetime import date
@@ -18,7 +20,7 @@ from urllib.parse import quote
 
 import httpx
 import websockets
-from homebrain_contracts import InboundMessage
+from homebrain_contracts import InboundMessage, SharedFile
 
 from ..audit import AuditLog
 from ..config import SignalConfig, normalize_group_id
@@ -33,6 +35,38 @@ class SendRefused(Exception):
 
 class RecipientRefused(SendRefused):
     pass
+
+
+class FileUnavailable(Exception):
+    pass
+
+
+class FileTooLarge(Exception):
+    pass
+
+
+MAX_FILES = 5
+CALENDAR_NAME = re.compile(r"\.(ics|ical|ifb|icalendar)$", re.IGNORECASE)
+# signal-cli's own name for a stored attachment: one plain file name, never a path.
+ATTACHMENT_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,199}")
+
+
+def attachments(data: dict[str, object]) -> list[tuple[str, SharedFile]]:
+    """(attachment id, what the brain is told) for each usable attachment of a message."""
+    out: list[tuple[str, SharedFile]] = []
+    raw = data.get("attachments")
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        key = item.get("id")
+        if not isinstance(key, str) or not ATTACHMENT_ID.fullmatch(key):
+            continue
+        name = " ".join(str(item.get("filename") or "").split())[-120:]
+        # Phones often send .ics as application/octet-stream, so the name counts too.
+        kind = str(item.get("contentType") or "").split(";")[0].strip().lower()
+        calendar = kind == "text/calendar" or bool(CALENDAR_NAME.search(name or key))
+        out.append((key, SharedFile(name=name or "file", calendar=calendar)))
+    return out[:MAX_FILES]
 
 
 def internal_group_id(group_id: str) -> str:
@@ -51,6 +85,8 @@ class SignalConnector:
         self.state_file = state_dir / "signal-sent.json"
         state_dir.mkdir(parents=True, exist_ok=True)
         self.inbox: deque[InboundMessage] = deque(maxlen=500)
+        # Message id -> attachment ids, for the messages in the inbox. They stay in here.
+        self._attachments: dict[int, list[str]] = {}
         # Ids grow across restarts, so the brain's 'after' cursor never skips new messages.
         self._next_id = int(time.time() * 1000)
         self._task: asyncio.Task[None] | None = None
@@ -123,7 +159,9 @@ class SignalConnector:
         if not isinstance(data, dict):
             return None
         text = data.get("message")
-        if not isinstance(text, str) or not text.strip():
+        text = text.strip() if isinstance(text, str) else ""
+        files = attachments(data)
+        if not text and not files:
             return None
         sender = self._known_sender(env)
         group = data.get("groupInfo")
@@ -138,16 +176,39 @@ class SignalConnector:
             self.audit.record("signal.receive", False, reason="not the family group")
             return None
         msg = InboundMessage(id=self._next_id, sender=self.config.senders[sender],
-                             text=text.strip()[:4000],
+                             text=text[:4000],
                              timestamp=int(env.get("timestamp") or time.time() * 1000),
-                             in_group=group_id is not None, sender_id=self.sender_id(sender))
+                             in_group=group_id is not None, sender_id=self.sender_id(sender),
+                             files=[f for _, f in files])
         self._next_id += 1
         self.inbox.append(msg)
+        if files:
+            self._attachments[msg.id] = [key for key, _ in files]
+        oldest = self.inbox[0].id
+        self._attachments = {i: k for i, k in self._attachments.items() if i >= oldest}
         self.audit.record("signal.receive", True, id=msg.id)
         return msg
 
     def messages_after(self, after: int) -> list[InboundMessage]:
         return [m for m in self.inbox if m.id > after]
+
+    async def calendar_file(self, message_id: int, index: int, max_bytes: int) -> bytes:
+        """The content of a calendar file in an accepted message. Nothing else can be read."""
+        msg = next((m for m in self.inbox if m.id == message_id), None)
+        if msg is None or not 0 <= index < len(msg.files) or not msg.files[index].calendar:
+            raise FileUnavailable("no such calendar file")
+        key = self._attachments[message_id][index]
+        data = bytearray()
+        async with client(transport=self.transport) as http, http.stream(
+                "GET", f"{self.base}/v1/attachments/{quote(key, safe='')}") as resp:
+            if resp.status_code >= 400:
+                raise httpx.HTTPStatusError(f"signal attachment: HTTP {resp.status_code}",
+                                            request=resp.request, response=resp)
+            async for chunk in resp.aiter_bytes():
+                data += chunk
+                if len(data) > max_bytes:
+                    raise FileTooLarge("the file is too large")
+        return bytes(data)
 
     async def _listen(self) -> None:
         ws_base = self.base.replace("http://", "ws://", 1).replace("https://", "wss://", 1)

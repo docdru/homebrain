@@ -91,6 +91,38 @@ class FileTextWrite(BaseModel):
     text: str
 
 
+class SharedFile(BaseModel):
+    """A file attached to a message. The brain names it by the message and its position."""
+
+    name: str
+    # A calendar file (.ics), whose dates the gateway can read.
+    calendar: bool = False
+
+
+class SharedDate(BaseModel):
+    title: str
+    start: When
+    # As in iCalendar: for whole days, the day after the last one.
+    end: When | None = None
+    location: str | None = None
+    # When the file asks to be reminded. Without a time zone: the family's clock.
+    reminders: list[datetime] = []
+
+
+class SharedDates(BaseModel):
+    """What a shared calendar file contains, with repeats written out."""
+
+    # The calendar's own name, if the file has one.
+    name: str | None = None
+    dates: list[SharedDate]
+    # The earliest day in the file, also when it has passed.
+    first: date | None = None
+    # Set when the file goes on after the last day that was read.
+    until: date | None = None
+    # Entries that could not be read.
+    unreadable: int = 0
+
+
 class InboundMessage(BaseModel):
     id: int
     sender: str
@@ -99,6 +131,8 @@ class InboundMessage(BaseModel):
     in_group: bool
     # Opaque, stable id of the sender for a private reply (not a phone number or UUID).
     sender_id: str = ""
+    # With files, the text may be empty.
+    files: list[SharedFile] = []
 
 
 class Inbox(BaseModel):

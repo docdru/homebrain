@@ -40,6 +40,7 @@ services:
       BRAIN_PEOPLE: ${BRAIN_PEOPLE:-}
       TODO_PAGES: ${TODO_PAGES:-Todos/Family.md}
       NOTES_PAGE: ${NOTES_PAGE:-Notes/Inbox.md}
+      DATES_PREFIX: ${DATES_PREFIX:-Notes/Dates/}
       FILES_INBOX: ${FILES_INBOX-/Inbox/}
       REMINDERS_PAGE: ${REMINDERS_PAGE:-Notes/Reminders.md}
       REMINDER_TIME: ${REMINDER_TIME:-09:00}

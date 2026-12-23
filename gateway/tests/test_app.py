@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -211,6 +212,67 @@ def test_inbox_keeps_only_family_messages(api):
     inbox = api.get("/v1/messages/inbox", params={"after": msg.id - 1}).json()["messages"]
     assert [m["text"] for m in inbox] == ["todo: milk"]
     assert api.get("/v1/messages/inbox", params={"after": msg.id}).json()["messages"] == []
+
+
+def with_file(sender: str, key: str = "a1.ics", kind: str = "application/octet-stream",
+              name: str | None = "waste.ics", text: str | None = None) -> dict:
+    env = envelope(sender, "")
+    env["envelope"]["dataMessage"] |= {"message": text, "attachments": [
+        {"id": key, "contentType": kind, "filename": name}]}
+    return env
+
+
+def soon_ics() -> bytes:
+    day = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y%m%d")
+    return (f"BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:x\nBEGIN:VEVENT\nUID:a\n"
+            f"DTSTART;VALUE=DATE:{day}\nSUMMARY:Paper\nEND:VEVENT\nEND:VCALENDAR\n").encode()
+
+
+def test_dates_of_a_shared_calendar_file(api, upstreams, tmp_path):
+    upstreams.attachments["a1.ics"] = soon_ics()
+    msg = api.app_state.signal.accept(with_file("+10000000001"))
+    assert msg.text == ""
+    [entry] = api.get("/v1/messages/inbox", params={"after": msg.id - 1}).json()["messages"]
+    assert entry["files"] == [{"name": "waste.ics", "calendar": True}]  # no attachment id
+    resp = api.get(f"/v1/messages/{msg.id}/files/0/dates")
+    assert resp.status_code == 200
+    assert [d["title"] for d in resp.json()["dates"]] == ["Paper"]
+    assert "Paper" not in (tmp_path / "data" / "audit" / "audit.jsonl").read_text()
+
+
+def test_only_calendar_files_of_family_messages_can_be_read(api, upstreams):
+    signal = api.app_state.signal
+    upstreams.attachments |= {"p.jpg": b"photo", "a1.ics": b"not a calendar",
+                              "big.ics": b"x" * (600 * 1024)}
+    assert signal.accept(with_file("+19999999999")) is None
+    photo = signal.accept(with_file("+10000000001", "p.jpg", "image/jpeg", None))
+    assert photo.files[0].calendar is False
+    before = len(upstreams.requests)
+    assert api.get(f"/v1/messages/{photo.id}/files/0/dates").status_code == 404
+    assert api.get("/v1/messages/1/files/0/dates").status_code == 404
+    assert len(upstreams.requests) == before  # refused without fetching anything
+    wrong = signal.accept(with_file("+10000000001"))
+    assert api.get(f"/v1/messages/{wrong.id}/files/0/dates").status_code == 422
+    assert api.get(f"/v1/messages/{wrong.id}/files/1/dates").status_code == 404
+    big = signal.accept(with_file("+10000000001", "big.ics"))
+    assert api.get(f"/v1/messages/{big.id}/files/0/dates").json()["detail"] == (
+        "the file is too large")
+    gone = signal.accept(with_file("+10000000001", "gone.ics"))
+    assert api.get(f"/v1/messages/{gone.id}/files/0/dates").status_code == 502
+
+
+@pytest.mark.parametrize("key", ["../accounts.json", "a/b.ics", ".hidden.ics", "", None])
+def test_attachment_ids_are_plain_file_names(api, key):
+    env = with_file("+10000000001", text="hi")
+    env["envelope"]["dataMessage"]["attachments"][0]["id"] = key
+    assert api.app_state.signal.accept(env).files == []
+
+
+def test_wiki_search_can_leave_out_a_folder(api):
+    hits = api.get("/v1/wiki/search", params={"q": "stamps"}).json()["hits"]
+    assert [h["path"] for h in hits] == ["Todos/Family.md"]
+    assert api.get("/v1/wiki/search", params={"q": "stamps", "exclude": "Todos/"}
+                   ).json()["hits"] == []
 
 
 def test_llm_model_allowlist_and_no_streaming(api):

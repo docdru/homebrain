@@ -11,11 +11,16 @@ from homebrain_contracts import (
     FileText,
     InboundMessage,
     Inbox,
+    SharedDates,
     WikiHit,
     WikiList,
     WikiPage,
     WikiSearchResult,
 )
+
+
+class FileUnreadable(Exception):
+    """A shared file the gateway could not read. The message is for the family."""
 
 
 class Gateway:
@@ -49,9 +54,12 @@ class Gateway:
     async def capabilities(self) -> Capabilities:
         return Capabilities.model_validate((await self._get("/v1/capabilities")).json())
 
-    async def wiki_search(self, query: str, shared: str | None = None) -> list[WikiHit]:
+    async def wiki_search(self, query: str, shared: str | None = None,
+                          exclude: str | None = None) -> list[WikiHit]:
+        """`exclude` leaves out pages under a prefix of the brain's own wiki."""
         route = f"/v1/shared-wikis/{shared}/search" if shared else "/v1/wiki/search"
-        return WikiSearchResult.model_validate((await self._get(route, q=query)).json()).hits
+        return WikiSearchResult.model_validate((
+            await self._get(route, q=query, exclude=None if shared else exclude)).json()).hits
 
     async def shared_list(self, wiki: str) -> list[str]:
         return WikiList.model_validate(
@@ -92,6 +100,16 @@ class Gateway:
     async def inbox(self, after: int) -> list[InboundMessage]:
         return Inbox.model_validate((await self._get("/v1/messages/inbox", after=after)).json()
                                     ).messages
+
+    async def file_dates(self, message_id: int, index: int) -> SharedDates:
+        """The dates in a calendar file attached to a message."""
+        resp = await self.http.get(f"/v1/messages/{message_id}/files/{index}/dates")
+        if resp.status_code == 422:
+            raise FileUnreadable(resp.json().get("detail", "it is not a calendar file"))
+        if resp.status_code in {404, 502}:
+            raise FileUnreadable("I could not fetch it from Signal, please share it again")
+        resp.raise_for_status()
+        return SharedDates.model_validate(resp.json())
 
     async def send(self, text: str, to: str | None = None) -> None:
         """To the family group, or privately to one family member (their display name)."""

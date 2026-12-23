@@ -81,7 +81,8 @@ Read:
 - `GET /v1/wiki/pages/{path}`, `GET /v1/wiki/list?prefix=`, `GET /v1/wiki/search?q=`: the brain's own wiki
 - `GET /v1/shared-wikis/{id}/pages/{path}`, `…/list`, `…/search`: family wikis shared with the brain's Forgejo user, read only (no write route exists)
 - `GET /v1/files/list?dir=`, `GET /v1/files/text?path=`: the brain's own Seafile library; text is extracted from `.txt`, `.md` and `.pdf`
-- `GET /v1/messages/inbox?after=`: new messages from allowlisted senders only
+- `GET /v1/messages/inbox?after=`: new messages from allowlisted senders only, with the names of attached files
+- `GET /v1/messages/{id}/files/{index}/dates`: the dates in a calendar file attached to one of those messages; no other attachment can be read
 
 Write, each limited to brain-owned targets:
 
@@ -114,6 +115,7 @@ Principle: **code gathers the facts, the model only writes and interprets.**
 - **Morning brief**: code fetches today's and tomorrow's events, open todos from the wiki, and new documents in the shared Seafile inbox folder. Each new document is summarised in English by a separate model call that gets no tools and must return a fixed JSON shape (quarantined reading). The model then writes the brief from the facts. If the model fails, a plain facts-only brief is sent instead. The brief goes to the group and is saved as `Briefs/YYYY-MM-DD.md` in the wiki.
 - **Chat**: deterministic commands in the family group, in English or German: `note: …` / `notiz: …`, `todo: …` / `aufgabe: …`, `todos`, `remind: …` / `erinnere uns: …`, `reminders`, `cancel reminder N`, `brief`, `help`.
 - **Reminders**: action items in the brain's wiki (`- [ ] order the gift (Alex) due: 2026-12-26 at: 09:00` on `Notes/Reminders.md`), which GitQuire lists by due date and the family can edit or tick off. Every minute the brain posts open items that are due, from that page and the todo pages, once each, with catch-up after sleep. For `remind: …`, the model only reads the title, date and time out of that one message; code checks them (not in the past, at most a year ahead) and writes the line, and the reply states the date so a misreading is caught at once. A message addressed to the brain by name gets an answer written from a facts block (next 7 days, open todos). The model never chooses actions.
+- **Dates from shared files**: a family member shares a calendar file (`.ics`) in Signal, in the group or 1:1. The gateway reads it and writes repeats out as single dates; the brain shows them and saves them only when the same person answers `save dates` (or yes). Each set is a wiki page in `Notes/Dates/` with one editable line per date, not action items, so passed dates don't pile up as todos, and nothing goes into a family calendar. The brief shows the ones for today and tomorrow, questions get the coming ones, and those with a reminder in the file are posted in the group at that time. Sharing a file again replaces the days it covers and keeps the others. The model never sees the file. PDFs and photos are refused for now.
 - **Scheduler**: a small loop with persisted "last run" dates. A laptop sleeps, so a missed brief runs once on wake (until a configurable cut-off) instead of being skipped or repeated.
 - **LLM client**: about 50 lines over the OpenAI-compatible API through the gateway. No LangChain.
 
@@ -208,6 +210,7 @@ Stack: Python 3.13, `uv` workspace, FastAPI + `httpx`, `icalendar` + `recurring-
 | Brain or model is tricked into changing family data | No route to family data exists except reads (calendars, shared wikis); the CalDAV client cannot send writes |
 | Brain floods the group with reminders | Each due item is posted once; messages have a daily cap at the gateway |
 | Brain is tricked into leaking data | No outbound path except the family group and its own wiki and library, which the family already sees |
+| A shared calendar file is hostile or broken | Only from listed senders; size, entries and repeat rules are limited; the gateway passes on only titles, dates and places; markup and mentions are removed; saved only after the sender confirms |
 | Stranger messages the brain | Sender allowlist at the gateway; unknown senders dropped and logged |
 | Brain's Authelia password leaks | One-factor rule limited to the brain's user and domains; services the brain does not need stay two-factor; password can be rotated in one file |
 | Secret lands in the public repo | Git-ignore, gitleaks in CI, push protection |

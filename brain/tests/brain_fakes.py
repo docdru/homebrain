@@ -18,6 +18,8 @@ class FakeGateway:
     llm_replies: list[str] = field(default_factory=list)
     llm_calls: list[dict] = field(default_factory=list)
     llm_fails: bool = False
+    # (message id, file index) -> what the gateway read, or why it could not.
+    shared_dates: dict[tuple[int, int], dict | str] = field(default_factory=dict)
     shared_pages: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -47,14 +49,16 @@ class FakeGateway:
             return httpx.Response(200, json={"path": page,
                                              "content": self.shared_pages[wiki][page]})
         if path == "/v1/wiki/list":
-            return httpx.Response(200, json={"paths": sorted(self.pages)})
+            return httpx.Response(200, json={"paths": sorted(
+                p for p in self.pages if p.startswith(request.url.params.get("prefix", "")))})
         if path == "/v1/wiki/search" or path.startswith("/v1/shared-wikis/"):
             pages = (self.pages if path == "/v1/wiki/search"
                      else self.shared_pages[path.split("/")[3]])
             q = request.url.params["q"].lower()
             return httpx.Response(200, json={"hits": [
                 {"path": p, "line": line} for p, text in pages.items()
-                for line in text.splitlines() if q in line.lower()]})
+                for line in text.splitlines() if q in line.lower()
+                and not p.startswith(request.url.params.get("exclude") or "\0")]})
         if path.startswith("/v1/wiki/pages/"):
             page = path.removeprefix("/v1/wiki/pages/")
             if method == "PUT":
@@ -72,6 +76,12 @@ class FakeGateway:
         if path == "/v1/files/text":
             p = request.url.params["path"]
             return httpx.Response(200, json={"path": p, "text": self.file_texts[p]})
+        if path.startswith("/v1/messages/") and path.endswith("/dates"):
+            _, _, _, message, _, index, _ = path.split("/")
+            found = self.shared_dates.get((int(message), int(index)))
+            if isinstance(found, dict):
+                return httpx.Response(200, json=found)
+            return httpx.Response(422, json={"detail": found})
         if path == "/v1/messages/inbox":
             after = int(request.url.params["after"])
             return httpx.Response(200, json={"messages": [m for m in self.inbox

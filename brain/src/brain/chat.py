@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 from homebrain_contracts import InboundMessage
 
-from . import conventions, pagelookup, people, reminders, shared_todos, wikisearch
+from . import conventions, dates, pagelookup, people, reminders, shared_todos, wikisearch
 from . import todos as todo_mod
 from .facts import gather, render
 from .gateway_client import Gateway
@@ -30,6 +30,9 @@ HELP = """I understand:
 • remind: Friday 9:00 order the gift (or erinnere uns: …) to get a reminder in the
   family group at that time
 • reminders (or erinnerungen) to list them, cancel reminder 2 to remove one
+• a calendar file (.ics) you share with me: I show its dates and keep them in my wiki if you
+  answer save dates (or termine speichern)
+• dates (or termine) to list the saved dates, forget dates <name> to remove a set
 • brief to get today's brief again
 • {name}, <question> to ask about the calendar, todos and notes (in a private chat with me,
   just the question)"""
@@ -45,6 +48,7 @@ yourself. Plain text, at most 6 lines."""
 @dataclass(frozen=True)
 class Command:
     # learn | note | todo | todos | mytodos | remind | reminders | cancel | brief | help | question
+    # dates | savedates | discarddates | forgetdates
     kind: str
     text: str = ""
 
@@ -77,7 +81,15 @@ def parse(text: str, name: str, private: bool = False) -> Command | None:
                  t, re.IGNORECASE)
     if m:
         return Command("cancel", m["n"])
+    if m := dates.SAVE.match(t):
+        return Command("savedates", m["name"] or "")
+    if dates.DISCARD.match(t):
+        return Command("discarddates")
+    if m := dates.FORGET.match(t):
+        return Command("forgetdates", m["name"])
     word = t.lower().rstrip("?!.")
+    if word in {"dates", "termine"}:
+        return Command("dates")
     if word in {"todos", "aufgaben"}:
         return Command("todos")
     if word in {"my todos", "my tasks", "meine todos", "meine aufgaben"}:
@@ -158,13 +170,25 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
                  store: Store) -> str | None:
     """Handle one message; return the reply text, or None to stay quiet."""
     cmd = parse(msg.text, settings.name, private=not msg.in_group)
+    now = datetime.now(settings.tz)
+    # "save dates" with the file itself still shows the dates first.
+    if msg.files and (cmd is None or cmd.kind in {"question", "savedates"}):
+        if any(f.calendar for f in msg.files):
+            return await dates.offer(msg, gw, settings, store, now)
+        # Photos in the group are the family's own; only answer when spoken to.
+        return dates.ONLY_CALENDARS if cmd or not msg.in_group else None
     if cmd is None:
         return None
-    now = datetime.now(settings.tz)
+    if cmd.kind == "question" and dates.offers(store, msg, now):
+        word = cmd.text.lower().rstrip("!. ")
+        if word in dates.YES | dates.NO:
+            cmd = Command("savedates" if word in dates.YES else "discarddates")
     reply = await _answer(cmd, msg, gw, llm, settings, store, now)
     if reply and cmd.kind == "question":
         # Only questions are kept, for follow-ups; commands need no context.
         remember(store, msg, reply, now)
+    if any(f.calendar for f in msg.files):  # a command with a calendar file attached: do both
+        reply = f"{reply}\n\n{await dates.offer(msg, gw, settings, store, now)}"
     return reply
 
 
@@ -212,6 +236,14 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
         if cmd.kind == "reminders":
             return await reminders.upcoming(gw, settings, store)
         return await reminders.cancel(int(cmd.text), gw, store)
+    if cmd.kind == "savedates":
+        return await dates.save(cmd.text, msg, gw, settings, store, now)
+    if cmd.kind == "discarddates":
+        return dates.discard(msg, store, now)
+    if cmd.kind == "forgetdates":
+        return await dates.forget(cmd.text, msg, gw, settings, now.date())
+    if cmd.kind == "dates":
+        return await dates.listing(gw, settings, now.date())
     if cmd.kind == "brief":
         from .brief import compose, deliver  # local import avoids a cycle
 
@@ -222,7 +254,7 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
     facts = await gather(gw, llm, settings, store, now.date(), days=7, with_documents=False)
     notes = await gw.wiki_page(settings.notes_page) or ""
     recent_notes = "\n".join(notes.strip().splitlines()[-20:])
-    wiki_lines = await wikisearch.context(gw, cmd.text)
+    wiki_lines = await wikisearch.context(gw, cmd.text, exclude=settings.dates_prefix)
     lists = await _checklists(gw)
     checklist = shared_todos.for_question(lists, wikisearch.terms(cmd.text), settings.people,
                                           msg.sender)
@@ -256,6 +288,12 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
                 f"person): {people.describe(settings.people)}")
     context += ("\n\nFamily wikis you can read: " + (", ".join(readable) or
                 "none (none is configured, so say so if asked about one)"))
+    asked_before = " ".join(t["text"] for t in history if t["who"] != "you")
+    saved_terms = wikisearch.terms(cmd.text) + wikisearch.terms(asked_before)
+    if saved := dates.for_question(facts.date_sets, saved_terms, now.date()):
+        context += ("\n\nComing dates from calendar files the family shared (complete unless a "
+                    "line says how many more there are):\n"
+                    + "\n".join(f"- {line}" for line in saved))
     context += conventions.for_prompt(await conventions.load(gw, settings))
     for label, text in named_pages:
         context += f"\n\nPage {label} (as asked for):\n{text}"
