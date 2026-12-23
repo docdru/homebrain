@@ -44,6 +44,8 @@ class Settings:
     # Facts the family taught the brain with "learn: …"; editable in GitQuire.
     conventions_page: str = "Notes/Conventions.md"
     briefs_prefix: str = "Briefs/"
+    # Folder for the dates from calendar files the family shares in Signal, one page per set.
+    dates_prefix: str = "Notes/Dates/"
     files_inbox: str | None = "/Inbox/"
     max_docs_per_brief: int = 5
     # Names (as in Signal) -> GitQuire/Forgejo logins, for @mentions in the wiki.
@@ -80,6 +82,7 @@ class Settings:
             notes_page=env.get("NOTES_PAGE", cls.notes_page),
             conventions_page=env.get("CONVENTIONS_PAGE", cls.conventions_page),
             briefs_prefix=env.get("BRIEFS_PREFIX", cls.briefs_prefix),
+            dates_prefix=env.get("DATES_PREFIX", cls.dates_prefix).rstrip("/") + "/",
             files_inbox=env.get("FILES_INBOX", "/Inbox/") or None,
             max_docs_per_brief=int(env.get("MAX_DOCS_PER_BRIEF", "5")),
             reminders_page=env.get("REMINDERS_PAGE", cls.reminders_page),

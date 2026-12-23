@@ -23,8 +23,9 @@ def terms(question: str) -> list[str]:
     return sorted(words - STOPWORDS, key=lambda w: (-len(w), w))[:MAX_TERMS]
 
 
-async def context(gw: Gateway, question: str) -> list[str]:
-    """Matching lines as '[wiki] path: line', own wiki first, at most MAX_HITS."""
+async def context(gw: Gateway, question: str, exclude: str | None = None) -> list[str]:
+    """Matching lines as '[wiki] path: line', own wiki first, at most MAX_HITS. `exclude` is a
+    prefix in the own wiki to leave out."""
     try:
         shared = (await gw.capabilities()).shared_wikis
     except Exception as exc:  # noqa: BLE001 - answer without the wikis rather than not at all
@@ -35,7 +36,7 @@ async def context(gw: Gateway, question: str) -> list[str]:
     for term in terms(question):
         for wiki in [None, *shared]:
             try:
-                hits = await gw.wiki_search(term, shared=wiki)
+                hits = await gw.wiki_search(term, shared=wiki, exclude=exclude)
             except Exception as exc:  # noqa: BLE001
                 log.warning("wiki search %s: %s", wiki or "own", exc)
                 continue

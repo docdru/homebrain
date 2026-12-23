@@ -195,12 +195,15 @@ class WikiConnector:
             out = self._git("ls-files", "-z", "--", f"{prefix}*.md" if prefix else "*.md")
         return sorted(p for p in out.split("\0") if p and is_safe_relative_path(p))
 
-    async def search(self, query: str, limit: int = 30) -> list[tuple[str, str]]:
+    async def search(self, query: str, limit: int = 30,
+                     exclude: str | None = None) -> list[tuple[str, str]]:
         needle = query.strip().lower()
         if not needle:
             return []
         hits: list[tuple[str, str]] = []
         for rel in await self.list_pages():
+            if exclude and rel.startswith(exclude):
+                continue
             text = (self.dir / rel).read_text(encoding="utf-8", errors="replace")
             for line in text.splitlines():
                 if needle in line.lower():

@@ -1,8 +1,9 @@
 """The gateway's HTTP API. Only the routes below exist; everything else is a 404."""
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from homebrain_contracts import (
     FileTextWrite,
     Inbox,
     OutboundMessage,
+    SharedDates,
     WikiAppend,
     WikiHit,
     WikiList,
@@ -28,6 +30,8 @@ from homebrain_contracts import (
 
 from .audit import AuditLog
 from .config import AccessConfig, Secrets
+from .connectors import icsfile
+from .connectors import signal as signal_files
 from .connectors.caldav import CalendarConnector
 from .connectors.contacts import ContactsConnector
 from .connectors.seafile import FilePathRefused, FilesError, SeafileConnector
@@ -168,10 +172,13 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         return WikiList(paths=paths)
 
     @app.get("/v1/wiki/search")
-    async def wiki_search(q: str = Query(min_length=2, max_length=200)) -> WikiSearchResult:
+    async def wiki_search(q: str = Query(min_length=2, max_length=200),
+                          exclude: str | None = Query(default=None, max_length=200),
+                          ) -> WikiSearchResult:
+        """`exclude` leaves out the pages under one prefix."""
         w = need_wiki("wiki.search")
         try:
-            hits = await w.search(q)
+            hits = await w.search(q, exclude=exclude)
         except WikiError as exc:
             raise upstream_failed("wiki.search", exc) from exc
         audit.record("wiki.search", True, count=len(hits))
@@ -325,6 +332,25 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         if signal is None:
             raise deny("messages.inbox", 404, "no messaging configured")
         return Inbox(messages=signal.messages_after(after))
+
+    @app.get("/v1/messages/{message_id}/files/{index}/dates")
+    async def file_dates(message_id: int, index: int) -> SharedDates:
+        """The dates in a calendar file (.ics) attached to a message in the inbox."""
+        action = "messages.file_dates"
+        if signal is None:
+            raise deny(action, 404, "no messaging configured")
+        try:
+            data = await signal.calendar_file(message_id, index, icsfile.MAX_BYTES)
+            found = await asyncio.to_thread(icsfile.parse, data, datetime.now(UTC).date())
+        except signal_files.FileUnavailable as exc:
+            raise deny(action, 404, str(exc), id=message_id) from exc
+        except (signal_files.FileTooLarge, icsfile.NotACalendar) as exc:
+            raise deny(action, 422, str(exc), id=message_id) from exc
+        except httpx.HTTPError as exc:
+            raise upstream_failed(action, exc) from exc
+        audit.record(action, True, id=message_id, count=len(found.dates),
+                     unreadable=found.unreadable)
+        return found
 
     @app.post("/v1/messages")
     async def send(body: OutboundMessage) -> dict[str, str]:

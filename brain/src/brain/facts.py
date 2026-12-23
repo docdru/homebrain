@@ -9,6 +9,7 @@ from homebrain_contracts import Birthday, Event
 from pydantic import BaseModel, Field
 
 from . import birthdays as birthdays_mod
+from . import dates as dates_mod
 from . import reminders as reminders_mod
 from . import shared_todos
 from . import todos as todo_mod
@@ -43,6 +44,8 @@ class Facts:
     open_todos: list[todo_mod.Todo] = field(default_factory=list)
     reminders: list[todo_mod.Todo] = field(default_factory=list)
     documents: list[Document] = field(default_factory=list)
+    # Every set of dates from shared calendar files; render() picks the days it shows.
+    date_sets: list[dates_mod.DateSet] = field(default_factory=list)
     # Family wiki checklists whose comment says they matter now.
     checklists: list[shared_todos.Checklist] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
@@ -97,6 +100,11 @@ async def gather(gw: Gateway, llm: Llm, settings: Settings, store: Store, day: d
     except Exception as exc:  # noqa: BLE001
         log.warning("reminders: %s", exc)
         facts.problems.append("reminders unavailable")
+    try:
+        facts.date_sets = await dates_mod.load(gw, settings)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("saved dates: %s", exc)
+        facts.problems.append("saved dates unavailable")
     if with_documents:
         try:
             facts.checklists = await shared_todos.relevant_today(gw, llm, store, day)
@@ -173,11 +181,12 @@ def render(facts: Facts, tz: ZoneInfo, days: int = 2) -> str:
     """The facts as plain text: the model's input and the wiki page's record."""
     lines: list[str] = []
     by_day = events_by_day(facts.events, tz)
+    saved = dates_mod.all_dates(facts.date_sets)
     for i in range(days):
         d = facts.day + timedelta(days=i)
         label = "Today" if i == 0 else ("Tomorrow" if i == 1 else d.strftime("%A"))
         lines.append(f"{label}, {d.strftime('%A %d %B %Y')}:")
-        items = by_day.get(d, [])
+        items = by_day.get(d, []) + dates_mod.on_day(saved, d)
         if items:
             lines.extend(f"- {x}" for x in items)
         else:

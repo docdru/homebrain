@@ -23,6 +23,8 @@ page. In the group, family members can write:
 | `remind: Friday 9:00 order the gift` / `erinnere uns: …` | adds an action item with `due:` to `Notes/Reminders`, posted in the group at that time |
 | `reminders` / `erinnerungen`, `cancel reminder 2` | lists upcoming reminders, removes one |
 | `birthdays` / `geburtstage` | lists the next birthdays from the contacts; they are also posted a week before and on the day |
+| a calendar file (`.ics`) shared with it | shows the dates in it, and keeps them in `Notes/Dates` in the brain's wiki once you answer `save dates` / `termine speichern` |
+| `dates` / `termine`, `forget dates <name>` | lists the saved sets of dates, removes one |
 | `brief` | today's brief again |
 | `Brain, <question>` | an answer from the calendar, birthdays, todos, notes and the wikis |
 | `help` / `hilfe` | this list |

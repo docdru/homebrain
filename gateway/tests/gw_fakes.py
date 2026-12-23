@@ -69,6 +69,7 @@ class Upstreams:
     file_link_host: str = "files.example.org"
     sent: list[dict] = field(default_factory=list)
     uploads: list[bytes] = field(default_factory=list)
+    attachments: dict[str, bytes] = field(default_factory=dict)
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -82,6 +83,9 @@ class Upstreams:
             return httpx.Response(207, text=multistatus(ICS))
         if host == "files.example.org":
             return self._seafile(request, path)
+        if host == "signal" and path.startswith("/v1/attachments/"):
+            data = self.attachments.get(path.removeprefix("/v1/attachments/"))
+            return httpx.Response(404) if data is None else httpx.Response(200, content=data)
         if host == "signal":
             self.sent.append(json.loads(request.content))
             return httpx.Response(201, json={"timestamp": "1"})

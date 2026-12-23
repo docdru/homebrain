@@ -9,6 +9,8 @@ import httpx
 from . import chat, people, reminders
 from .birthdays import Reminders as BirthdayReminders
 from .brief import compose, deliver
+from .dates import prune as prune_dates
+from .dates import send_due as send_due_dates
 from .gateway_client import Gateway
 from .llm import Llm
 from .settings import Settings
@@ -73,6 +75,10 @@ class Runner:
         if self._last_reminder_check and now - self._last_reminder_check < timedelta(seconds=60):
             return
         self._last_reminder_check = now
+        try:
+            await send_due_dates(self.gw, self.settings, self.store, now)
+        except Exception as exc:  # noqa: BLE001 - the action items still get posted
+            log.warning("saved dates: %s", exc)
         await reminders.send_due(self.gw, self.settings, self.store, now)
 
     async def tick_chat(self) -> None:
@@ -92,6 +98,7 @@ class Runner:
                     pass
             self.store.set("inbox_after", str(msg.id))
         chat.prune_history(self.store, datetime.now(self.settings.tz))
+        prune_dates(self.store, datetime.now(self.settings.tz))
 
     async def run_forever(self) -> None:
         log.info("brain running; brief at %s %s", self.settings.brief_time, self.settings.tz)
