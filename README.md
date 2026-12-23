@@ -27,7 +27,7 @@ page. In the group, family members can write:
 | `dates` / `termine`, `forget dates <name>` | lists the saved sets of dates, removes one |
 | `brief` | today's brief again |
 | `Brain, <question>` | an answer from the calendar, birthdays, todos, notes and the wikis |
-| `changelog` / `änderungen`, or `Brain, what's new?` | what changed in the brain itself, from [its change log](brain/src/brain/CHANGELOG.md) |
+| `changelog` / `änderungsprotokoll`, or `Brain, what are your new features?` | what is new in the brain itself, from [its change log](brain/src/brain/CHANGELOG.md) |
 | `help` / `hilfe` | this list |
 
 Documents dropped into the `Inbox` folder of the brain's Seafile library (German or English,
@@ -57,8 +57,8 @@ uv run ruff check .
 Tests use fake upstreams and an invented family; no real data and no real model.
 
 Every pull request that changes something the family can notice adds a line to
-[brain/src/brain/CHANGELOG.md](brain/src/brain/CHANGELOG.md). The brain answers "what changed?"
-from that file.
+[brain/src/brain/CHANGELOG.md](brain/src/brain/CHANGELOG.md). The brain lists its new
+features from that file.
 
 ## Licence
 

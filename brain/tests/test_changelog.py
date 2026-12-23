@@ -21,25 +21,35 @@ def test_the_file_is_well_formed():
 
 
 @pytest.mark.parametrize("text,rest", [
-    ("changelog", ""), ("Change log?", ""), ("Änderungen", ""), ("changelog all", "all"),
-    ("Brain, what changed?", ""), ("Brain, what’s new?", ""), ("Brain what's new with you?", ""),
-    ("Brain, what has changed since the last update?", ""), ("Brain, was ist neu?", ""),
-    ("Brain, was hat sich geändert?", ""), ("Brain, was gibt’s Neues?", ""),
+    ("changelog", ""), ("Change log?", ""), ("Änderungsprotokoll", ""), ("changelog all", "all"),
+    ("Brain, what are your new features?", ""), ("Brain, show me your changelog", ""),
+    ("Brain, what’s new with you?", ""), ("Brain, what changed in your last update?", ""),
+    ("Brain, what can you do now that you couldn't before?", ""),
+    ("Brain, was sind deine neuen Funktionen?", ""), ("Brain, was ist neu bei dir?", ""),
+    ("Brain, welche neuen Funktionen hast du?", ""), ("Brain, was kannst du Neues?", ""),
+    ("Brain, was kannst du jetzt, was du vorher nicht konntest?", ""),
 ])
-def test_asking_for_the_list(text, rest):
+def test_clear_wording_opens_the_list(text, rest):
     assert chat.parse(text, "Brain") == chat.Command("changelog", rest)
 
 
-def test_ordinary_chat_and_other_questions_are_left_alone():
-    assert chat.parse("what's new?", "Brain") is None
-    assert chat.parse("what's new?", "Brain", private=True) == chat.Command("changelog")
-    for text in ["what changed about birthdays?", "what's new in the garden wiki?"]:
-        assert chat.parse(f"Brain, {text}", "Brain") == chat.Command("question", text)
+@pytest.mark.parametrize("text", ["what changed?", "What’s new?", "what has changed recently?",
+                                  "was ist neu?", "Was gibt's Neues?", "was hat sich geändert?"])
+async def test_vague_wording_asks_what_is_meant(fake, gw, llm, settings, store, text):
+    assert chat.parse(text, "Brain") is None  # ordinary chat in the group
+    reply = await chat.handle(msg(f"Brain, {text}"), gw, llm, settings, store)
+    assert reply == changelog.WHICH_CHANGES and fake.llm_calls == []
+
+
+@pytest.mark.parametrize("text", ["what changed in the garden wiki?", "Änderungen",
+                                  "what's new in the calendar?", "what are the new todos?"])
+def test_other_questions_are_left_alone(text):
+    assert chat.parse(f"Brain, {text}", "Brain") == chat.Command("question", text)
 
 
 async def test_the_list_needs_no_model(fake, gw, llm, settings, store):
     changes = changelog.load()
-    reply = await chat.handle(msg("Brain, what changed?"), gw, llm, settings, store)
+    reply = await chat.handle(msg("Brain, what are your new features?"), gw, llm, settings, store)
     assert changes[0].text in reply and changes[-1].text not in reply
     assert f"{len(changes) - changelog.LISTED} older" in reply
     reply = await chat.handle(msg("changelog all"), gw, llm, settings, store)
@@ -55,15 +65,18 @@ def test_a_long_log_still_fits_one_message(monkeypatch):
     assert len(reply) <= 4000 and "0 x" in reply and reply.endswith(" older")
 
 
-async def test_questions_about_changes_get_the_log(fake, gw, llm, settings, store):
-    await chat.handle(msg("Brain, what changed about birthdays?"), gw, llm, settings, store)
-    await chat.handle(msg("Brain, when is swimming?"), gw, llm, settings, store)
-    with_log, without = [c["messages"][1]["content"] for c in fake.llm_calls]
-    assert changelog.load()[-1].text in with_log
-    assert "Changes to you" not in without
+async def test_questions_about_the_brain_get_the_log(fake, gw, llm, settings, store):
+    for q in ["do your new features include birthdays?", "what changed in the garden wiki?",
+              "when is swimming?"]:
+        await chat.handle(msg(f"Brain, {q}"), gw, llm, settings, store)
+    own, other, none = [c["messages"][1]["content"] for c in fake.llm_calls]
+    oldest = changelog.load()[-1].text
+    assert oldest in own
+    assert oldest not in other and "no history of what changed" in other
+    assert "Changes" not in none
 
 
-@pytest.mark.parametrize("asked", ["was ist neu?", "What is new?", "was ist neu bei Geburtstagen?",
-                                   "Did you change since Monday?"])
-def test_wordings_that_bring_the_log_into_a_question(asked):
-    assert "Changes to you" in changelog.for_question(asked)
+@pytest.mark.parametrize("asked", ["is there an update on the new car?", "neue Termine?",
+                                   "which version of the recipe is best?", "change the lamp?"])
+def test_words_like_new_or_update_bring_in_nothing(asked):
+    assert changelog.for_question(asked) == ""
