@@ -193,10 +193,19 @@ class SignalConfig(Strict):
 
 
 class LlmConfig(Strict):
+    """Any server with an OpenAI-compatible API: Ollama at home, or a hosted provider."""
+
+    # The base URL, with or without the /v1 at its end.
     url: str = "http://host.docker.internal:11434"
     models: list[str] = Field(min_length=1)
+    # Secret file holding a provider's API key, sent as a bearer token. Leave it out for Ollama.
+    credential: str | None = None
     # Thinking models on a laptop can take minutes for one answer.
     timeout_seconds: float = 900
+
+    @property
+    def chat_url(self) -> str:
+        return self.url.rstrip("/").removesuffix("/v1") + "/v1/chat/completions"
 
 
 class AccessConfig(Strict):
@@ -263,6 +272,16 @@ class Secrets:
         if not p.is_file():
             raise ConfigError(f"secret {name!r} is missing (expected {p})")
         return p.read_text(encoding="utf-8").strip()
+
+    def api_key(self, name: str) -> str:
+        """One key alone in a secret file. The error never says what the file contains."""
+        value = self.get(name)
+        if not value:
+            raise ConfigError(f"secret {name!r} is empty")
+        if not re.fullmatch(r"[\x21-\x7e]+", value):
+            raise ConfigError(f"secret {name!r} must be only the API key, on one line without "
+                              "spaces or special characters (was other text pasted into it?)")
+        return value
 
     def user_and_password(self, name: str, token: bool = False) -> tuple[str, str]:
         """'user:password' from a secret file. With token=True (an access token, as for git),
@@ -339,8 +358,19 @@ def _check_contacts(config: AccessConfig, secrets: Secrets) -> None:
             raise ConfigError(f"{label}: visible_to has a name that is not in signal.senders")
 
 
+def _check_llm(llm: LlmConfig, secrets: Secrets) -> None:
+    if llm.credential:
+        # Prompts hold family data and the key costs money, so neither may cross a network in
+        # the clear.
+        if not llm.url.lower().startswith("https://"):
+            raise ConfigError("llm: a url with a credential must use https://")
+        secrets.api_key(llm.credential)
+
+
 def check_secrets(config: AccessConfig, secrets: Secrets) -> None:
     """Refuse to start when a referenced secret is missing or malformed."""
+    if config.llm:
+        _check_llm(config.llm, secrets)
     if config.authelia:
         secrets.user_and_password(config.authelia.credential)
     for cal in config.calendars:

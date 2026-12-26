@@ -1,0 +1,193 @@
+# Run Home Brain on a server, with a hosted open model
+
+For a Linux server that is always on. The gateway, brain and Signal run there; the model runs at a
+provider that offers open models through an OpenAI-compatible API, so the server needs no GPU.
+Part 3 moves an existing installation from the Mac.
+
+**What changes for your privacy.** Calendar entries, notes, wiki text and documents that the brain
+uses for an answer go to the provider. The credentials in `secrets/` and the Signal keys are on
+the server, so whoever has root there, or its disk, has them.
+
+You need Docker 28 or newer with the Compose plugin (`docker version`, `docker compose version`).
+No port has to be opened: nothing here listens to the internet.
+
+## 1. Set up the server
+
+On the server:
+
+```sh
+git clone https://github.com/docdru/homebrain && cd homebrain
+```
+
+Copy your configuration from the Mac. In the Mac's `homebrain` folder, with `SERVER` set to how you
+reach the server by ssh:
+
+```sh
+SERVER=you@server.example.org
+scp .env "$SERVER:homebrain/.env"
+scp config/access.yaml "$SERVER:homebrain/config/access.yaml"
+scp secrets/* "$SERVER:homebrain/secrets/"
+```
+
+Without a Mac installation, start from the example files as in [setup-mac.md](setup-mac.md),
+step 2.
+
+## 2. Connect the hosted model
+
+You need three things from the provider: the base URL, the exact model name and an API key.
+
+For Infomaniak (looked up in December 2026, not tested by this project):
+
+- The key is an API token with the scope `ai-tools`, made in the Infomaniak Manager.
+- The base URL is `https://api.infomaniak.com/2/ai/<product id>/openai/v1`. The Manager shows the
+  product ID under AI Tools.
+- One of the model names is `google/gemma-4-31B-it`. The command below lists the current ones.
+
+On the server, in `homebrain`, save the key without it landing in the shell history:
+
+```sh
+read -rs KEY        # paste the key, then press Enter; nothing is shown
+printf '%s\n' "$KEY" > secrets/llm
+```
+
+List the models, with your base URL:
+
+```sh
+printf 'Authorization: Bearer %s' "$KEY" | curl -sS -H @- "https://llm.example.org/v1/models"
+unset KEY
+```
+
+Replace the `llm` part of `config/access.yaml`:
+
+```yaml
+llm:
+  url: https://llm.example.org/v1    # your base URL
+  models: [provider/model-name]      # exactly as listed
+  credential: llm                    # the file secrets/llm
+```
+
+Set the same name in `.env`: `BRAIN_MODEL=provider/model-name`.
+
+Let the gateway (group 10001 in its container) read the files, and nobody else on the server:
+
+```sh
+sudo chgrp -R 10001 secrets config/access.yaml
+chmod 750 secrets && chmod 640 secrets/* config/access.yaml && chmod 600 .env
+```
+
+Test the model before moving anything. This starts only the gateway, not Signal, and sends two
+invented questions:
+
+```sh
+docker compose up -d --build gateway
+docker compose build brain
+docker compose run --rm --no-deps brain brain check-model
+```
+
+Both lines should start with `ok`. If one says `FAIL`:
+
+| Message | Likely reason |
+|---|---|
+| HTTP 401 or 403 | the key is wrong or lacks the right scope |
+| HTTP 402 | no credit left at the provider |
+| HTTP 404 | wrong base URL or product ID, or an unknown model name |
+| HTTP 400 or 422 | the provider refuses a field. Set `BRAIN_REASONING=` (empty) in `.env` and test again |
+| HTTP 429 | too many requests; wait a minute |
+| empty model response, thinking | the model thinks first; raise `BRAIN_THINK_TOKENS` |
+| invalid structured output | the model or provider does not follow the JSON format; try another model |
+| gateway not reachable | `docker compose logs gateway` says why it refuses to start |
+
+`docker compose logs gateway` also shows whether your calendars and wikis are reachable from the
+server.
+
+## 3. Move from the Mac
+
+**Never let the Mac and the server run the same Signal number at the same time.** Signal's
+encryption keys change with every message. Two running copies get out of step, and messages are
+lost. The steps below stop the Mac first and keep it stopped.
+
+1. **On the server**, stop the test and delete its data, so the copy starts from nothing. Only do
+   this before the move; afterwards these volumes hold the real data.
+
+   ```sh
+   docker compose down
+   docker volume rm homebrain_gateway_data homebrain_brain_data
+   ```
+
+   "No such volume" for one of them is fine.
+
+2. **On the Mac**, stop everything and check that nothing is left:
+
+   ```sh
+   docker compose down        # never with -v: that deletes the data
+   docker compose ps -a       # must list nothing
+   ```
+
+3. **On the Mac**, block it from starting again by accident:
+
+   ```sh
+   echo 'COMPOSE_FILE=moved-to-server.yaml' >> .env
+   ```
+
+   That file does not exist, so every `docker compose` command here now stops with an error.
+
+4. **On the Mac**, copy the three volumes: the gateway's audit log and state, the brain's memory of
+   what it already sent, and the Signal account. The copy refuses to write into a volume that
+   already has data.
+
+   ```sh
+   set -o pipefail
+   for v in gateway_data brain_data signal_data; do
+     docker run --rm -v "homebrain_$v:/from:ro" alpine:3 tar -C /from -cf - . |
+       ssh "$SERVER" "docker run --rm -i -v homebrain_$v:/to alpine:3 sh -c 'test -z \"\$(ls -A /to)\" || { echo not empty >&2; exit 1; }; tar -C /to -xpf -'" &&
+       echo "$v copied" || echo "$v FAILED"
+   done
+   ```
+
+5. **On both**, compare the copies. The three lines must be the same on the Mac and the server:
+
+   ```sh
+   for v in gateway_data brain_data signal_data; do
+     docker run --rm -v "homebrain_$v:/d:ro" alpine:3 \
+       sh -c 'cd /d && find . -type f -exec sha256sum {} + | sort | sha256sum'
+   done
+   ```
+
+   If one copy failed or differs, remove that volume on the server (`docker volume rm
+   homebrain_…`) and repeat step 4; the volumes already copied report "not empty" and stay as
+   they are.
+
+6. **On the server**, start it:
+
+   ```sh
+   docker compose up -d --build
+   docker compose exec brain brain check-isolation
+   docker compose run --rm brain brain brief      # prints today's brief, sends nothing
+   docker compose logs -f gateway brain signal
+   ```
+
+   Compose may warn that the volumes were "not created by Docker Compose". That is expected.
+
+7. Write `help` in the family group. When Hausgeist answers, the move is done.
+
+**Going back.** Until step 6, delete the `COMPOSE_FILE` line from the Mac's `.env` and start it
+there again. After step 6 the Mac's copy of the Signal account is out of date: stop the server,
+remove the Mac's three volumes and copy them back the same way in the other direction.
+
+**Cleaning up.** After a week or so without problems, delete the old Signal keys on the Mac:
+`docker volume rm homebrain_signal_data`.
+
+## 4. Look after it
+
+- **Updates:** `git pull && docker compose up -d --build && docker compose pull signal && docker
+  compose up -d signal`. Keep the Signal image current: Signal stops accepting old clients after
+  a few months.
+- **After editing `access.yaml`:** `docker compose down && docker compose up -d`.
+- **Backups:** include the three volumes, `.env`, `config/access.yaml` and `secrets/` in the
+  server's backup, encrypted. Losing `signal_data` means registering the number again. Stop the
+  stack while copying the volumes.
+- **Services on the same server:** if the calendar or wiki runs on this server too, the gateway
+  reaches it by its public name, like any client. If that times out, the server's firewall blocks
+  containers from its own public address.
+- **A local model later:** point `llm` in `access.yaml` back to Ollama, remove `credential`, and
+  change `BRAIN_MODEL`. Part 3 works for moving to a box at home, too.
