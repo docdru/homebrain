@@ -61,6 +61,9 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
     signal = (SignalConnector(config.signal, data_dir / "signal", audit, transport)
               if config.signal else None)
 
+    llm_headers = ({"Authorization": f"Bearer {secrets.api_key(config.llm.credential)}"}
+                   if config.llm and config.llm.credential else {})
+
     private_readers = sorted({name for b in config.contacts if b.visible_to != "family"
                               for name in b.visible_to})
 
@@ -83,6 +86,9 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
     def upstream_failed(action: str, exc: Exception) -> HTTPException:
         # The brain gets only the kind of failure; the reason stays in the gateway's log.
         reason = "login failed" if isinstance(exc, WikiLoginError) else "upstream error"
+        if action == "llm.chat" and isinstance(exc, httpx.HTTPStatusError):
+            # Tells a wrong key (401) from a refused field (400) or no credit left (402).
+            reason = f"the model server answered HTTP {exc.response.status_code}"
         audit.record(action, False, reason=reason, error=type(exc).__name__)
         log.warning("%s failed: %s", action, exc)
         return HTTPException(status_code=502, detail=f"{action}: {reason}")
@@ -407,8 +413,8 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         try:
             async with httpx.AsyncClient(timeout=config.llm.timeout_seconds,
                                          transport=transport) as http:
-                resp = await http.post(f"{config.llm.url.rstrip('/')}/v1/chat/completions",
-                                       json=payload)
+                resp = await http.post(config.llm.chat_url, json=payload,
+                                       headers=llm_headers)
             resp.raise_for_status()
         except httpx.HTTPError as exc:
             raise upstream_failed(action, exc) from exc

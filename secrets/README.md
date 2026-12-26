@@ -11,6 +11,7 @@ gateway only, at `/run/secrets`. Each secret is one file, referenced by its name
 | `rustical-<person>` | `<their RustiCal user ID>:<app token>`, only to read birthdays from their own contacts |
 | `seafile` | `<seafile login email>:<password>`, or `token:<api token>` |
 | `forgejo` | `homebrain:<Forgejo access token>` for the brain's wiki repository |
+| `llm` | only the API key, if the model runs at a hosted provider |
 
 Keep the folder readable by the gateway's user (uid 10001), and by nobody else on a shared
 machine: `chmod 750 secrets && chmod 640 secrets/*`.
