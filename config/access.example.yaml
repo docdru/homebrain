@@ -75,6 +75,12 @@ signal:
   # Listed senders can also chat with the brain 1:1; it answers them privately.
   direct_messages: true
 
+# The family's shopping app (ShopApp), through its MCP server. Read only: the gateway calls
+# nothing but the app's two reading tools. See docs/setup-accounts.md, "Shopping list".
+# shopping:
+#   url: https://shop.example.org/api/mcp
+#   credential: shopapp              # secrets/shopapp: only the app's MCP_TOKEN
+
 llm:
   url: ${OLLAMA_URL}
   models: [qwen3.5:9b]

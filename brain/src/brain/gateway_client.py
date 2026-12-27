@@ -13,7 +13,9 @@ from homebrain_contracts import (
     FileText,
     InboundMessage,
     Inbox,
+    KnownItems,
     SharedDates,
+    ShoppingList,
     WikiHit,
     WikiList,
     WikiPage,
@@ -56,6 +58,17 @@ class Gateway:
             return None
         resp.raise_for_status()
         return Birthdays.model_validate(resp.json())
+
+    async def shopping_list(self) -> ShoppingList | None:
+        """None when no shopping app is configured."""
+        resp = await self.http.get("/v1/shopping/list")
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        return ShoppingList.model_validate(resp.json())
+
+    async def shopping_items(self, query: str | None = None) -> KnownItems:
+        return KnownItems.model_validate((await self._get("/v1/shopping/items", q=query)).json())
 
     async def wiki_page(self, path: str) -> str | None:
         resp = await self.http.get(f"/v1/wiki/pages/{path}")

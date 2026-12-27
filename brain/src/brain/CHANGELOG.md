@@ -5,6 +5,9 @@ questions from them, so write them as the brain speaking to the family: what the
 say, no code or setup details, one line each, no names or other private details. The date is the
 day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
+## 2026-12-27
+- I can read the shopping app: write "shopping list" to see what is still to buy, or ask me what we need at a store, whether there is still milk at home or where something is cheapest. I can't change the list; you do that in the app.
+
 ## 2026-12-23
 - Write "answer all" in the family group and I answer there without my name, except when you write to each other. "answer by name" turns that off again.
 - 👀 on your message means I am working on it. If that fails, I say so.
