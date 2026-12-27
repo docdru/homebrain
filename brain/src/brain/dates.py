@@ -12,6 +12,10 @@ They are not action items, so passed ones don't pile up as open todos. The brief
 for today and tomorrow, questions get the coming ones, and a date is posted in the group only
 when its line has a "remind:" (taken from the reminders in the file). Code does all of it; the
 model never sees the file.
+
+Dates from documents and web pages (papers.py) go to one of two pages there: Events, or "Just in
+case" for things the family might want to go to. The second one has "brief: no" at its top, which
+works on any page here: its dates stay out of the brief and only come up in answers.
 """
 
 import hashlib
@@ -34,6 +38,8 @@ from .store import Store
 
 log = logging.getLogger(__name__)
 
+EVENTS = "Events"
+IDEAS = "Just in case"
 OFFER_PREFIX = "dates-offer:"
 OFFER_HOURS = 24
 MAX_PAGES = 50
@@ -49,6 +55,8 @@ LINE = re.compile(rf"^\s*[-*]\s+(?P<day>{_D})(?:\s+to\s+(?P<last>{_D}))?"
 REMIND = re.compile(rf"\s*\(remind:\s*(?P<when>{_D} {_T}(?:\s*,\s*{_D} {_T})*)\)\s*$",
                     re.IGNORECASE)
 SOURCE = re.compile(r'^source:\s*(?P<value>".*")\s*$', re.MULTILINE)
+HEAD = re.compile(r"\A---\n.*?\n---$", re.DOTALL | re.MULTILINE)
+QUIET = re.compile(r"^brief:\s*[\"']?(?:no|off|false|nein)\b", re.MULTILINE | re.IGNORECASE)
 # "waste (1).ics" is a second download of waste.ics.
 COPY = re.compile(r"\s*\(\d+\)$")
 
@@ -103,6 +111,12 @@ class DateSet:
     @property
     def name(self) -> str:
         return PurePosixPath(self.page).stem
+
+    @property
+    def quiet(self) -> bool:
+        """Only for answers, not for the brief."""
+        head = HEAD.match(self.text)
+        return bool(head and QUIET.search(head[0]))
 
     @property
     def source(self) -> str | None:
@@ -193,9 +207,9 @@ async def load(gw: Gateway, settings: Settings) -> list[DateSet]:
 
 
 def all_dates(sets: list[DateSet]) -> list[Saved]:
-    """Every date once, also when two sets have it."""
+    """Every date once, also when two sets have it; then the one for the brief counts."""
     seen: dict[tuple[date, time | None, str], Saved] = {}
-    for s in sets:
+    for s in sorted(sets, key=lambda s: s.quiet):
         for d in s.dates:
             seen.setdefault((d.day, d.at, d.title.casefold()), d)
     return sorted(seen.values(), key=lambda d: (d.day, d.at or time(0, 0), d.title))
@@ -221,17 +235,18 @@ def _merge(existing: DateSet | None, offer: Offer, today: date) -> tuple[list[st
 
 
 def _page_text(existing: DateSet | None, name: str, source: str, sender: str, today: date,
-               lines: list[str], what: str = "a calendar file") -> str:
+               lines: list[str], intro: str = "", head: str = "") -> str:
     if existing and existing.dates:
         # Keep what the family wrote around the dates.
         rows = existing.text.rstrip("\n").split("\n")
         at = next(i for i, ln in enumerate(rows) if _parse_line(ln, ""))
         rest = [ln for ln in rows if not _parse_line(ln, "")]
         return "\n".join([*rest[:at], *lines, *rest[at:]]) + "\n"
-    return (f"---\ntype: dates\nsource: {json.dumps(source, ensure_ascii=False)}\n---\n\n"
+    return (f"---\ntype: dates\nsource: {json.dumps(source, ensure_ascii=False)}\n{head}---\n\n"
             f"# {name}\n\n"
-            f"From {what} {todo_mod.one_line(sender, 40)} shared in Signal on "
-            f"{today.isoformat()}. One date per line; edit freely. A date is posted in the "
+            + (intro or f"From a calendar file {todo_mod.one_line(sender, 40)} shared in Signal "
+                        f"on {today.isoformat()}.")
+            + " One date per line; edit freely. A date is posted in the "
             "family group only if its line ends with `(remind: YYYY-MM-DD HH:MM)`.\n\n"
             + "\n".join(lines) + "\n")
 
@@ -315,6 +330,8 @@ async def offer(msg: InboundMessage, gw: Gateway, settings: Settings, store: Sto
             parts.append(f"{file} has no dates from today on.{odd}")
             continue
         source = _source(file, found, dates)
+        if reserved(source):
+            source += " calendar"
         if source in offered:  # two files that call themselves the same
             source = f"{source} {i + 1}"
         if sets is None:
@@ -378,6 +395,9 @@ async def save(name: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
     if name and len(pending) > 1:
         return (f'You shared {len(pending)} files, so I can\'t give them one name. Answer '
                 '"save dates" or "discard dates".')
+    if name and reserved(name):
+        return (f'"{name}" is my page for dates from letters and web pages. Please choose another '
+                'name, e.g. "save dates as Waste".')
     done = []
     while pending:
         item = pending[0]
@@ -400,6 +420,17 @@ async def save(name: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
     return "\n".join(done) + '\n"dates" lists what I have.'
 
 
+def _same(d: Saved) -> tuple[date, time | None, str]:
+    """What makes a date the same one, whatever is in the brackets after its title."""
+    return d.day, d.at, re.sub(r"\s*\([^()]*\)$", "", d.title).casefold()
+
+
+def reserved(name: str) -> bool:
+    """The pages that collect dates from many documents. A calendar file replaces the days it
+    covers, so it may not use one of them."""
+    return _slug(name).casefold() in {EVENTS.casefold(), IDEAS.casefold()}
+
+
 async def add(name: str, new: list[Saved], sender: str, gw: Gateway, settings: Settings,
               today: date) -> str:
     """Add single dates to the page with this name, next to what is there. Returns the page."""
@@ -407,14 +438,18 @@ async def add(name: str, new: list[Saved], sender: str, gw: Gateway, settings: S
     existing = _find(await load(gw, settings), title, title)
     page = existing.page if existing else f"{settings.dates_prefix}{title}.md"
     # A date that is there already keeps its line, unless this one brings a reminder.
-    old = {(d.day, d.at, d.title.casefold()): d for d in (existing.dates if existing else [])}
+    old = {_same(d): d for d in (existing.dates if existing else [])}
     for d in new:
-        key = (d.day, d.at, d.title.casefold())
-        if key not in old or d.reminders:
-            old[key] = d
+        if _same(d) not in old or d.reminders:
+            old[_same(d)] = d
+    intro, head = "Dates from documents and web pages the family shared in Signal.", ""
+    if title == IDEAS:
+        head = "brief: no\n"
+        intro = ("Things the family might want to go to, from documents and web pages shared in "
+                 "Signal. They are not in the brief, because of the `brief: no` at the top of "
+                 "this page; ask me about them.")
     await gw.wiki_write(page, _page_text(existing, title, title, sender, today,
-                                         sorted(d.line for d in old.values()),
-                                         "a document or web page"),
+                                         sorted(d.line for d in old.values()), intro, head),
                         f"Dates from {sender}")
     return page.removesuffix(".md")
 
@@ -431,7 +466,7 @@ async def listing(gw: Gateway, settings: Settings, today: date) -> str:
         ahead = [d for d in all_dates([s]) if d.last >= today]
         if ahead:
             rows.append(f"• {s.name}: {count(len(ahead))} to come, next {fmt(ahead[0].day)} "
-                        f"{ahead[0].title}")
+                        f"{ahead[0].title}" + (" (not in the brief)" if s.quiet else ""))
         elif s.dates:
             rows.append(f"• {s.name}: all dates have passed")
     if not rows:
@@ -446,6 +481,9 @@ async def forget(name: str, msg: InboundMessage, gw: Gateway, settings: Settings
     found = _find([s for s in await load(gw, settings) if s.dates], _slug(name))
     if not found:
         return f'I have no saved dates called "{name}". "dates" lists them.'
+    if reserved(found.name):
+        return (f"{found.page.removesuffix('.md')} has dates from many documents. Please delete "
+                "the lines you don't want there.")
     source = json.dumps(found.source or found.name, ensure_ascii=False)
     await gw.wiki_write(found.page,
                         f"---\ntype: dates\nsource: {source}\n---\n\n# {found.name}\n\n"
@@ -460,7 +498,8 @@ async def forget(name: str, msg: InboundMessage, gw: Gateway, settings: Settings
 
 def for_question(sets: list[DateSet], terms: list[str], today: date) -> list[str]:
     """The coming dates by title: many for what the question names, the next few for the rest."""
-    rows: list[tuple[bool, str]] = []
+    quiet = {s.name for s in sets if s.quiet}
+    rows: list[tuple[tuple[bool, bool], str]] = []
     ahead = [d for d in all_dates(sets) if d.last >= today]
     for title, ds in _by_title(ahead).items():
         named = f"{title} {ds[0].group}".casefold()
@@ -472,7 +511,7 @@ def for_question(sets: list[DateSet], terms: list[str], today: date) -> list[str
                          + (f" {d.at:%H:%M}" if d.at else "") for d in shown)
         if len(ds) > len(shown):
             text += f" and {len(ds) - len(shown)} more until {fmt(ds[-1].day)}"
-        rows.append((not hit, f"{title} [{ds[0].group}]: {text}"))
+        rows.append(((not hit, ds[0].group in quiet), f"{title} [{ds[0].group}]: {text}"))
     return [line for _, line in sorted(rows, key=lambda r: r[0])[:40]]
 
 

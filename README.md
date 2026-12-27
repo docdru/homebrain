@@ -24,7 +24,7 @@ page. In the group, family members can write:
 | `reminders` / `erinnerungen`, `cancel reminder 2` | lists upcoming reminders, removes one |
 | `birthdays` / `geburtstage` | lists the next birthdays from the contacts; they are also posted a week before and on the day |
 | a calendar file (`.ics`) shared with it | shows the dates in it, and keeps them in `Notes/Dates` in the brain's wiki once you answer `save dates` / `termine speichern` |
-| a PDF, a photo of a letter or a link to a web page, with `Brain, check this for todos and dates` | lists the todos and dates in it; `save all`, `save 1 3` or `save with reminders` puts the todos in `Todos/Family` and the dates in `Notes/Dates` |
+| a PDF, a photo of a letter or a link to a web page, with `Brain, check this for todos and dates` | lists the todos and dates in it; `save all`, `save 1 3` or `save with reminders` puts the todos in `Todos/Family` and the dates in `Notes/Dates/Events`, or in `Notes/Dates/Just in case` for things you might go to |
 | `dates` / `termine`, `forget dates <name>` | lists the saved sets of dates, removes one |
 | `brief` | today's brief again |
 | `Brain, <question>` | an answer from the calendar, birthdays, todos, notes and the wikis |

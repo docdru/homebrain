@@ -7,6 +7,7 @@ day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
 ## 2026-12-27
 - Share a PDF, a photo of a letter or a link to a web page and ask me to check it for todos and dates. I list what I find; answer "save all", or "save 1 3" for only some, and I note them. "save with reminders" also posts a message the evening before each date.
+- Dates from letters and web pages go to two places: "add this to the event calendar" for fixed ones, which are in the brief, and "keep this just in case" for things you might go to, which I only bring up when you ask. If you don't say, I suggest one.
 
 ## 2026-12-23
 - Write "answer all" in the family group and I answer there without my name, except when you write to each other. "answer by name" turns that off again.

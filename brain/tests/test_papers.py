@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from brain.facts import gather, render
 from brain.gateway_client import Gateway
 from homebrain_contracts import InboundMessage
 from PIL import Image
@@ -18,7 +19,9 @@ NOW = datetime.now(TZ)
 TODAY = NOW.date()
 URL = "https://school.example.org/camp"
 TODOS = "Todos/Family.md"
-CAMP = "Notes/Dates/School letter camp.md"
+EVENTS = "Notes/Dates/Events.md"
+IDEAS = "Notes/Dates/Just in case.md"
+FROM = "(School letter camp)"
 
 
 def day(n: int) -> str:
@@ -78,12 +81,12 @@ async def test_listed_first_and_saved_only_after_a_yes(fake, say, letter, group)
     assert fake.pages == before and fake.seen == [1]
     assert await say(msg("save all", group=True, sender="Sam")) is None  # not Sam's list
     reply = await say(msg("Brain, please note them", group=group))
-    assert reply == f"Saved 2 todos in Todos/Family and 2 dates in {CAMP[:-3]}."
+    assert reply == f"Saved 2 todos in Todos/Family and 2 dates in {EVENTS[:-3]}."
     assert bullets(fake, TODOS)[-2:] == [
         f"- [ ] Return the form (School letter camp) due: {day(10)}",
         "- [ ] Label the clothes (School letter camp)"]
-    assert bullets(fake, CAMP) == [f"- {day(20)} 19:30-21:00: Parents' evening",
-                                   f"- {day(40)} to {day(44)}: Camp"]
+    assert bullets(fake, EVENTS) == [f"- {day(20)} 19:30-21:00: Parents' evening {FROM}",
+                                     f"- {day(40)} to {day(44)}: Camp {FROM}"]
 
 
 async def test_the_document_goes_to_the_model_as_data_with_the_request(fake, say, letter):
@@ -103,15 +106,15 @@ async def test_choosing_some_and_the_rest_later(fake, say, letter):
     assert "1 date in" in await say("speichere die Termine außer 2")
     # A second choice adds to the page and removes nothing.
     assert "1 date in" in await say("save dates")
-    assert len(bullets(fake, CAMP)) == 2
+    assert len(bullets(fake, EVENTS)) == 2
     assert "1 todo in" in await say("save todos")
 
 
 async def test_reminders_are_the_evening_before(fake, say, letter):
     await say(msg(files=("letter.pdf",)))
     await say("save with reminders")
-    assert bullets(fake, CAMP)[0].endswith(f"(remind: {day(19)} 18:00)")
-    assert dates.parse_page(CAMP, fake.pages[CAMP]).dates[0].reminders
+    assert bullets(fake, EVENTS)[0].endswith(f"(remind: {day(19)} 18:00)")
+    assert dates.parse_page(EVENTS, fake.pages[EVENTS]).dates[0].reminders
 
 
 async def test_reading_and_saving_again_makes_no_doubles(fake, say, letter):
@@ -120,7 +123,96 @@ async def test_reading_and_saving_again_makes_no_doubles(fake, say, letter):
         await say(msg(files=("letter.pdf",)))
         reply = await say("yes")
     assert "2 todos were already on the list" in reply
-    assert fake.pages[TODOS].count("Return the form") == 1 and len(bullets(fake, CAMP)) == 2
+    assert fake.pages[TODOS].count("Return the form") == 1 and len(bullets(fake, EVENTS)) == 2
+
+
+FAIR = found(item("idea", "Medieval fair", day(3)), item("date", "School fair", day(3)),
+             item("todo", "Buy tickets", day(1)), title="Town news")
+
+
+@pytest.fixture
+def news(fake):
+    fake.shared_texts[1, "links", 0] = "Mittelaltermarkt"
+    fake.llm_replies = [FAIR]
+
+
+async def test_ideas_have_their_own_page_and_stay_out_of_the_brief(fake, say, news, gw, llm,
+                                                                   settings, store):
+    reply = await say(msg(URL))
+    assert "1. 💡" in reply and "Medieval fair (just in case)" in reply and "2. 📅" in reply
+    assert '"save 1 as event"' in reply
+    assert "1 date in Notes/Dates/Events and 1 date in Notes/Dates/Just in case" in (
+        await say("save all"))
+    # The address stays with it, to read more later.
+    assert bullets(fake, IDEAS) == [f"- {day(3)}: Medieval fair ({URL})"]
+    assert bullets(fake, EVENTS) == [f"- {day(3)}: School fair ({URL})"]
+    facts = await gather(gw, llm, settings, store, TODAY + timedelta(days=3))
+    assert "School fair" in (text := render(facts, TZ)) and "Medieval" not in text
+    fake.llm_calls.clear()
+    fake.llm_replies = ["The medieval fair, maybe."]
+    await say("what could we do next weekend?")
+    prompt = fake.llm_calls[0]["messages"][1]["content"]
+    assert f"Medieval fair ({URL}) [Just in case]: " in prompt.split("Coming dates")[1]
+    assert "Just in case: 1 date to come" in (listed := await say("dates"))
+    assert listed.count("(not in the brief)") == 1
+
+
+@pytest.mark.parametrize("words,ideas", [
+    ("Brain, keep this just in case", 2), ("Brain, add this to the event calendar", 0),
+    ("Brain, merk dir das für alle Fälle", 2), ("Brain, trag das in den Kalender ein", 0),
+    ("Brain, check this for dates", 1)])
+async def test_the_family_says_where_while_sharing(say, news, words, ideas):
+    reply = await say(msg(f"{words}: {URL}", group=True))
+    assert reply.count("(just in case)") == ideas and "3. ☐ Buy tickets" in reply
+
+
+async def test_saying_it_after_sharing(say, news):
+    assert await say(msg(f"nice {URL}", group=True)) is None
+    assert "2. 💡" in await say(msg("Brain, keep it in case", group=True))
+
+
+@pytest.mark.parametrize("answer,events,ideas", [
+    ("save 1 as event", ["Medieval"], []), ("save all just in case", [], ["Medieval", "School"]),
+    ("save the events", ["School"], []), ("speichere nur die Ideen", [], ["Medieval"]),
+    ("save 1 as event and 2 in case", ["Medieval"], ["School"]), ("save dates", ["School"],
+                                                                  ["Medieval"]),
+    ("save 3 to the calendar", ["Buy"], [])])
+async def test_changing_the_place_in_the_answer(fake, say, news, answer, events, ideas):
+    await say(msg(URL))
+    await say(answer)
+    for page, want in ((EVENTS, events), (IDEAS, ideas)):
+        lines = bullets(fake, page) if page in fake.pages else []
+        assert sorted(ln.split(": ")[1].split()[0] for ln in lines) == want
+
+
+async def test_reminders_for_an_idea_only_by_number(fake, say, news):
+    await say(msg(URL))
+    await say("save all with reminders")
+    assert "(remind: " in bullets(fake, EVENTS)[0] and "(remind: " not in bullets(fake, IDEAS)[0]
+    fake.llm_replies = [FAIR]
+    await say(msg(URL))
+    await say("save 1 with reminder")
+    [line] = bullets(fake, IDEAS)
+    assert line.endswith(f"({URL}) (remind: {day(2)} 18:00)")
+
+
+async def test_a_calendar_file_cannot_take_over_these_pages(fake, say):
+    fake.pages[EVENTS] = f"# Events\n- {day(5)}: Camp\n"
+    fake.shared_dates[1, 0] = {"name": "Events", "first": day(1), "dates": [
+        {"title": t, "start": day(n)} for n, t in ((1, "Paper"), (9, "Glass"))]}
+    await say(msg(files=("x.ics",)))
+    assert "choose another name" in await say("save dates as just in case")
+    assert "Notes/Dates/Events calendar" in await say("save dates")
+    assert "delete the lines" in await say("forget dates Events")
+    assert bullets(fake, EVENTS) == [f"- {day(5)}: Camp"]
+
+
+@pytest.mark.parametrize("text,want", [
+    ("keep it just in case", True), ("check this in case I missed a date", None),
+    ("add it to the event calendar", False), ("check this for events", None),
+    ("als Idee, nicht als Termin", None), ("save these as events", False)])
+def test_as_idea(text, want):
+    assert papers.as_idea(text) is want
 
 
 async def test_discard(fake, say, letter):
@@ -194,7 +286,7 @@ async def test_code_checks_what_the_model_returns(fake, say, letter):
         *[item("todo", f"Thing {i}") for i in range(30)])]
     reply = await say(msg(files=("letter.pdf",)))
     assert "1. ☐ Sign alex x - done\n2. ☐ Thing 0" in reply
-    assert "1 already over, 3 without a clear date, 11 more" in reply
+    assert "1 already over, 3 without a clear date, 13 more" in reply
     assert len(reply) < 4000
 
 

@@ -123,7 +123,18 @@ for deadlines`). In a private chat, sharing it is enough. The brain answers with
 
 - German works too (`alle speichern`, `speichere 1 und 3`, `notiere die Termine`, `verwerfen`).
 - Todos go to `Todos/Family`. One with a due date is posted in the group on that day, like any
-  other. Dates go to a page in `Notes/Dates/`, never into a calendar; the brief shows them.
+  other.
+- Dates go to one of two pages in the brain's wiki, never into a calendar:
+
+  | In the list | Page | For | In the brief |
+  |---|---|---|---|
+  | 📅 | `Notes/Dates/Events` | fixed or important dates, such as school events | yes |
+  | 💡 | `Notes/Dates/Just in case` | things you might go to, such as a fair or a show | no, only when you ask |
+
+  The brain suggests which it is. Say it yourself when you share (`Brain, add this to the event
+  calendar`, `Brain, keep this just in case`) or when you answer (`save 1 as event and 2 in case`).
+  Each date keeps the link or the name of the letter it is from.
+- `brief: no` at the top of any page in `Notes/Dates/` keeps its dates out of the brief.
 - Only the person who asked can answer. An unanswered list is forgotten after a day.
 - The model makes the list, so compare it with the letter before you rely on it. With a hosted
   model, the provider sees the text of the letter or page.
