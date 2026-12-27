@@ -332,11 +332,11 @@ class SignalConnector:
             self.audit.record("signal.receive", False, reason="not the family group")
             return None
         msg = InboundMessage(id=self._next_id, sender=self.config.senders[sender],
-                             text=text[:4000],
+                             text=text[:MAX_TEXT_CHARS], truncated=len(text) > MAX_TEXT_CHARS,
                              timestamp=int(env.get("timestamp") or time.time() * 1000),
                              in_group=group_id is not None, sender_id=self.sender_id(sender),
                              files=[f for _, f in files],
-                             links=(find_links(text[:4000], self.links.own)
+                             links=(find_links(text[:MAX_TEXT_CHARS], self.links.own)
                                     if self.links else []),
                              to_brain=to_brain, to_members=to_members)
         self._next_id += 1

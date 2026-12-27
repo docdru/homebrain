@@ -225,6 +225,8 @@ class InboundMessage(BaseModel):
     id: int
     sender: str
     text: str
+    # The message was longer than this text.
+    truncated: bool = False
     timestamp: int
     in_group: bool
     # Opaque, stable id of the sender for a private reply (not a phone number or UUID).

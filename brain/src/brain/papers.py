@@ -42,8 +42,6 @@ THIS_MINUTES = 15
 MAX_READ = 4
 MAX_ITEMS = 18
 MAX_AHEAD = timedelta(days=2 * 366)
-# "save with reminders" posts a date in the group at this time the day before.
-REMIND_AT = time(18, 0)
 
 NO_IMAGE_MODEL = "it is a picture, and no model that can see pictures is set up for me yet"
 
@@ -173,7 +171,7 @@ def _seen_key(msg: InboundMessage) -> str:
     return SEEN_PREFIX + ("group" if msg.in_group else msg.sender_id or msg.sender)
 
 
-def _seen(store: Store, msg: InboundMessage, now: datetime) -> list[Shared]:
+def shared_lately(store: Store, msg: InboundMessage, now: datetime) -> list[Shared]:
     cutoff = (now - timedelta(hours=KEEP_HOURS)).timestamp()
     found = [Shared.model_validate(s) for s in json.loads(store.get(_seen_key(msg), "[]") or "[]")]
     return [s for s in found if s.t >= cutoff]
@@ -184,7 +182,7 @@ def note(store: Store, msg: InboundMessage, now: datetime) -> list[Shared]:
     new = _shared_in(msg, now)
     if new:
         # Of each kind, so holiday photos don't push out the letter.
-        found = [*_seen(store, msg, now), *new]
+        found = [*shared_lately(store, msg, now), *new]
         kept = [s for i, s in enumerate(found)
                 if sum(o.kind == s.kind for o in found[i:]) <= MAX_SEEN]
         store.set(_seen_key(msg), json.dumps([s.model_dump() for s in kept]))
@@ -247,7 +245,7 @@ def meant(text: str, store: Store, msg: InboundMessage, now: datetime) -> list[S
     placed = as_optional(text) is not None
     if not (placed or _LOOK.search(text)) or re.search(r"wiki", text, re.IGNORECASE):
         return []
-    seen = _seen(store, msg, now)
+    seen = shared_lately(store, msg, now)
     if _PHOTO.search(text):
         fitting = [s for s in seen if s.photos]
     elif _PDF.search(_BRIEF.sub("", text)):
@@ -269,14 +267,14 @@ def meant(text: str, store: Store, msg: InboundMessage, now: datetime) -> list[S
 # --- reading --------------------------------------------------------------------------------
 
 
-def _day(value: str | None) -> date | None:
+def day_of(value: str | None) -> date | None:
     try:
         return date.fromisoformat((value or "").strip()[:10])
     except ValueError:
         return None
 
 
-def _time(value: str | None) -> time | None:
+def time_of(value: str | None) -> time | None:
     m = re.fullmatch(r"(\d{1,2}):(\d{2})(?::\d{2})?", (value or "").strip())
     try:
         return time(int(m[1]), int(m[2])) if m else None
@@ -284,7 +282,7 @@ def _time(value: str | None) -> time | None:
         return None
 
 
-def _title(text: str, limit: int = 90) -> str:
+def safe_title(text: str, limit: int = 90) -> str:
     """Model text made safe for a wiki line: no markup, mentions, due date or arrow in it."""
     text = todo_mod.ARROW.sub(" - ", todo_mod.AT.sub("", todo_mod.DUE.sub("", text)))
     return todo_mod.one_line(dates.clean(text), limit)
@@ -298,12 +296,12 @@ def check(found: Found, today: date, first: int, limit: int,
     seen: set[tuple[bool, str, date | None]] = set()
     passed = unclear = more = 0
     for f in found.items:
-        title, day = _title(f.title), _day(f.date)
+        title, day = safe_title(f.title), day_of(f.date)
         kind = f.kind.strip().lower()
         todo = kind == "todo"
         if not title:
             continue
-        last = max(day, _day(f.end_date) or day) if day else None
+        last = max(day, day_of(f.end_date) or day) if day else None
         if (day and day > today + MAX_AHEAD) or (not day and (f.date or not todo)):
             unclear += 1
             continue
@@ -316,8 +314,8 @@ def check(found: Found, today: date, first: int, limit: int,
             more += 1
             continue
         seen.add((todo, title.casefold(), day))
-        at = _time(f.time) if day else None
-        until = _time(f.end_time) if at else None
+        at = time_of(f.time) if day else None
+        until = time_of(f.end_time) if at else None
         if todo:  # due on its last day
             day, until = last, None
         items.append(Item(
@@ -378,7 +376,7 @@ class _Document:
     from_picture: bool = False
 
 
-async def _open(s: Shared, gw: Gateway, llm: Llm, settings: Settings) -> _Document:
+async def open_shared(s: Shared, gw: Gateway, llm: Llm, settings: Settings) -> _Document:
     """The text of what was shared, also of a picture. Raises FileUnreadable or LlmError."""
     if not s.photos:
         doc = await gw.shared_text(s.id, s.index, link=s.link)
@@ -438,7 +436,7 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
         shared = shared[:MAX_READ]
     for s in shared:
         try:
-            doc = await _open(s, gw, llm, settings)
+            doc = await open_shared(s, gw, llm, settings)
             found = await _ask(doc, s.name, request, llm, now)
         except FileUnreadable as exc:
             parts.append(f"I could not read {s.name}: {exc}.")
@@ -468,7 +466,8 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
             found_any = True
             stem = PurePosixPath(s.name).stem if s.kind == "pdf" else ""
             papers.append(Paper(t=now.timestamp(), source=source, items=items, url=s.url,
-                                title=_title(found.title, 60) or _title(doc.title or stem, 60)
+                                title=safe_title(found.title, 60)
+                                or safe_title(doc.title or stem, 60)
                                 or ("Photo" if s.photos else s.name)))
     _set(store, _key(msg), papers)
     if found_any:
@@ -611,22 +610,19 @@ def discard(msg: InboundMessage, store: Store) -> str:
 
 
 # What may follow a date in the wiki: no brackets, or an "@" that GitQuire takes for a mention.
-_PLAIN_URL = re.compile(r"https?://[\w./?=&%+~#:;,-]{1,200}", re.IGNORECASE)
+PLAIN_URL = re.compile(r"https?://[\w./?=&%+~#:;,-]{1,200}", re.IGNORECASE)
 
 
 def _origin(paper: Paper) -> str:
     """Where a date is from, so there is more to read about it later."""
-    if _PLAIN_URL.fullmatch(paper.url):
+    if PLAIN_URL.fullmatch(paper.url):
         return paper.url
     return dates.clean(paper.title).strip("() ")
 
 
 def _saved(item: Item, paper: Paper, now: datetime, remind: bool) -> dates.Saved:
     assert item.day and item.last
-    reminders: tuple[datetime, ...] = ()
-    when = datetime.combine(item.day - timedelta(days=1), REMIND_AT)
-    if remind and when > now.replace(tzinfo=None):
-        reminders = (when,)
+    reminders = dates.evening_before(item.day, now) if remind else ()
     return dates.Saved(item.day, f"{item.title} ({_origin(paper)})", item.last, item.at,
                        item.until, reminders)
 

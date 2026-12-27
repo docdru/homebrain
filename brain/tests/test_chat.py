@@ -36,7 +36,7 @@ def msg(text: str) -> InboundMessage:
 
 async def test_note_and_todo_go_to_the_wiki(fake, gw, llm, settings, store):
     assert "Noted" in await chat.handle(msg("note: call\nthe plumber"), gw, llm, settings, store)
-    assert fake.pages["Notes/Inbox.md"].rstrip().endswith("Alex: call the plumber")
+    assert fake.pages["Notes/Inbox.md"].rstrip().endswith("Alex: call  \n  the plumber")
     await chat.handle(msg("todo: buy milk"), gw, llm, settings, store)
     assert "- [ ] buy milk" in fake.pages["Todos/Family.md"]
     reply = await chat.handle(msg("todos"), gw, llm, settings, store)
