@@ -103,7 +103,8 @@ async def carry_out(change: Change, msg: InboundMessage, gw: Gateway, store: Sto
 async def undo(msg: InboundMessage, gw: Gateway, store: Store, now: datetime) -> str:
     change = _get(store, DONE_PREFIX + _chat(msg), now, UNDO_MINUTES)
     if not change:
-        return ("I have nothing to undo. I can take back only my last change to saved dates, for "
+        return ("I have nothing to undo. I can take back only my last change to saved dates "
+                f"or todos, for "
                 f"{UNDO_MINUTES} minutes. Older versions are in the wiki page's history.")
     # Look at all of them first, so it is all or nothing if someone edited one.
     for p in change.pages:

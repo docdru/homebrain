@@ -4,9 +4,9 @@ school.
 The gateway turns the file or page into text; the text in photos and scanned PDFs is copied out by
 a separate model that can see (see pictures.py and ocr.py). The main model lists what is in it, in
 a call that can do nothing else, and code checks the list. The brain shows it with numbers and
-writes nothing until the person who asked says so. Then todos go to the family's todo page (one
-with a due date is posted in the group on that day, like any other) and dates to a page under
-Notes/Dates/ (see dates.py).
+writes nothing until the person who asked says so. Then todos go to the family's todo page, and
+dates to a page under Notes/Dates/ (see dates.py). The deadline of an offer, such as registering for
+a course, is a date until someone wants it ("want 2"); then it is a todo as well.
 """
 
 import asyncio
@@ -42,7 +42,7 @@ THIS_MINUTES = 15
 MAX_READ = 4
 MAX_ITEMS = 18
 MAX_AHEAD = timedelta(days=2 * 366)
-# From this many dates of one kind on, a document gets a set of its own.
+# From this many dates on, a document gets a set of its own.
 MANY_DATES = 4
 
 NO_IMAGE_MODEL = "it is a picture, and no model that can see pictures is set up for me yet"
@@ -60,11 +60,14 @@ title: a short name for it, at most 6 words, e.g. "School letter ski camp".
 only_dates: true if the family member asks for dates or deadlines and does not mention todos or
   tasks, else false.
 items: one entry for each thing, the most important first:
-- kind: "todo" for something the family must do (sign, pay, reply, bring, register), "important" for
-  something that is fixed or matters to this family (school event, day off, meeting,
-  appointment), "optional" for something they could go to if they like (fair, theatre, concert, open
-  day, optional course). A deadline is a todo. If the family member says which it is, follow that.
-- title: what it is, short but clear on its own, without the date.
+- kind: "todo" for something the family must do (sign, pay, reply, bring, return a form by a day),
+  "deadline" for the last day to register or apply for something they can choose to take part in
+  (holiday care, course, camp, club), "important" for something that is fixed or matters to this
+  family (school event, day off, meeting, appointment), "optional" for something they could go to
+  if they like (fair, theatre, concert, open day). If you are not sure whether they must do it or
+  can choose, use "todo". If the family member says which it is, follow that.
+- title: what it is, short but clear on its own, without the date. For a deadline, start with what
+  kind and name the offer, e.g. "Registration: ski camp" or "Anmeldeschluss: Skilager".
 - date: YYYY-MM-DD, the day it happens or is due, or null if the document gives none. If the year
   is missing, take the one that fits the document's own date and the weekday.
 - end_date: YYYY-MM-DD, the last day if it lasts several days, else null.
@@ -104,6 +107,8 @@ class Item(BaseModel):
     todo: bool
     # Only a date: something the family might go to, or not.
     optional: bool = False
+    # Also only a date: the last day for something the family can choose, such as registering.
+    deadline: bool = False
     title: str
     day: date | None = None
     last: date | None = None
@@ -121,6 +126,8 @@ class Item(BaseModel):
                 when += f" {self.at:%H:%M}" + (f"–{self.until:%H:%M}" if self.until else "")
         if self.todo:
             return f"{self.n}. ☐ {self.title}" + (f", due {when}" if when else "")
+        if self.deadline:
+            return f"{self.n}. ⏳ {when}: {self.title}"
         if self.optional:
             return f"{self.n}. 💡 {when}: {self.title} (optional)"
         return f"{self.n}. 📅 {when}: {self.title}"
@@ -135,9 +142,8 @@ class Paper(BaseModel):
     items: list[Item]
     # The address of a web page.
     url: str = ""
-    # Name of the set the important and the optional dates get, if there are many of a kind.
+    # Name of the set the dates get, if there are many.
     own: str = ""
-    own_optional: str = ""
     # The same for todos that are kept as dates.
     own_as_dates: str = ""
     # Some of it was saved, so a plain "yes" is about something else.
@@ -248,18 +254,21 @@ _PLACED = re.compile(r"\b(?:important|required|wichtig|pflicht|events?|\w*calend
                      re.IGNORECASE)
 
 
-def _own_sets(items: list[Item], title: str, request: str) -> dict[str, str]:
-    """Names for the sets a document with many dates gets, unless the family said where its dates
-    belong. "Note the dates" alone doesn't say that."""
-    if (said := as_optional(request)) or (said is False and _PLACED.search(request)):
-        return {}
+def _says_kind(request: str) -> bool:
+    """Whether the family said what kind of dates all of them are, so a deadline is no longer just
+    that. "Note the dates" alone doesn't say it."""
+    said = as_optional(request)
+    return bool(said or (said is False and _PLACED.search(request)))
+
+
+def _own_sets(items: list[Item], title: str) -> dict[str, str]:
+    """The name of the set a document with many dates gets. All its dates stay together there,
+    whatever kind they are."""
     name = dates.set_name(title)
-    fixed = sum(not i.todo and not i.optional for i in items)
-    ideas = sum(not i.todo and i.optional for i in items)
+    days = sum(not i.todo for i in items)
     due = sum(i.todo and i.day is not None for i in items)
-    return {"own": name if fixed >= MANY_DATES else "",
-            "own_optional": f"{name} optional" if ideas >= MANY_DATES else "",
-            "own_as_dates": name if fixed + due >= MANY_DATES else ""}
+    return {"own": name if days >= MANY_DATES else "",
+            "own_as_dates": name if days + due >= MANY_DATES else ""}
 
 
 def asks(text: str, shared: list[Shared]) -> bool:
@@ -317,9 +326,10 @@ def safe_title(text: str, limit: int = 90) -> str:
 
 
 def check(found: Found, today: date, first: int, limit: int,
-          optional: bool | None = None) -> tuple[list[Item], list[str]]:
+          optional: bool | None = None, deadlines: bool = True
+          ) -> tuple[list[Item], list[str]]:
     """The usable entries, numbered from `first`, and what to say about the others. `optional`: what
-    the family said the dates are."""
+    the family said the dates are. Without `deadlines`, that is also what a deadline is."""
     items: list[Item] = []
     seen: set[tuple[bool, str, date | None]] = set()
     passed = unclear = more = 0
@@ -328,6 +338,10 @@ def check(found: Found, today: date, first: int, limit: int,
         kind = f.kind.strip().lower()
         # Who asks for the dates gets a deadline as a date.
         todo = kind == "todo" and not (found.only_dates and day)
+        deadline = kind == "deadline"
+        if deadline and not f.date:  # nothing to keep as a date
+            todo, deadline = True, False
+        deadline = deadline and deadlines
         if not title or (found.only_dates and todo and not f.date):
             continue
         last = max(day, day_of(f.end_date) or day) if day else None
@@ -347,11 +361,13 @@ def check(found: Found, today: date, first: int, limit: int,
         if at == time(23, 59):  # a deadline's "until the end of the day"
             at = None
         until = time_of(f.end_time) if at else None
-        if todo:  # due on its last day
+        if todo or deadline:  # due on its last day
             day, until = last, None
         items.append(Item(
             n=first + len(items), todo=todo, title=title, day=day, last=last, at=at,
-            optional=not todo and (kind == "optional" if optional is None else optional),
+            deadline=deadline,
+            optional=not todo and not deadline and (
+                kind == "optional" if optional is None else optional),
             until=until if until and at and until > at else None))
     left_out = []
     if passed:
@@ -483,7 +499,7 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
         papers = [p for p in papers if p.source != source]
         first = max((i.n for p in papers for i in p.items), default=0) + 1
         items, left_out = check(found, now.date(), first, MAX_ITEMS // len(shared),
-                                as_optional(request))
+                                as_optional(request), not _says_kind(request))
         summary = todo_mod.one_line(found.summary, 250 if len(shared) == 1 else 100)
         lines = [f"{s.name}: {summary}" if summary else f"{s.name}:"]
         lines += [i.shown for i in items] or ["I found no todos or coming dates in it."]
@@ -500,7 +516,7 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
             title = (safe_title(found.title, 60) or safe_title(doc.title or stem, 60)
                      or ("Photo" if s.photos else s.name))
             papers.append(Paper(t=now.timestamp(), source=source, items=items, url=s.url,
-                                title=title, **_own_sets(items, title, request)))
+                                title=title, **_own_sets(items, title)))
     _set(store, _key(msg), papers)
     if found_any:
         total = sum(len(p.items) for p in papers)
@@ -511,13 +527,27 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
                      'or "discard".')
         if days := [i for p in papers for i in p.items if not i.todo]:
             other = "as important" if days[0].optional else "as optional"
-            own = [f"{mark} in \"{name}\"" for p in papers
-                   for mark, name in (("📅", p.own), ("💡", p.own_optional)) if name]
+            own = [f'"{p.own}"' for p in papers if p.own]
+            if closing := [i for i in days if i.deadline]:
+                few = " ".join(str(i.n) for i in closing[:2])
+                parts.append("⏳ is the last day to register for something. Which do you want? "
+                             f'"want {few}" puts them on the todo list. The others I only mention '
+                             f"in the brief, {' and '.join(map(str, dates.MENTION_DAYS))} days "
+                             "before."
+                             if len(closing) > 1 else
+                             "⏳ is the last day to register for something. If you want it, "
+                             f'"want {few}" puts it on the todo list. Otherwise I only mention it '
+                             f"in the brief, {' and '.join(map(str, dates.MENTION_DAYS))} days "
+                             "before.")
             if own:
                 parts.append(f"There are many dates, so I'd keep them as a set of their own: "
                              f'{", ".join(own)}. "save dates as <name>" gives another name.')
-            parts.append(f'📅 is important and goes into the brief, 💡 is optional, '
-                         f'only for when you ask. To change one: "save {days[0].n} {other}".'
+            kinds = [text for text, there in (
+                ("📅 is important and goes into the brief",
+                 any(not i.optional and not i.deadline for i in days)),
+                ("💡 is optional, only for when you ask", any(i.optional for i in days))) if there]
+            parts.append((f"{', '.join(kinds)}. " if kinds else "")
+                         + f'To change one: "save {days[0].n} {other}".'
                          + ("" if own else ' "save dates as <name>" keeps the dates on a page '
                                            "of their own."))
         if due := [p for p in papers if any(i.todo and i.day for i in p.items)]:
@@ -546,6 +576,10 @@ class Choice:
     remind: bool = False
     # Todos with a due date are kept as dates.
     as_dates: bool = False
+    # They, and the dates, are deadlines for something the family can choose.
+    as_deadlines: bool = False
+    # Deadlines go on the todo list, and optional dates are important now.
+    want: bool = False
     # Clear enough to count when the message doesn't name the brain.
     explicit: bool = False
     # Nothing but "yes" or "no", which can be about something else.
@@ -573,12 +607,14 @@ _FILL = set("please bitte them it these those down the of for us me in your wiki
 # "save 1-3"
 _RANGE = re.compile(r"\b(\d{1,3})\s*(?:-|–|bis|to)\s*(\d{1,3})\b", re.IGNORECASE)
 _AS_DATES = re.compile(r"\b(?:as|als)\s+(?:dates?|termine?)\b", re.IGNORECASE)
+_AS_DEADLINES = re.compile(r"\b(?:as|als)\s+(?:(?:open|offene)\s+)?(?:deadlines?|frist(?:en)?|"
+                           r"anmeldefrist(?:en)?)\b", re.IGNORECASE)
 _AS_TODOS = re.compile(r"\b(?:as|als)\s+(?:todos?|tasks?|aufgaben?)\b", re.IGNORECASE)
 
 
 def choice(text: str) -> Choice | None:
     """Reads "save 1 and 3", "save 1-3", "please note them", "speichere die Termine", "save all
-    but 2", "yes" or "discard". Any word it doesn't know makes it something else."""
+    but 2", "want 1 2", "yes" or "discard". Any word it doesn't know makes it something else."""
     word = text.lower().strip().rstrip("!. ")
     if word in dates.YES | dates.NO:
         return Choice(save=word in dates.YES, plain=True)
@@ -586,6 +622,20 @@ def choice(text: str) -> Choice | None:
     if any(not a <= b < a + 100 for a, b in ranges):
         return None
     text = _RANGE.sub(lambda m: " ".join(map(str, range(int(m[1]), int(m[2]) + 1))), text)
+    if m := dates.WANT.match(text):
+        said = re.findall(r"\w+", m["what"].lower())
+        numbers = frozenset(int(w) for w in said if re.fullmatch(r"[0-9]{1,3}", w))
+        if not numbers or any(w not in _FILL and not w.isdigit() for w in said):
+            return None
+        return Choice(save=True, only=numbers, want=True, explicit=True)
+    text, as_deadlines = _AS_DEADLINES.subn(" ", text)
+    if as_deadlines:
+        if (_AS_DATES.search(text) or _AS_TODOS.search(text)
+                or set(re.findall(r"\w+", text.lower())) & (_IMPORTANT | _OPTIONAL)):
+            return None
+        c = choice(text)
+        return replace(c, as_deadlines=True, todos=True, dates=True, explicit=True, plain=False
+                       ) if c and c.save else None
     text, as_dates = _AS_DATES.subn(" ", text)
     if as_dates and _AS_TODOS.search(text):  # "1 as dates and 2 as todos" takes two answers
         return None
@@ -665,6 +715,20 @@ def applies(c: Choice, papers: list[Paper], addressed: bool, overheard: bool,
     return fresh and not msg.to_members and (overheard or not c.plain)
 
 
+def named(what: str, waiting: list[Paper]) -> Choice | str | None:
+    """ "want ski camp", while the list with it is still open: the choice, or a question if it fits
+    more than one."""
+    fits = [i for p in waiting for i in p.items if i.deadline and i.day
+            and dates.named(what, f"{i.title} {p.title} {i.day.year}")]
+    if not fits:
+        return None
+    if len(fits) > 1:
+        some = " ".join(str(i.n) for i in fits)
+        return "\n".join([f"That fits {len(fits)}:", *(i.shown for i in fits),
+                          f'"want {some}" takes all of them, or name only some of the numbers.'])
+    return Choice(save=True, only=frozenset({fits[0].n}), want=True, explicit=True)
+
+
 def discard(msg: InboundMessage, store: Store) -> str:
     store.delete(_key(msg))
     return "OK, I didn't save them."
@@ -688,17 +752,16 @@ def _saved(item: Item, paper: Paper, now: datetime, remind: bool, own: bool) -> 
     title = item.title
     if not own or paper.url:
         title += f" ({_origin(paper)})"
-    return dates.Saved(item.day, title, item.last, item.at,
-                       item.until, reminders)
+    sign = (dates.TAKEN if item.todo else dates.OPEN if item.deadline
+            else dates.IDEA if item.optional else "")
+    return dates.Saved(item.day, title, item.last, item.at, item.until,
+                       () if item.todo else reminders, sign=sign)
 
 
 def _todo_line(item: Item, paper: Paper) -> str:
-    line = f"- [ ] {item.title} ({paper.title})"
     if item.day:
-        line += f" due: {item.day.isoformat()}"
-        if item.at:
-            line += f" at: {item.at:%H:%M}"
-    return line
+        return dates.todo_line(item.title, item.day, item.at, paper.title)
+    return f"- [ ] {item.title} ({paper.title})"
 
 
 async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, store: Store,
@@ -719,15 +782,23 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
 
     def wanted(i: Item) -> bool:
         return ((not c.only or i.n in c.only) and i.n not in c.without
-                and (c.todos if i.todo else c.dates and c.optional in {None, i.optional}))
+                and (c.todos if i.todo else c.dates and (
+                    c.optional is None or (c.optional == i.optional and not i.deadline))))
 
     def placed(i: Item) -> Item:
+        if c.want:
+            # The deadline is also a todo from now on: both flags. An optional date they want is
+            # important, so the brief has it.
+            return i.model_copy(update={"todo": i.todo or i.deadline, "optional": False})
+        if c.as_deadlines and i.day:
+            return i.model_copy(update={"todo": False, "optional": False, "deadline": True,
+                                        "day": i.last, "last": i.last, "until": None})
         optional = c.move.get(i.n, c.move.get(None))
         if i.todo and i.day and c.as_dates:
             return i.model_copy(update={"todo": False, "optional": bool(optional)})
         if optional is None or (i.todo and not (i.day and i.n in c.only)):
             return i
-        return i.model_copy(update={"todo": False, "optional": optional})
+        return i.model_copy(update={"todo": False, "optional": optional, "deadline": False})
 
     if not any(wanted(i) for p in papers for i in p.items):
         return "There is nothing like that in my list."
@@ -738,48 +809,63 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
     for index in range(len(papers)):
         paper = papers[index]
         chosen = [placed(i) for i in paper.items if wanted(i)]
-        # "save 2 as important" goes there, whatever else is in the document.
-        said = {i.n for i in chosen if None in c.move or i.n in c.move}
-        own = {False: paper.own_as_dates if c.as_dates else paper.own,
-               True: paper.own_optional}
+        own_set = "" if name else (
+            paper.own_as_dates if c.as_dates or c.as_deadlines else paper.own)
         if tasks := [i for i in chosen if i.todo]:
             text = await gw.wiki_page(page) or ""
             have = {(t.text, t.due) for t in todo_mod.parse(page, text) if not t.done}
             lines = [ln for ln in (_todo_line(i, paper) for i in tasks)
                      if not {(t.text, t.due) for t in todo_mod.parse(page, ln)} & have]
-            if lines:
+            if lines and c.want and text:  # all of this can be taken back
+                after = f"{text.rstrip()}\n" + "\n".join(lines) + "\n"
+                await gw.wiki_write(page, after, f"Todos from {msg.sender}", replaces=text)
+                changed.append(changes.Page(page=page, before=text, after=after))
+            elif lines:
                 await gw.wiki_append(page, "\n".join(lines), f"Todos from {msg.sender}")
+                changed.append(None)
             added += len(lines)
             known += len(tasks) - len(lines)
             # Step by step, so a failure later doesn't write these again.
             _keep(store, msg, papers, index, tasks)
-        groups: dict[tuple[bool, str], list[Item]] = {}
+        groups: dict[str, list[Item]] = {}
         for i in chosen:
-            if not i.todo:
-                own_set = "" if name or i.n in said else own[i.optional]
-                groups.setdefault((i.optional, own_set), []).append(i)
-        for (optional, own_set), days in sorted(groups.items(), key=lambda g: g[0]):
-            # Reminders for something optional only if it was named.
-            new = [_saved(i, paper, now, c.remind and (not optional or i.n in c.only),
-                          bool(own_set)) for i in days]
-            title, change = await dates.add(
-                name or own_set or (dates.OPTIONAL if optional else dates.IMPORTANT), new,
-                msg.sender, gw, settings, now.date(), own=bool(own_set), quiet=optional)
+            if not i.todo or i.deadline:
+                shared = (dates.DEADLINES if i.deadline else
+                          dates.OPTIONAL if i.optional else dates.IMPORTANT)
+                groups.setdefault(name or own_set or shared, []).append(i)
+        for target, days in sorted(groups.items()):
+            # Reminders for something the family can choose only if it was named.
+            new = [_saved(i, paper, now, c.remind and (
+                not (i.optional or i.deadline) or i.n in c.only), bool(own_set)) for i in days]
+            if target == dates.OPTIONAL:  # the whole page is
+                new = [replace(d, sign="") for d in new]
+            title, change = await dates.add(target, new, msg.sender, gw, settings, now.date(),
+                                            own=bool(own_set), resign=bool(c.move or c.want
+                                                                           or c.as_deadlines))
+            _keep(store, msg, papers, index, days)
+            if all(i.todo for i in days):  # said with the todos already
+                changed.append(change)
+                continue
+            days = [i for i in days if not i.todo]
             where.append(f"{len(days)} {'date' if len(days) == 1 else 'dates'} in {title}")
             changed.append(change)
-            _keep(store, msg, papers, index, days)
     done = []
     if added:
         done.append(f"{dates.count(added, 'todo', 'todos')} in {page.removesuffix('.md')}")
     out = f"Saved {' and '.join(done + where)}." if done or where else ""
     pages = [c for c in changed if c]
-    if pages and len(pages) == len(changed) and not added:  # all of it can be taken back
+    if pages and len(pages) == len(changed):  # all of it can be taken back
         changes.record(store, msg, dates.joined(pages), now)
         out += ' "undo" takes it back.'
+    if ideas := sum(c.want and i.optional and i.n in c.only for i in items):
+        out += (" The optional one is" if ideas == 1 else " The optional ones are") + (
+            " important now, so the brief shows it." if ideas == 1
+            else " important now, so the brief shows them.")
     if known:
         out += f" {dates.count(known, 'todo was', 'todos were')} already on the list."
     if left := sum(len(p.items) for p in papers):
-        out += f" The other {left} I left out; you can still save them today."
+        out += (f' {left} more in the list; "save all" keeps {"it" if left == 1 else "them"}.'
+                if c.want else f" The other {left} I left out; you can still save them today.")
     return out.strip()
 
 

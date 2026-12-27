@@ -13,8 +13,15 @@ for today and tomorrow, questions get the coming ones, and a date is posted in t
 when its line has a "remind:" (taken from the reminders in the file). Code does all of it; the
 model never sees the file.
 
-Dates from documents and web pages (papers.py) go to one of two pages there: Important, or
-Optional for things the family might want to go to. The second one has "brief: no" at its top, which
+A sign in front of the title says what kind of date a line is, so one page can hold all of them:
+
+    - 2027-03-08: School-free day             important: in the brief
+    - 2027-06-12: 💡 Summer fair              optional: only in answers
+    - 2027-01-10: ⏳ Registration: ski camp   an open deadline: two short mentions in the brief
+    - 2027-01-10: ☑ Registration: ski camp    a deadline the family wants: now on the todo list
+
+Many dates from one document or web page (papers.py) get a page of their own. A few go to one of
+three shared pages: Important, Optional or Deadlines. Optional has "brief: no" at its top, which
 works on any page here: its dates stay out of the brief and only come up in answers.
 
 A list someone pastes, or a document, can also become a set of its own (datelists.py). There the
@@ -44,6 +51,14 @@ log = logging.getLogger(__name__)
 
 IMPORTANT = "Important"
 OPTIONAL = "Optional"
+DEADLINES = "Deadlines"
+# They collect dates from many documents.
+SHARED_PAGES = (IMPORTANT, OPTIONAL, DEADLINES)
+# What a line is, in front of its title. No sign: important.
+IDEA, OPEN, TAKEN = "💡", "⏳", "☑"
+SIGN = re.compile(r"^\s*(?P<sign>[💡⏳☑✅📅])\ufe0f?\s*")
+# How many days before an open deadline the brief mentions it.
+MENTION_DAYS = (14, 3)
 # In a set's "merged:" line, for single dates from papers.py.
 DOCUMENTS = "letters and web pages"
 OFFER_PREFIX = "dates-offer:"
@@ -100,6 +115,10 @@ class Saved:
     until: time | None = None
     reminders: tuple[datetime, ...] = ()
     group: str = ""
+    # IDEA, OPEN, TAKEN, or empty for an important one.
+    sign: str = ""
+    # On a page that stays out of the brief.
+    quiet: bool = False
 
     @property
     def line(self) -> str:
@@ -109,7 +128,8 @@ class Saved:
         if self.at:
             when += f" {self.at:%H:%M}" + (f"-{self.until:%H:%M}" if self.until else "")
         remind = ", ".join(f"{r:%Y-%m-%d %H:%M}" for r in self.reminders)
-        return f"- {when}: {self.title}" + (f" (remind: {remind})" if remind else "")
+        sign = f"{self.sign} " if self.sign else ""
+        return f"- {when}: {sign}{self.title}" + (f" (remind: {remind})" if remind else "")
 
     @property
     def text(self) -> str:
@@ -180,6 +200,8 @@ def clean(text: str) -> str:
     """Text from a file made safe for one wiki line: no links, markup, mentions or 'remind:'."""
     flat = re.sub(r"[\[\]<>`|]", " ", todo_mod.one_line(text, 200))
     flat = re.sub(r"\(\s*remind:", "(", flat, flags=re.IGNORECASE)
+    while m := SIGN.match(flat):  # only the brain and the family say what kind a date is
+        flat = flat[m.end():]
     return todo_mod.one_line(people.to_wiki(flat, {}), 120)
 
 
@@ -211,7 +233,10 @@ def _parse_line(line: str, group: str) -> Saved | None:
     m = LINE.match(line)
     if not m:
         return None
-    title, reminders = m["title"], ()
+    title, sign, reminders = m["title"], "", ()
+    if (s := SIGN.match(title)) and title[s.end():]:
+        title = title[s.end():]
+        sign = {"📅": "", "✅": TAKEN}.get(s["sign"], s["sign"])
     try:
         if r := REMIND.search(title):
             title = title[:r.start()]
@@ -221,14 +246,16 @@ def _parse_line(line: str, group: str) -> Saved | None:
         return Saved(day, title, date.fromisoformat(m["last"]) if m["last"] else day,
                      time.fromisoformat(m["at"].zfill(5)) if m["at"] else None,
                      time.fromisoformat(m["until"].zfill(5)) if m["until"] else None,
-                     reminders, group)
+                     reminders, group, sign)
     except ValueError:  # 2027-02-30, typed by hand
         return None
 
 
 def parse_page(page: str, text: str) -> DateSet:
     out = DateSet(page, text)
-    out.dates = [d for ln in text.splitlines() if (d := _parse_line(ln, out.name))]
+    quiet = out.quiet
+    out.dates = [replace(d, quiet=quiet) for ln in text.splitlines()
+                 if (d := _parse_line(ln, out.name))]
     return out
 
 
@@ -244,12 +271,38 @@ async def load(gw: Gateway, settings: Settings) -> list[DateSet]:
 
 
 def all_dates(sets: list[DateSet]) -> list[Saved]:
-    """Every date once, also when two sets have it; then the one for the brief counts."""
+    """Every date once, also when two sets have it; then the one for the brief counts, and a
+    deadline that is on the todo list anywhere is not open."""
+    def rank(d: Saved) -> int:
+        if d.sign == TAKEN:
+            return 1
+        return 3 if d.quiet or d.sign == IDEA else 2 if d.sign == OPEN else 0
+
     seen: dict[tuple[date, date, time | None, time | None, str], Saved] = {}
-    for s in sorted(sets, key=lambda s: s.quiet):
-        for d in s.dates:
-            seen.setdefault(_exactly(d), d)
+    for d in sorted((d for s in sets for d in s.dates), key=rank):
+        seen.setdefault(_exactly(d), d)
     return sorted(seen.values(), key=lambda d: (d.day, d.at or time(0, 0), d.title))
+
+
+def for_brief(sets: list[DateSet]) -> list[Saved]:
+    """The important ones, which the brief shows on their day."""
+    return [d for d in all_dates(sets) if not d.sign and not d.quiet]
+
+
+def closing(sets: list[DateSet], today: date) -> list[str]:
+    """Open deadlines to mention today, one line for each day they fall on."""
+    out = []
+    taken = {_exactly(d) for s in sets for d in s.dates if d.sign == TAKEN}
+    # Also if another page has the same date as important: that one is shown on its day.
+    still_open = all_dates([replace(s, dates=[
+        d for d in s.dates if d.sign == OPEN and not d.quiet and _exactly(d) not in taken])
+        for s in sets])
+    for days in sorted(MENTION_DAYS):
+        day = today + timedelta(days=days)
+        titles = [d.title for d in still_open if d.day == day]
+        if titles:
+            out.append(f"closes in {days} days, {fmt(day)}: {'; '.join(titles)}")
+    return out
 
 
 def on_day(dates: list[Saved], day: date) -> list[str]:
@@ -265,7 +318,9 @@ def _merge(existing: DateSet | None, offer: Offer, today: date) -> tuple[list[st
 
     The file decides about the days it covers from today on. Everything else on the page stays,
     so next year's file under the same name doesn't drop the rest of this year."""
-    new = _dates(offer)
+    signs = {_exactly(d): d.sign for d in (existing.dates if existing else [])}
+    # The file knows nothing about the signs the family put there.
+    new = [replace(d, sign=d.sign or signs.get(_exactly(d), "")) for d in _dates(offer)]
     first, last = min(d.day for d in new), max(d.day for d in new)
     old = existing.dates if existing else []
     kept = {d.line for d in old if d.last < today or not first <= d.day <= last}
@@ -288,7 +343,10 @@ def _page_text(existing: DateSet | None, name: str, source: str, sender: str, to
             + (intro or f"From a calendar file {todo_mod.one_line(sender, 40)} shared in Signal "
                         f"on {today.isoformat()}.")
             + " One date per line; edit freely. A date is posted in the "
-            "family group only if its line ends with `(remind: YYYY-MM-DD HH:MM)`.\n\n"
+            "family group only if its line ends with `(remind: YYYY-MM-DD HH:MM)`. A sign before "
+            f"the title says what kind it is: {IDEA} optional, not in the brief; {OPEN} an open "
+            f"deadline, for something you can register for; {TAKEN} a deadline that is on the todo "
+            "list; no sign: important.\n\n"
             + "\n".join(lines) + "\n")
 
 
@@ -320,9 +378,11 @@ class _Added:
     reminded: int = 0
 
 
-def _adding(text: str, new: list[Saved], same: Callable[[Saved], object]) -> _Added:
-    """The page with these dates too. No line is moved or removed; the only change to one is a
-    reminder that the same date brings along."""
+def _adding(text: str, new: list[Saved], same: Callable[[Saved], object],
+            resign: bool = False) -> _Added:
+    """The page with these dates too. No line is moved or removed; the only changes to one are a
+    reminder that the same date brings along, and its sign if the deadline is now on the todo list
+    or, with `resign`, if the family just said what kind it is."""
     rows = text.rstrip("\n").split("\n")
     out = _Added("")
     for d in sorted(new, key=lambda d: d.line):
@@ -330,6 +390,9 @@ def _adding(text: str, new: list[Saved], same: Callable[[Saved], object]) -> _Ad
         if match := next(((i, old) for i, old in there if same(old) == same(d)), None):
             i, old = match
             out.known += 1
+            if (resign or d.sign == TAKEN) and old.sign not in {d.sign, TAKEN}:
+                old = replace(old, sign=d.sign)
+                rows[i] = old.line
             if more := set(d.reminders) - set(old.reminders):
                 rows[i] = replace(old, reminders=tuple(sorted({*old.reminders, *more}))).line
                 out.reminded += 1
@@ -424,7 +487,10 @@ async def merge(sets_said: str, msg: InboundMessage, gw: Gateway, settings: Sett
     if reserved(source.name):
         return (f"{source.name} has dates from many documents, so I can't empty it. I can merge "
                 "another set into it.")
-    added = _into(target, source.dates, [x for x in (source.source, *source.merged) if x])
+    # What was optional because of its page stays optional.
+    ideas = source.quiet and not target.quiet
+    moved = [replace(d, sign=d.sign or IDEA) if ideas else d for d in source.dates]
+    added = _into(target, moved, [x for x in (source.source, *source.merged) if x])
     note = (f"{todo_mod.one_line(msg.sender, 40)} moved these dates to {target.name} on "
             f"{now.date().isoformat()}.")
     rest = [ln for ln in source.text.rstrip("\n").split("\n") if not _parse_line(ln, "")]
@@ -445,9 +511,12 @@ async def merge(sets_said: str, msg: InboundMessage, gw: Gateway, settings: Sett
     out += _alike(target, added.new)
     if added.reminded:
         out.append(f"{count(added.reminded, 'date gets', 'dates get')} a reminder as well.")
-    if source.quiet != target.quiet:
-        out.append(f"The brief {'leaves out' if target.quiet else 'shows'} the dates in "
-                   f"{target.name}, so that changes for the ones from {source.name}.")
+    if ideas:
+        out.append(f"The ones from {source.name} stay out of the brief: I mark them as optional "
+                   f"({IDEA}).")
+    elif target.quiet and not source.quiet:
+        out.append(f"The brief leaves out the dates in {target.name}, so that changes for the "
+                   f"ones from {source.name}.")
     out.append('Shall I? Answer "yes" or "no".')
     return "\n".join(out)
 
@@ -698,7 +767,7 @@ def _same(d: Saved) -> tuple[date, date, time | None, str]:
 def reserved(name: str) -> bool:
     """The pages that collect dates from many documents. A calendar file replaces the days it
     covers, so it may not use one of them."""
-    return _slug(name).casefold() in {IMPORTANT.casefold(), OPTIONAL.casefold()}
+    return _slug(name).casefold() in {p.casefold() for p in SHARED_PAGES}
 
 
 def set_name(title: str) -> str:
@@ -708,17 +777,17 @@ def set_name(title: str) -> str:
 
 
 async def add(name: str, new: list[Saved], sender: str, gw: Gateway, settings: Settings,
-              today: date, own: bool = False, quiet: bool = False
+              today: date, own: bool = False, resign: bool = False
               ) -> tuple[str, changes.Page | None]:
     """Add single dates to the page with this name, next to what is there. Returns the page's name,
-    and what changed on it if it had dates before, for "undo". `own`: the set of one document, and
-    `quiet` keeps a new one out of the brief."""
-    title = next((r for r in (IMPORTANT, OPTIONAL) if r.casefold() == _slug(name).casefold()),
+    and what changed on it if it had dates before, for "undo". `own`: the set of one document.
+    `resign`: the family said what kind of date they are, also for the ones there already."""
+    title = next((r for r in SHARED_PAGES if r.casefold() == _slug(name).casefold()),
                  _slug(name))
     existing = _find(await load(gw, settings), title, title)
     page = existing.page if existing else f"{settings.dates_prefix}{title}.md"
     if existing and existing.dates:
-        text = _adding(existing.text, new, _exactly if own else _same).text
+        text = _adding(existing.text, new, _exactly if own else _same, resign).text
         if not reserved(title) and DOCUMENTS not in existing.merged:
             # So that a calendar file with this name doesn't remove them again.
             text = _head(text, "merged", json.dumps([*existing.merged, DOCUMENTS],
@@ -727,12 +796,16 @@ async def add(name: str, new: list[Saved], sender: str, gw: Gateway, settings: S
         return existing.where, changes.Page(page=page, before=existing.text, after=text)
     intro, head = "Dates from documents and web pages the family shared in Signal.", ""
     if not reserved(title):
-        head = f"merged: {json.dumps([DOCUMENTS])}\n" + ("brief: no\n" if own and quiet else "")
+        head = f"merged: {json.dumps([DOCUMENTS])}\n"
     if title == OPTIONAL:
         head = "brief: no\n"
         intro = ("Things the family might want to go to, from documents and web pages shared in "
                  "Signal. They are not in the brief, because of the `brief: no` at the top of "
                  "this page; ask me about them.")
+    if title == DEADLINES:
+        intro = ("Registration deadlines from documents and web pages the family shared in Signal. "
+                 f"The brief mentions an open one {' and '.join(map(str, MENTION_DAYS))} days "
+                 'before; "want" and its name puts it on the todo list.')
     await gw.wiki_write(page, _page_text(existing, title, title, sender, today,
                                          sorted({d.line for d in new}), intro, head),
                         f"Dates from {sender}")
@@ -779,15 +852,88 @@ async def forget(name: str, msg: InboundMessage, gw: Gateway, settings: Settings
     return f"Removed {count(len(found.dates))} from {found.page.removesuffix('.md')}."
 
 
+# --- deadlines the family wants ------------------------------------------------------------
+
+WANT = re.compile(r"^(?:(?:we|i|wir|ich)\s+)?(?:want|wollen|möchten|möchte)\s+(?P<what>.+?)"
+                  r"(?:,?\s+(?:please|bitte))?[.!]*$", re.IGNORECASE)
+_WANT_FILL = set("the both all these those this and to for of us in register registration sign up "
+                 "number numbers die das den der diese dieses beide alle und zu für uns anmelden "
+                 "anmeldung nummer nummern bei beim".split())
+MAX_WANTED = 12
+
+
+def todo_line(title: str, day: date, at: time | None, origin: str) -> str:
+    return (f"- [ ] {title} ({origin}) due: {day.isoformat()}"
+            + (f" at: {at:%H:%M}" if at else ""))
+
+
+def named(what: str, text: str) -> bool:
+    """Whether "want …" is about the deadline with this text. Bare numbers belong to a list."""
+    words = [w for w in re.findall(r"\w+", what.casefold()) if w not in _WANT_FILL]
+    return any(not w.isdigit() for w in words) and all(w in text.casefold() for w in words)
+
+
+async def want(what: str, msg: InboundMessage, gw: Gateway, settings: Settings, store: Store,
+               now: datetime) -> str | None:
+    """ "want ski camp": put the saved open deadlines with this name on the todo list. More than
+    one is shown first. None if there is none, because then it is about something else."""
+    sets = await load(gw, settings)
+    still_open = {_exactly(d) for d in all_dates(sets) if d.sign != TAKEN}
+
+    def fits(d: Saved) -> bool:
+        return (d.sign == OPEN and d.day >= now.date() and _exactly(d) in still_open
+                and named(what, f"{d.title} {d.group} {d.day.year}"))
+
+    found = all_dates([replace(s, dates=[d for d in s.dates if fits(d)]) for s in sets])
+    if not found:
+        return None
+    if len(found) > MAX_WANTED:
+        return (f"That fits {len(found)} open deadlines. Please name the one you want more "
+                "exactly.")
+    keys = {_exactly(d) for d in found}
+    pages: list[changes.Page] = []
+    todo_page = settings.todo_pages[0]
+    before = await gw.wiki_page(todo_page)
+    lines = "\n".join(todo_line(d.title, d.day, d.at, d.group) for d in found)
+    if before is None:
+        await gw.wiki_append(todo_page, "", f"Todo page for {msg.sender}")
+        before = await gw.wiki_page(todo_page) or ""
+    pages.append(changes.Page(page=todo_page, before=before,
+                              after=f"{before.rstrip()}\n{lines}\n".lstrip("\n")))
+    for s in sets:
+        rows = s.text.split("\n")
+        for i, row in enumerate(rows):
+            if (d := _parse_line(row, s.name)) and d.sign == OPEN and _exactly(d) in keys:
+                rows[i] = row.replace(OPEN + "\ufe0f", TAKEN, 1).replace(OPEN, TAKEN, 1)
+        if (after := "\n".join(rows)) != s.text:
+            pages.append(changes.Page(page=s.page, before=s.text, after=after))
+    shown = [f"• {d.title}, until {fmt(d.day)}" for d in found]
+    change = changes.Change(
+        t=now.timestamp(), pages=pages, message=f"{msg.sender} wants: {found[0].title}"[:100],
+        done="\n".join([f"On the todo list in {todo_page.removesuffix('.md')}:", *shown,
+                        '"undo" takes it back.']))
+    if len(found) == 1:
+        return await changes.carry_out(change, msg, gw, store, now)
+    changes.ask(store, msg, change)
+    return "\n".join([f"That fits {len(found)}:", *shown,
+                      'Put all of them on the todo list? Answer "yes" or "no", or name one more '
+                      "exactly."])
+
+
 # --- using the dates ----------------------------------------------------------------------
 
 
 def for_question(sets: list[DateSet], terms: list[str], today: date) -> list[str]:
     """The coming dates by title: many for what the question names, the next few for the rest."""
-    quiet = {s.name for s in sets if s.quiet}
+    notes = {IDEA: "optional, only an idea", OPEN: "open deadline, nobody has said yes to it",
+             TAKEN: "deadline, on the todo list"}
     rows: list[tuple[tuple[bool, bool], str]] = []
     ahead = [d for d in all_dates(sets) if d.last >= today]
-    for title, ds in _by_title(ahead).items():
+    # The same title can be optional once and important another time.
+    kinds = {(d.quiet, d.sign): None for d in ahead}
+    for title, ds in ((t, ds) for kind in kinds
+                      for t, ds in _by_title([d for d in ahead
+                                              if (d.quiet, d.sign) == kind]).items()):
         named = f"{title} {ds[0].group}".casefold()
         words = [w for w in re.findall(r"\w+", named) if len(w) > 3]
         # German compounds: "Papier" is asked for as "Papierabfuhr" and the other way round.
@@ -797,7 +943,10 @@ def for_question(sets: list[DateSet], terms: list[str], today: date) -> list[str
                          + (f" {d.at:%H:%M}" if d.at else "") for d in shown)
         if len(ds) > len(shown):
             text += f" and {len(ds) - len(shown)} more until {fmt(ds[-1].day)}"
-        rows.append(((not hit, ds[0].group in quiet), f"{title} [{ds[0].group}]: {text}"))
+        idea = ds[0].quiet or ds[0].sign == IDEA
+        note = notes.get(IDEA if idea and not ds[0].sign else ds[0].sign)
+        rows.append(((not hit, idea), f"{title} [{ds[0].group}]" + (f" ({note})" if note else "")
+                     + f": {text}"))
     return [line for _, line in sorted(rows, key=lambda r: r[0])[:40]]
 
 
@@ -805,7 +954,7 @@ async def send_due(gw: Gateway, settings: Settings, store: Store, now: datetime)
     """Post the dates whose reminder time has come, all in one message."""
     due: list[tuple[str, str]] = []
     for d in all_dates(await load(gw, settings)):
-        if d.last < now.date():
+        if d.last < now.date() or d.sign == TAKEN:  # the todo has reminders of its own
             continue
         for r in d.reminders:
             key = hashlib.sha256(f"date|{d.line}|{r.isoformat()}".encode()).hexdigest()[:32]

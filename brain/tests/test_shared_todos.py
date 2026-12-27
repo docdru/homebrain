@@ -57,8 +57,10 @@ async def test_question_gets_fitting_items_first(fake, gw, llm, settings, store)
 async def test_shared_due_items_are_pinged_but_not_cancelled(fake, gw, llm, settings, store):
     fake.shared_pages["family"] = FAMILY
     settings = replace(settings, reminder_time=time(9, 45))
-    assert await reminders.send_due(gw, settings, store, NOW) == 1
-    assert fake.sent == ["⏰ Reminder: Prune roses"]
+    evening = NOW.replace(hour=18, minute=0) - timedelta(days=1)
+    assert await reminders.send_due(gw, settings, store, evening) == 1
+    assert fake.sent == [
+        "⏰ Last day tomorrow, Mon 21 Dec:\n• Prune roses (family:Projects/Garden)"]
     # "reminders" lists from the real today, so give it an item that is still ahead.
     ahead = (datetime.now(settings.tz).date() + timedelta(days=7)).isoformat()
     later = {"Projects/Later.md": f"- [ ] Order seeds due: {ahead}\n"}

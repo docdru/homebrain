@@ -93,9 +93,11 @@ async def gather(gw: Gateway, llm: Llm, settings: Settings, store: Store, day: d
             facts.open_todos.extend(t for t in todo_mod.parse(page, text) if not t.done)
     try:
         end_day = day + timedelta(days=days)
+        week = day + timedelta(days=8)  # a todo can be done before its last day
         facts.reminders = sorted(
             (i for i in await reminders_mod.all_items(gw, settings)
-             if not i.done and i.due and day <= i.due < end_day),
+             if not i.done and i.due and day <= i.due < (
+                 week if with_documents and reminders_mod.is_todo(i, settings) else end_day)),
             key=lambda i: reminders_mod.due_at(i, settings))
     except Exception as exc:  # noqa: BLE001
         log.warning("reminders: %s", exc)
@@ -106,6 +108,8 @@ async def gather(gw: Gateway, llm: Llm, settings: Settings, store: Store, day: d
         log.warning("saved dates: %s", exc)
         facts.problems.append("saved dates unavailable")
     if with_documents:
+        # For the brief: the others come up a week before, not every day until then.
+        facts.open_todos = [t for t in facts.open_todos if not t.due]
         try:
             facts.checklists = await shared_todos.relevant_today(gw, llm, store, day)
         except Exception as exc:  # noqa: BLE001
@@ -181,7 +185,7 @@ def render(facts: Facts, tz: ZoneInfo, days: int = 2) -> str:
     """The facts as plain text: the model's input and the wiki page's record."""
     lines: list[str] = []
     by_day = events_by_day(facts.events, tz)
-    saved = dates_mod.all_dates([s for s in facts.date_sets if not s.quiet])
+    saved = dates_mod.for_brief(facts.date_sets)
     for i in range(days):
         d = facts.day + timedelta(days=i)
         label = "Today" if i == 0 else ("Tomorrow" if i == 1 else d.strftime("%A"))
@@ -198,14 +202,20 @@ def render(facts: Facts, tz: ZoneInfo, days: int = 2) -> str:
         lines.extend(f"- {b}" for b in birthdays)
     if facts.reminders:
         lines.append("")
-        lines.append("Reminders due:")
+        lines.append("Reminders, and todos by their last day:")
         for r in facts.reminders:
             assert r.due
             when = r.due.strftime("%a %d %b") + (f" {r.at.strftime('%H:%M')}" if r.at else "")
             lines.append(f"- {when}: {r.text}")
+    if closing := dates_mod.closing(facts.date_sets, facts.day):
+        lines.append("")
+        lines.append('Open registration deadlines (offers nobody has said yes to; "want" and the '
+                     "name puts one on the todo list):")
+        lines.extend(f"- {c}" for c in closing)
     lines.append("")
     lines.append(f"Open todos ({len(facts.open_todos)}):")
-    lines.extend(f"- {t.text}" for t in facts.open_todos[:15])
+    lines.extend(f"- {t.text}" + (f" (until {t.due:%a %d %b %Y})" if t.due else "")
+                 for t in facts.open_todos[:15])
     if len(facts.open_todos) > 15:
         lines.append(f"- … and {len(facts.open_todos) - 15} more")
     for cl in facts.checklists:

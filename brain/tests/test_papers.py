@@ -152,7 +152,8 @@ async def test_ideas_have_their_own_page_and_stay_out_of_the_brief(fake, say, ne
     fake.llm_replies = ["The medieval fair, maybe."]
     await say("what could we do next weekend?")
     prompt = fake.llm_calls[0]["messages"][1]["content"]
-    assert f"Medieval fair ({URL}) [Optional]: " in prompt.split("Coming dates")[1]
+    assert f"Medieval fair ({URL}) [Optional] (optional, only an idea): " in (
+        prompt.split("Coming dates")[1])
     assert "Optional: 1 date to come" in (listed := await say("dates"))
     assert listed.count("(not in the brief)") == 1
 
@@ -232,14 +233,16 @@ async def test_many_dates_get_a_set_of_their_own(fake, say, letter):
     fake.llm_replies = [found(*many("important"), item("optional", "Fair", day(3)),
                               title="Club year")]
     reply = await say(msg(files=("plan.pdf",)))
-    assert '📅 in "Club year". "save dates as <name>" gives another name' in reply
-    assert "4 dates in Notes/Dates/Club year and 1 date in Notes/Dates/Optional" in (
-        await say("save all but 1"))
+    assert 'a set of their own: "Club year". "save dates as <name>" gives another name' in reply
+    assert "Saved 5 dates in Notes/Dates/Club year." in await say("save all but 1")
+    assert f"- {day(3)}: 💡 Fair" in bullets(fake, CLUB) and OPTIONAL not in fake.pages
     # Its name already says where they are from.
-    assert bullets(fake, CLUB)[0] == f"- {day(11)}: Important 1 (Group A)"
-    assert "1 date in Notes/Dates/Important" in await say("save 1 as important")
-    assert len(bullets(fake, IMPORTANT)) == 2 and len(bullets(fake, CLUB)) == 4
-    assert "• Club year: 4 dates to come" in await say("dates")
+    assert bullets(fake, CLUB)[1] == f"- {day(11)}: Important 1 (Group A)"
+    # Another kind, but the same page.
+    assert "1 date in Notes/Dates/Club year" in await say("save 1 as optional")
+    assert f"- {day(10)}: 💡 Important 0 (Group A)" in bullets(fake, CLUB)
+    assert len(bullets(fake, IMPORTANT)) == 1
+    assert "• Club year: 6 dates to come" in await say("dates")
 
 
 async def test_the_rest_of_many_goes_to_the_same_set(fake, say, letter):
@@ -261,16 +264,16 @@ async def test_many_optional_dates_stay_out_of_the_brief(fake, say, letter):
     fake.llm_replies = [found(*many("optional"), title="Club year")]
     await say(msg(files=("plan.pdf",)))
     await say("save all")
-    page = "Notes/Dates/Club year optional.md"
-    assert dates.parse_page(page, fake.pages[page]).quiet and OPTIONAL not in fake.pages
+    assert OPTIONAL not in fake.pages
+    assert not dates.for_brief([dates.parse_page(CLUB, fake.pages[CLUB])])
 
 
 @pytest.mark.parametrize("request_,answer,page", [
     ("", "save dates as Swimming", "Notes/Dates/Swimming.md"),
-    ("", "save all as important", IMPORTANT),
-    ("add this to the event calendar", "save all", IMPORTANT),
+    ("", "save all as important", CLUB),
+    ("add this to the event calendar", "save all", CLUB),
     ("notiere die Termine", "save all", CLUB)])
-async def test_what_the_family_says_wins_over_the_own_set(fake, say, letter, request_, answer,
+async def test_one_document_stays_on_one_page(fake, say, letter, request_, answer,
                                                           page):
     fake.llm_replies = [found(*many("important"), title="Club year")]
     await say(msg(request_, ("plan.pdf",)))

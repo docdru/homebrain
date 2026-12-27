@@ -44,6 +44,7 @@ HELP = """I understand:
 • learn: … (or merke: …) to teach me a fact, e.g. learn: the Gärtner is Herr Meier
 • todo: … (or aufgabe: …) to add a todo
 • todos (or aufgaben) to list open todos, my todos (or meine aufgaben) for yours
+• done <name> (or erledigt <name>) to tick off a todo, drop <name> to cancel it
 • remind: Friday 9:00 order the gift (or erinnere uns: …) to get a reminder in the
   family group at that time
 • reminders (or erinnerungen) to list them, cancel reminder 2 to remove one
@@ -54,6 +55,8 @@ HELP = """I understand:
   dates" (in a private chat, just share it): I list what I find and note it if you answer
   save all, or save 1 3. Say "keep it as optional" for things you might go to: I leave those
   out of the brief, and "keep it as important" for the others
+• want 1 2 (or wollen 1 2) after such a list, or later want <name>, to put a registration
+  deadline (⏳) on the todo list; I only mention the others in the brief, twice
 • {name}, make a dates file called <name>: with the list below it in the same message, or "…
   from this PDF" (photo, link): I show the dates and keep them as a set of their own if you
   answer save dates
@@ -282,6 +285,23 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
             return await changes.carry_out(asked, msg, gw, store, now)
         changes.drop(store, msg)
         return "OK, I changed nothing."
+    if (cmd is None or cmd.kind == "question") and not msg.files and (
+            cmd is not None or not msg.to_members) and (
+            m := dates.WANT.match((cmd.text if cmd else msg.text).strip())):
+        chosen = papers.named(m["what"], papers.pending(store, msg, now))
+        if isinstance(chosen, papers.Choice):
+            await gw.seen(msg.id)
+            changes.forget(store, msg)
+            return await papers.save(chosen, msg, gw, settings, store, now)
+        if reply := chosen or await dates.want(m["what"], msg, gw, settings, store, now):
+            await gw.seen(msg.id)
+            return reply
+    if (cmd is None or cmd.kind == "question") and not msg.files and (
+            cmd is not None or not msg.to_members) and (
+            ticked := await reminders.tick((cmd.text if cmd else msg.text).strip(),
+                                           cmd is not None, msg, gw, settings, store, now)):
+        await gw.seen(msg.id)
+        return ticked
     if ((cmd is None or cmd.kind == "question") and not any(f.calendar for f in msg.files)
             and await _for_the_brain(cmd, msg, gw, settings, store, now)
             and (wanted_set := await datelists.request(cmd.text if cmd else msg.text, msg, llm,
@@ -554,7 +574,8 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
             title, empty = "Your open todos:", "No open todos assigned to you."
         if not open_todos:
             return empty
-        lines = [f"• {t.text}{shared_todos.where(t)}" for t in open_todos[:20]]
+        lines = [f"• {t.text}{f', until {todo_mod.fmt(t.due)}' if t.due else ''}"
+                 f"{shared_todos.where(t)}" for t in open_todos[:20]]
         if len(open_todos) > 20:
             lines.append(f"… and {len(open_todos) - 20} more")
         return title + "\n" + "\n".join(lines)
@@ -642,7 +663,7 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
     if saved := dates.for_question(facts.date_sets, saved_terms, now.date()):
         context += ("\n\nComing dates from files and pages the family shared (complete unless a "
                     "line says how many more there are). Those marked "
-                    f"[{dates.OPTIONAL}] are only ideas for things to go to: nothing is planned, "
+                    "optional are only ideas for things to go to: nothing is planned, "
                     "so say that when you mention one:\n"
                     + "\n".join(f"- {line}" for line in saved))
     if overheard and (chatter := audience.recent(store, now)):

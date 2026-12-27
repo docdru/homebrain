@@ -301,11 +301,16 @@ wikis for matching lines and answers from those, naming the page.
 **Reminders** live in the brain's wiki too. `remind: Friday 9:00 order the gift` adds
 `- [ ] order the gift (Alex) due: 2026-12-26 at: 09:00` to `Notes/Reminders.md`. GitQuire shows
 it in its action-item view (grouped by due date), and you can edit or tick it off there. The
-brain posts every open item that has a due date, on that page or on the todo pages, in the group
-at its time (`at:`), or at `REMINDER_TIME` (09:00) on its day.
+brain posts every open item on that page that has a due date in the group at its time (`at:`), or at
+`REMINDER_TIME` (09:00) on its day.
+
+**Todos** can be done any day up to their last one, so one with a due date is posted at 18:00 a week
+before and the evening before (`TODO_REMIND_DAYS=7,1`), while it is open, and at its `at:` time if it
+has one. The brief lists it in its last week. If it is still open afterwards, the brain asks once.
+`done <name>` ticks it off and `drop <name>` cancels it.
 
 **Checklists in the family wiki** count too, read-only. Any open `- [ ]` item there with
-`due: YYYY-MM-DD` gets into the brief and is posted when due (`SHARED_DUE=all`, or `off`).
+`due: YYYY-MM-DD` gets into the brief and is posted before that day like a todo (`SHARED_DUE=all`, or `off`).
 Items without a date never come up on their own: `todos` lists them with their page, and a
 question to the brain ("Hausgeist, what do we still need for the ski trip?") gets the open
 items that fit it. The brain can't change the family wiki, so these items are ticked off in
