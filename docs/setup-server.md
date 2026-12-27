@@ -153,6 +153,33 @@ lost. The steps below stop the Mac first and keep it stopped.
    done
    ```
 
+   **If your ssh account may not use Docker** ("permission denied while trying to connect to the
+   docker API"), copy files instead. They contain the Signal keys, so they are readable only by you
+   and deleted at the end. On the Mac:
+
+   ```sh
+   mkdir -m 700 move
+   for v in gateway_data brain_data signal_data; do
+     docker run --rm -v "homebrain_$v:/from:ro" alpine:3 tar -C /from -cf - . > "move/$v.tar" &&
+       echo "$v packed" || echo "$v FAILED"
+   done
+   scp -r move "$SERVER:"
+   ```
+
+   On the server, in the home folder of that account, with `sudo` if your account needs it for
+   Docker:
+
+   ```sh
+   chmod 700 move
+   for v in gateway_data brain_data signal_data; do
+     sudo docker run --rm -i -v "homebrain_$v:/to" alpine:3 sh -c \
+       'test -z "$(ls -A /to)" || { echo not empty >&2; exit 1; }; tar -C /to -xpf -' \
+       < "move/$v.tar" && echo "$v copied" || echo "$v FAILED"
+   done
+   ```
+
+   After step 5 shows the same lines, delete the files on both: `rm -r move`.
+
 5. **On both**, compare the copies. The three lines must be the same on the Mac and the server:
 
    ```sh
