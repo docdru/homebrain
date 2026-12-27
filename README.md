@@ -20,11 +20,13 @@ page. In the group, family members can write:
 | `todo: …` / `aufgabe: …` | added as `- [ ] …` to `Todos/Family` |
 | `todos` / `aufgaben` | lists open todos |
 | `my todos` / `meine aufgaben` | lists the open todos assigned to you (by @mention) |
+| `want 1 2` / `want ski camp` | puts a registration deadline on the todo list; the others are only mentioned in the brief, 14 and 3 days before |
+| `done ski camp` / `drop ski camp` | ticks off or cancels a todo; one with a due date is posted a week before and the evening before |
 | `remind: Friday 9:00 order the gift` / `erinnere uns: …` | adds an action item with `due:` to `Notes/Reminders`, posted in the group at that time |
 | `reminders` / `erinnerungen`, `cancel reminder 2` | lists upcoming reminders, removes one |
 | `birthdays` / `geburtstage` | lists the next birthdays from the contacts; they are also posted a week before and on the day |
 | a calendar file (`.ics`) shared with it | shows the dates in it, and keeps them in `Notes/Dates` in the brain's wiki once you answer `save dates` / `termine speichern` |
-| a PDF, a photo of a letter or a link to a web page, with `Brain, check this for todos and dates` | lists the todos and dates in it; `save all`, `save 1 3` or `save with reminders` puts the todos in `Todos/Family` and the dates in `Notes/Dates/Important`, or in `Notes/Dates/Optional` for things you might go to; four or more dates of a kind get a page of their own, named after the document. Asked only for dates, it lists deadlines as dates too, and `save all as dates` does that afterwards |
+| a PDF, a photo of a letter or a link to a web page, with `Brain, check this for todos and dates` | lists the todos and dates in it; `save all`, `save 1 3` or `save with reminders` puts the todos in `Todos/Family` and the dates in `Notes/Dates/`; four or more dates get a page of their own, named after the document, and each line has a sign for its kind: important, 💡 optional or ⏳ registration deadline. Asked only for dates, it lists deadlines as dates too, and `save all as dates` does that afterwards |
 | `Brain, make a dates file called Swimming club:` with a list below it in the same message, or `Brain, make a dates file from this PDF` (photo, link) | shows the dates in it, and keeps them as a set of their own in `Notes/Dates` once you answer `save dates`; `save with reminders` also posts a message the evening before each one |
 | `add dates to School dates`, `merge dates Swimming into School dates`, `undo` | puts the dates it just showed into a saved set, or two sets together (it shows the result and asks first), and takes such a change back for half an hour |
 | `dates` / `termine`, `forget dates <name>` | lists the saved sets of dates, removes one |

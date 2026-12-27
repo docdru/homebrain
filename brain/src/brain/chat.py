@@ -44,6 +44,7 @@ HELP = """I understand:
 • learn: … (or merke: …) to teach me a fact, e.g. learn: the Gärtner is Herr Meier
 • todo: … (or aufgabe: …) to add a todo
 • todos (or aufgaben) to list open todos, my todos (or meine aufgaben) for yours
+• done <name> (or erledigt <name>) to tick off a todo, drop <name> to cancel it
 • remind: Friday 9:00 order the gift (or erinnere uns: …) to get a reminder in the
   family group at that time
 • reminders (or erinnerungen) to list them, cancel reminder 2 to remove one
@@ -295,6 +296,12 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
         if reply := chosen or await dates.want(m["what"], msg, gw, settings, store, now):
             await gw.seen(msg.id)
             return reply
+    if (cmd is None or cmd.kind == "question") and not msg.files and (
+            cmd is not None or not msg.to_members) and (
+            ticked := await reminders.tick((cmd.text if cmd else msg.text).strip(),
+                                           cmd is not None, msg, gw, settings, store, now)):
+        await gw.seen(msg.id)
+        return ticked
     if ((cmd is None or cmd.kind == "question") and not any(f.calendar for f in msg.files)
             and await _for_the_brain(cmd, msg, gw, settings, store, now)
             and (wanted_set := await datelists.request(cmd.text if cmd else msg.text, msg, llm,
@@ -567,7 +574,8 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
             title, empty = "Your open todos:", "No open todos assigned to you."
         if not open_todos:
             return empty
-        lines = [f"• {t.text}{shared_todos.where(t)}" for t in open_todos[:20]]
+        lines = [f"• {t.text}{f', until {todo_mod.fmt(t.due)}' if t.due else ''}"
+                 f"{shared_todos.where(t)}" for t in open_todos[:20]]
         if len(open_todos) > 20:
             lines.append(f"… and {len(open_todos) - 20} more")
         return title + "\n" + "\n".join(lines)

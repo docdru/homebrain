@@ -124,18 +124,25 @@ for deadlines`). In a private chat, sharing it is enough. The brain answers with
 | `discard` | nothing |
 
 - German works too (`alle speichern`, `speichere 1 und 3`, `notiere die Termine`, `verwerfen`).
-- Todos go to `Todos/Family`. One with a due date is posted in the group on that day, like any
-  other.
-- Dates go to one of two pages in the brain's wiki, never into a calendar:
+- Todos go to `Todos/Family`. One with a due date is posted in the group a week before and the
+  evening before, like any other.
+- Dates go to the brain's wiki, never into a calendar. A document with four or more dates gets a page
+  of its own in `Notes/Dates/`, named after it; `save dates as <name>` gives it another name. Fewer
+  go to a shared page. The sign on each line says what kind of date it is:
 
-  | In the list | Page | For | In the brief |
-  |---|---|---|---|
-  | 📅 | `Notes/Dates/Important` | fixed or important dates, such as school events | yes |
-  | 💡 | `Notes/Dates/Optional` | things you might go to, such as a fair or a show | no, only when you ask |
+  | In the list | On the wiki page | Shared page | For | In the brief |
+  |---|---|---|---|---|
+  | 📅 | no sign | `Notes/Dates/Important` | fixed or important dates, such as school events | the day before and the day |
+  | 💡 | 💡 | `Notes/Dates/Optional` | things you might go to, such as a fair or a show | no, only when you ask |
+  | ⏳ | ⏳ | `Notes/Dates/Deadlines` | the last day to register for something you can choose | 14 and 3 days before |
 
   The brain suggests which it is. Say it yourself when you share (`Brain, keep this as
   important`, `Brain, keep this as optional`) or when you answer (`save 1 as important and 2 as
-  optional`). In German, use `wichtig` and `optional`. Each date keeps the link or the name of the letter it is from.
+  optional`, `save 3 as deadline`). In German, use `wichtig`, `optional` and `als Frist`. You can
+  also change the sign on the wiki page. A date on a shared page keeps the link or the name of the
+  letter it is from.
+- `want 1 2` puts deadlines on the todo list, and so does `want ski camp` later, once they are saved
+  (German: `wollen`). On the dates page they get a ☑, so the brief no longer mentions them.
 - `brief: no` at the top of any page in `Notes/Dates/` keeps its dates out of the brief.
 - Only the person who asked can answer. An unanswered list is forgotten after a day.
 - The model makes the list, so compare it with the letter before you rely on it. With a hosted

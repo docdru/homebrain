@@ -152,7 +152,8 @@ async def test_ideas_have_their_own_page_and_stay_out_of_the_brief(fake, say, ne
     fake.llm_replies = ["The medieval fair, maybe."]
     await say("what could we do next weekend?")
     prompt = fake.llm_calls[0]["messages"][1]["content"]
-    assert f"Medieval fair ({URL}) [Optional] (optional, only an idea): " in prompt.split("Coming dates")[1]
+    assert f"Medieval fair ({URL}) [Optional] (optional, only an idea): " in (
+        prompt.split("Coming dates")[1])
     assert "Optional: 1 date to come" in (listed := await say("dates"))
     assert listed.count("(not in the brief)") == 1
 

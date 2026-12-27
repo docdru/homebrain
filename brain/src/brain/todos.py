@@ -63,6 +63,10 @@ def parse(page: str, markdown: str) -> list[Todo]:
     return todos
 
 
+def fmt(day: date) -> str:
+    return day.strftime("%a %d %b")
+
+
 def one_line(text: str, limit: int = 500) -> str:
     """User text made safe to put on one Markdown line."""
     flat = " ".join(text.split())
