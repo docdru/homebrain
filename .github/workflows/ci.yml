@@ -41,6 +41,13 @@ jobs:
         run: docker compose -f compose.yaml -f compose.ci.yaml up -d --build --wait gateway brain
       - name: the brain reaches the gateway and nothing else
         run: docker compose -f compose.yaml -f compose.ci.yaml exec -T brain brain check-isolation
+      - name: the brain's network has no address on the host
+        # Read from the host's bridge: "docker network inspect" can list a gateway that isn't there.
+        run: |
+          bridge="br-$(docker network inspect homebrain_brain_net -f '{{slice .Id 0 12}}')"
+          addresses="$(ip -4 -o addr show dev "$bridge")"
+          echo "$bridge: ${addresses:-no address}"
+          test -z "$addresses"
       - name: logs
         if: always()
         run: docker compose -f compose.yaml -f compose.ci.yaml logs --no-color

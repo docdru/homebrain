@@ -78,3 +78,10 @@ signal:
 llm:
   url: ${OLLAMA_URL}
   models: [qwen3.5:9b]
+# Or an open model at a hosted provider with an OpenAI-compatible API. What the brain puts in a
+# question to the model (calendar, notes, documents) then goes to that provider. Set the same
+# model as BRAIN_MODEL in .env. See docs/setup-server.md.
+# llm:
+#   url: https://llm.example.org/v1
+#   models: [provider/model-name]
+#   credential: llm                  # secrets/llm: only the API key

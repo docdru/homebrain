@@ -8,8 +8,8 @@ A privacy-focused, locally hosted family assistant. It reads the family's group 
 and the birthdays in its contacts,
 keeps its own notes, todos and reminders in its own GitQuire wiki, reads (never writes) the
 family wikis you share with it, files documents in its own Seafile library, and talks to the
-family in a Signal group. A local open-weight model (Ollama) writes the words; code gathers the
-facts.
+family in a Signal group. An open-weight model writes the words, running locally in Ollama or, if
+you choose, at a hosted provider; code gathers the facts.
 
 Every morning (07:00 by default) it sends a brief to the family group and saves it as a wiki
 page. In the group, family members can write:
@@ -42,10 +42,12 @@ Documents dropped into the `Inbox` folder of the brain's Seafile library (German
 ```
 brain (no secrets, no internet) ──► gateway (credentials, rules, audit) ──► RustiCal, Forgejo (wiki),
                                                                             Seafile, Signal, Ollama
+                                                                            (or a hosted open model)
 ```
 
 - [PLAN.md](PLAN.md): design, decisions and next steps
 - [docs/setup-mac.md](docs/setup-mac.md): run it on a Mac with OrbStack and Ollama
+- [docs/setup-server.md](docs/setup-server.md): run it on a Linux server with a hosted open model, and move it there from the Mac
 - [docs/setup-accounts.md](docs/setup-accounts.md): the brain's Authelia, RustiCal, Seafile and wiki access
 - [docs/setup-signal.md](docs/setup-signal.md): register the brain's Signal number
 - [SECURITY.md](SECURITY.md)

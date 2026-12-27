@@ -5,7 +5,8 @@ holds no credentials and can reach only the gateway, and the gateway offers a sh
 typed routes that read family calendars and birthdays and write only to the brain's own wiki,
 its own file library and the family group chat. Of files shared in Signal, only calendar files
 from listed senders are read, by code in the gateway, and nothing from them is kept until the
-sender confirms. See PLAN.md, sections 3 and 8.
+sender confirms. With a hosted model, the provider sees the text of every question to the model;
+its API key stays in the gateway. See PLAN.md, sections 3 and 8.
 
 ## Reporting a problem
 

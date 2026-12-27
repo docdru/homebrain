@@ -1,7 +1,15 @@
 from pathlib import Path
 
 import pytest
-from gateway.config import ConfigError, Secrets, check_secrets, is_safe_relative_path, load_config
+from gateway.config import (
+    AccessConfig,
+    ConfigError,
+    LlmConfig,
+    Secrets,
+    check_secrets,
+    is_safe_relative_path,
+    load_config,
+)
 
 
 def write(tmp_path: Path, text: str) -> Path:
@@ -141,3 +149,34 @@ def test_group_id_forms_are_normalized():
     for form in (canonical, canonical.rstrip("="), internal, "group." + internal,
                  internal.rstrip("="), f"  {canonical}\n"):
         assert normalize_group_id(form) == canonical
+
+
+@pytest.mark.parametrize("url", [
+    "https://llm.example.org/x/v1", "https://llm.example.org/x/v1/", "https://llm.example.org/x",
+])
+def test_llm_url_works_with_and_without_v1(url):
+    assert LlmConfig(url=url, models=["m"]).chat_url == (
+        "https://llm.example.org/x/v1/chat/completions")
+
+
+@pytest.mark.parametrize("url,content,problem", [
+    ("https://llm.example.org/v1", None, "missing"),
+    ("https://llm.example.org/v1", "\n", "empty"),
+    ("https://llm.example.org/v1", "Bearer s3cr3t", "only the API key"),
+    ("https://llm.example.org/v1", "s3cr3t\npasted", "only the API key"),
+    ("http://llm.example.org/v1", "s3cr3t", "https://"),
+])
+def test_bad_llm_key_is_refused_without_showing_it(tmp_path, url, content, problem):
+    if content is not None:
+        (tmp_path / "llm").write_text(content)
+    config = AccessConfig(llm=LlmConfig(url=url, models=["m"], credential="llm"))
+    with pytest.raises(ConfigError, match=problem) as err:
+        check_secrets(config, Secrets(tmp_path))
+    assert "s3cr3t" not in str(err.value)
+
+
+def test_llm_key_is_optional(tmp_path):
+    check_secrets(AccessConfig(llm=LlmConfig(models=["m"])), Secrets(tmp_path))
+    (tmp_path / "llm").write_text("s3cr3t\n")
+    check_secrets(AccessConfig(llm=LlmConfig(url="https://llm.example.org/v1", models=["m"],
+                                             credential="llm")), Secrets(tmp_path))

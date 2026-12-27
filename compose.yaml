@@ -1,4 +1,5 @@
-# Home Brain on the Mac: gateway, brain and Signal. Ollama runs natively on the host.
+# Home Brain: gateway, brain and Signal. The model runs elsewhere: in Ollama on the Mac itself, or
+# at a hosted provider (docs/setup-server.md).
 # For a Linux box with a GPU, set COMPOSE_FILE=compose.yaml:compose.gpu.yaml in .env.
 name: homebrain
 
@@ -34,7 +35,7 @@ services:
       BRIEF_TIME: ${BRIEF_TIME:-07:00}
       BRIEF_CUTOFF: ${BRIEF_CUTOFF:-12:00}
       BRAIN_MODEL: ${BRAIN_MODEL:-qwen3.5:9b}
-      BRAIN_REASONING: ${BRAIN_REASONING:-none}
+      BRAIN_REASONING: ${BRAIN_REASONING-none}
       BRAIN_THINK_TOKENS: ${BRAIN_THINK_TOKENS:-4096}
       BRAIN_NAME: ${BRAIN_NAME:-Brain}
       BRAIN_PEOPLE: ${BRAIN_PEOPLE:-}
@@ -65,6 +66,10 @@ networks:
   # No route out: the brain can reach the gateway and nothing else.
   brain_net:
     internal: true
+    # On Linux, an internal network still reaches everything the host listens on. This closes that
+    # too. Needs Docker 28 or newer.
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
   egress_net: {}
 
 volumes:

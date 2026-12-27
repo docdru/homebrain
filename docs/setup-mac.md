@@ -58,6 +58,8 @@ If the Mac sleeps at 07:00, the brief goes out once it wakes, marked as late, un
 `BRIEF_CUTOFF` (12:00 by default); after that the day is skipped. To wake the Mac shortly
 before, when it is on power: `sudo pmset repeat wakeorpoweron MTWRFSU 06:55:00`.
 
+To have it running around the clock instead, move it to a server: [setup-server.md](setup-server.md).
+
 ## Updating
 
 ```sh

@@ -13,7 +13,7 @@ A locally hosted family assistant that:
 - **keeps its own files** in its own Seafile account, with its library shared with the family;
 - **reminds** the family with messages in the group when wiki action items are due, and **notes things** they do not want to forget;
 - **talks** through a dedicated Signal number in the family group;
-- runs on open-weight models on hardware at home, with no cloud AI.
+- runs on open-weight models only. The goal is hardware at home, with no cloud AI. Until then it can use an open model at a hosted provider (decided 2026-12-26, because the Mac is often offline).
 
 The brain writes in English, but much of what it reads (letters, school notes, wiki pages) is German. Prompts and evals cover German input.
 
@@ -93,7 +93,7 @@ Write, each limited to brain-owned targets:
 - `POST /v1/messages`: only to the family group or privately to a listed sender, rate limited; one answer per received message is not counted
 - `PUT` and `DELETE /v1/messages/{id}/seen`: a 👀 reaction on a received message, no other emoji
 
-Model: `POST /v1/llm/chat/completions`, a pass-through to Ollama's OpenAI-compatible API with a model allowlist.
+Model: `POST /v1/llm/chat/completions`, a pass-through to an OpenAI-compatible API (Ollama, or a hosted provider) with a model allowlist. The gateway adds the provider's API key; the brain never sees it.
 
 Housekeeping: `GET /v1/capabilities` and `GET /healthz`.
 
@@ -218,6 +218,7 @@ Stack: Python 3.13, `uv` workspace, FastAPI + `httpx`, `icalendar` + `recurring-
 | Brain's Authelia password leaks | One-factor rule limited to the brain's user and domains; services the brain does not need stay two-factor; password can be rotated in one file |
 | Secret lands in the public repo | Git-ignore, gitleaks in CI, push protection |
 | Model writes something wrong in a brief | Facts come from code; the facts are saved with the brief in the wiki so the family can check |
+| A hosted model provider reads or keeps what it is sent | Only with a hosted model, which is a choice in `access.yaml`. The provider sees calendar entries, notes and documents used for an answer, and its promise not to keep them cannot be checked. Local Ollama avoids it |
 | Laptop asleep at brief time | Catch-up on wake until the cut-off, otherwise skipped |
 
 ## 9. Still open

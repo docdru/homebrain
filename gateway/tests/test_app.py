@@ -358,6 +358,39 @@ def test_llm_reasoning_effort_is_passed_or_refused(api):
     assert bad.status_code == 400
 
 
+def llm_api(tmp_path, llm: dict, handler):
+    (tmp_path / "llm").write_text("s3cr3t\n")
+    return TestClient(create_app(
+        AccessConfig.model_validate({"llm": {"models": ["m"], **llm}}), Secrets(tmp_path),
+        tmp_path / "data", transport=httpx.MockTransport(handler), listen_signal=False))
+
+
+def test_llm_key_goes_to_the_provider_only_when_configured(tmp_path):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={})
+
+    ask = {"model": "m", "messages": []}
+    hosted = llm_api(tmp_path, {"url": "https://llm.example.org/x/v1", "credential": "llm"},
+                     handler)
+    assert hosted.post("/v1/llm/chat/completions", json=ask).status_code == 200
+    assert llm_api(tmp_path, {}, handler).post("/v1/llm/chat/completions",
+                                               json=ask).status_code == 200
+    assert str(seen[0].url) == "https://llm.example.org/x/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer s3cr3t"
+    assert str(seen[1].url) == "http://host.docker.internal:11434/v1/chat/completions"
+    assert "authorization" not in seen[1].headers
+
+
+def test_llm_failure_names_the_status_but_not_the_answer(tmp_path):
+    api = llm_api(tmp_path, {"url": "https://llm.example.org/v1", "credential": "llm"},
+                  lambda _: httpx.Response(401, text="bad key s3cr3t"))
+    resp = api.post("/v1/llm/chat/completions", json={"model": "m", "messages": []})
+    assert resp.status_code == 502 and "HTTP 401" in resp.text and "s3cr3t" not in resp.text
+
+
 def test_audit_log_has_no_content(api, tmp_path):
     api.post("/v1/wiki/append/Notes/Inbox", json={"text": "very private note"})
     log = (tmp_path / "data" / "audit" / "audit.jsonl").read_text()
