@@ -9,7 +9,7 @@ import httpx
 import pytest
 from brain.cli import check_understanding
 from brain.gateway_client import Gateway
-from brain.llm import LlmError
+from brain.llm import Llm, LlmError
 from brain.understand import (
     HARMLESS,
     SYSTEM,
@@ -24,6 +24,7 @@ from brain.understand import (
 from brain.understanding_check import NOW, _harmful, _wanted, built_in, parse
 
 from brain import understand as module
+from brain import understanding_check as check
 
 GROUP = Situation(name="Brain", sender="Alex", members=("Alex", "Sam"), addressed=True)
 CASES = built_in()
@@ -125,18 +126,92 @@ save 2 important | B matters
 """
 
 
-async def test_check_understanding(fake, gw, settings, capsys, monkeypatch):
+FAST = 1_000_000
+
+
+def limited(refusals: int, answer: str, **headers: str) -> tuple[Gateway, list[int]]:
+    """A gateway whose model server refuses the first calls."""
+    calls: list[int] = []
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        calls.append(429 if len(calls) < refusals else 200)
+        if calls[-1] == 429:
+            return httpx.Response(429, headers=headers, json={"detail": "llm.chat: HTTP 429"})
+        return httpx.Response(200, headers={"X-RateLimit-Limit": "60"}, json={
+            "choices": [{"message": {"content": answer}}]})
+
+    return Gateway("http://gateway", transport=httpx.MockTransport(handler)), calls
+
+
+CHATTER = "@ group unclear\n- | bring milk"
+QUIET = reply(for_me=False, actions=[])
+
+
+async def test_refused_calls_are_asked_again_and_not_counted(settings, capsys, monkeypatch):
+    monkeypatch.setattr(check, "PAUSES", (0, 0))
+    gw, calls = limited(2, QUIET)
+    assert await check_understanding(settings, gw, CHATTER, only_own=True, times=1,
+                                     per_minute=FAST) == 0
+    out = capsys.readouterr().out
+    assert calls == [429, 429, 200]
+    assert "2 calls were refused" in out and "one retry: 100.0 % (1 of 1)" in out
+    await gw.close()
+
+
+async def test_a_test_without_answers_proves_nothing(settings, capsys, monkeypatch):
+    monkeypatch.setattr(check, "PAUSES", (0, 0))
+    gw, calls = limited(99, QUIET)
+    assert await check_understanding(settings, gw, CHATTER, only_own=True, times=1,
+                                     per_minute=FAST) == 1
+    out = capsys.readouterr().out
+    assert len(calls) == 3 and "Stopped after 0 of 1 calls" in out
+    assert "ok  " not in out and out.endswith("\nnot passed\n")
+    await gw.close()
+    gw, calls = limited(99, QUIET, **{"Retry-After": "3600"})  # no use waiting that long here
+    assert await check_understanding(settings, gw, CHATTER, only_own=True, times=1,
+                                     per_minute=FAST) == 1
+    assert len(calls) == 1 and "a pause of 60 minutes" in capsys.readouterr().out
+    await gw.close()
+
+
+async def test_the_pace_leaves_half_of_the_limit_and_slows_down(settings):
+    gw, _ = limited(0, QUIET)
+    pace = check.Pace(Llm(gw, "m", waits=()))
+    assert pace.per_minute == check.PER_MINUTE
+    gw.llm_limit = 20
+    assert pace.per_minute == 10 and pace.minutes(100) == 10
+    pace.slower = 2
+    assert pace.per_minute == 5
+    await gw.close()
+
+
+async def test_ctrl_c_shows_the_result_so_far(settings):
+    gw, _ = limited(0, QUIET)
+    asked = asyncio.Event()  # it says how long it takes after the first answer
+    running = asyncio.create_task(check.run(parse(CHATTER), Llm(gw, "m", waits=()), 3, 1,
+                                            lambda _: asked.set()))
+    await asked.wait()
+    running.cancel()
+    ran = await running
+    assert len(ran.results) == 1 and ran.total == 3
+    text, passed = check.report(ran)
+    assert "Stopped after 1 of 3 calls: you stopped it" in text and not passed
+    await gw.close()
+
+
+async def test_check_understanding(fake, gw, settings, capsys):
     right = [reply(for_me=True, actions=[{"do": "todo", "words": "milk"}]),
              reply(for_me=True, actions=[{"do": "answer", "words": "is there milk?"}]),
              reply(for_me=False, actions=[]),
              reply(decision="save", numbers=[2], kind="important")]
-    monkeypatch.setattr("brain.understanding_check.AT_ONCE", 1)
     fake.llm_replies = list(right)
-    assert await check_understanding(settings, gw, OWN, only_own=True, times=1) == 0
+    assert await check_understanding(settings, gw, OWN, only_own=True, times=1,
+                                     per_minute=FAST) == 0
     out = capsys.readouterr().out
     assert out.count("ok  ") == 7 and "went wrong" not in out and out.endswith("\npassed\n")
     fake.llm_replies = [right[0], right[0], *right[2:]]  # a question becomes a todo
-    assert await check_understanding(settings, gw, OWN, only_own=True, times=1) == 1
+    assert await check_understanding(settings, gw, OWN, only_own=True, times=1,
+                                     per_minute=FAST) == 1
     out = capsys.readouterr().out
     assert "1x HARM is there milk? -> todo[milk], expected answer" in out
     assert "FAIL  Saves, changes" in out and "not passed" in out
@@ -144,7 +219,7 @@ async def test_check_understanding(fake, gw, settings, capsys, monkeypatch):
 
 async def test_messages_kept_back_are_only_counted(settings, capsys):
     gw = Gateway("http://gateway", transport=httpx.MockTransport(lambda _: httpx.Response(502)))
-    assert await check_understanding(settings, gw, times=1) == 1
+    assert await check_understanding(settings, gw, times=1, per_minute=FAST) == 1
     out = capsys.readouterr().out
     hidden = [c for c in CASES if c.kept_back]
     assert len(hidden) == len(CASES) // 3 and "answers to messages that are kept back" in out

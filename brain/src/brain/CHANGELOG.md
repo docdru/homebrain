@@ -6,6 +6,7 @@ say, no code or setup details, one line each, no names or other private details.
 day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
 ## 2026-12-27
+- When my language model gets too many requests at once, I wait a few seconds and ask it again. If that doesn't help, I tell you to try again in a minute.
 - Registration deadlines are a kind of their own now, marked ⏳, and no longer todos: "want 1 2" after my list, or later "want ski camp", puts the ones you want on the todo list. The others I only mention in the brief, 14 and 3 days before.
 - Todos with a last day: I post them in the group a week before and the evening before, instead of on the day itself. If one is still open afterwards, I ask once.
 - "done ski camp" ticks off a todo, "drop ski camp" cancels it, and "undo" takes that back.

@@ -1,15 +1,23 @@
 """A small client for the model, through the gateway's OpenAI-compatible route."""
 
+import asyncio
 import base64
 import json
 from collections.abc import Sequence
 from typing import TypeVar
 
+import httpx
 from pydantic import BaseModel, ValidationError
 
-from .gateway_client import Gateway
+from .gateway_client import Gateway, llm_refused, retry_after
 
 T = TypeVar("T", bound=BaseModel)
+
+
+# Waits, in seconds, when the model server refuses a call because there were too many. Somebody is
+# waiting for the answer, so a longer wait is an error, and the family is asked to try again.
+WAITS = (2, 5)
+MAX_WAIT = 10
 
 
 class LlmError(Exception):
@@ -18,15 +26,16 @@ class LlmError(Exception):
 
 class Llm:
     def __init__(self, gateway: Gateway, model: str, reasoning: str = "",
-                 think_tokens: int = 4096) -> None:
+                 think_tokens: int = 4096, waits: Sequence[int] = WAITS) -> None:
         self.gateway = gateway
         self.model = model
         self.reasoning = reasoning
+        self.waits = waits
         # Ollama counts thinking against max_tokens, so a thinking model gets extra room.
         self.think_tokens = 0 if reasoning == "none" else think_tokens
 
     def with_model(self, model: str) -> "Llm":
-        other = Llm(self.gateway, model, self.reasoning)
+        other = Llm(self.gateway, model, self.reasoning, waits=self.waits)
         other.think_tokens = self.think_tokens
         return other
 
@@ -37,6 +46,19 @@ class Llm:
             body["reasoning_effort"] = self.reasoning
         return body
 
+    async def _chat(self, body: dict[str, object]) -> dict[str, object]:
+        for wait in self.waits:
+            try:
+                return await self.gateway.chat(body)
+            except httpx.HTTPStatusError as exc:
+                if (refused := llm_refused(exc)) is None:
+                    raise
+                seconds = max(wait, retry_after(refused) or 0)
+                if seconds > MAX_WAIT:
+                    raise
+                await asyncio.sleep(seconds)
+        return await self.gateway.chat(body)
+
     async def text(self, system: str, user: str, max_tokens: int = 800,
                    images: Sequence[bytes] = (), temperature: float = 0.3) -> str:
         """`images` are JPEGs, for a model that can see."""
@@ -46,7 +68,7 @@ class Llm:
                 {"type": "image_url", "image_url": {
                     "url": "data:image/jpeg;base64," + base64.b64encode(i).decode()}}
                 for i in images)]
-        data = await self.gateway.chat(self._request(
+        data = await self._chat(self._request(
             messages=[{"role": "system", "content": system},
                       {"role": "user", "content": asked}],
             temperature=temperature,
@@ -71,7 +93,7 @@ class Llm:
         """Ask for JSON matching `schema`; one retry on invalid output."""
         last: Exception | None = None
         for _ in range(2):
-            data = await self.gateway.chat(self._request(
+            data = await self._chat(self._request(
                 messages=[{"role": "system", "content": system},
                           {"role": "user", "content": user}],
                 temperature=0,

@@ -129,10 +129,11 @@ async def check_model(settings: Settings, gw: Gateway) -> int:
 
 async def check_understanding(settings: Settings, gw: Gateway, own: str = "",
                               only_own: bool = False,
-                              times: int = understanding_check.TIMES) -> int:
+                              times: int = understanding_check.TIMES,
+                              per_minute: int | None = None) -> int:
     """Ask the model what the family wants in many invented messages, and compare. `own`: more
     messages in the same form, from the person who runs it."""
-    llm = Llm(gw, settings.model, settings.reasoning, settings.think_tokens)
+    llm = Llm(gw, settings.model, settings.reasoning, settings.think_tokens, waits=())
     cases = [] if only_own else understanding_check.built_in()
     cases += understanding_check.parse(own, own=True)
     if not cases:
@@ -140,22 +141,19 @@ async def check_understanding(settings: Settings, gw: Gateway, own: str = "",
         return 1
     print(f"model {settings.model}, BRAIN_REASONING={settings.reasoning or '(empty)'}, "
           f"{len(cases)} messages, {times} times each")
-
-    def progress(done: int, total: int) -> None:
-        if done % 100 == 0:
-            print(f"… {done} of {total}", file=sys.stderr, flush=True)
-
-    results = await understanding_check.run(cases, llm, times, progress)
-    text, passed = understanding_check.report(results)
+    ran = await understanding_check.run(
+        cases, llm, times, per_minute, lambda line: print(line, file=sys.stderr, flush=True))
+    text, passed = understanding_check.report(ran)
     print(text)
     print("\npassed" if passed else "\nnot passed")
     return 0 if passed else 1
 
 
-async def _check_understanding(settings: Settings, own: str, only_own: bool) -> int:
+async def _check_understanding(settings: Settings, own: str, only_own: bool, times: int,
+                               per_minute: int | None) -> int:
     gw = Gateway(settings.gateway_url)
     try:
-        return await check_understanding(settings, gw, own, only_own)
+        return await check_understanding(settings, gw, own, only_own, times, per_minute)
     finally:
         await gw.close()
 
@@ -166,6 +164,12 @@ async def _check_model(settings: Settings) -> int:
         return await check_model(settings, gw)
     finally:
         await gw.close()
+
+
+def _count(text: str) -> int:
+    if (n := int(text)) < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return n
 
 
 def main() -> None:
@@ -184,6 +188,11 @@ def main() -> None:
     u.add_argument("--own", action="store_true",
                    help="also read your own messages from the standard input")
     u.add_argument("--only-own", action="store_true", help="read and test only your own messages")
+    u.add_argument("--times", type=_count, default=understanding_check.TIMES,
+                   help="how often to ask each message (default: %(default)s)")
+    u.add_argument("--per-minute", type=_count, default=None,
+                   help="calls a minute (default: half of what the model server allows, or "
+                        f"{understanding_check.PER_MINUTE} if it doesn't say)")
     args = parser.parse_args()
     settings = Settings.from_env()
     if args.cmd == "run":
@@ -192,7 +201,8 @@ def main() -> None:
         asyncio.run(_brief(settings, args.date or datetime.now(settings.tz).date(), args.send))
     elif args.cmd == "check-understanding":
         own = sys.stdin.read() if args.own or args.only_own else ""
-        sys.exit(asyncio.run(_check_understanding(settings, own, args.only_own)))
+        sys.exit(asyncio.run(_check_understanding(
+            settings, own, args.only_own, args.times, args.per_minute)))
     elif args.cmd == "check-model":
         sys.exit(asyncio.run(_check_model(settings)))
     else:

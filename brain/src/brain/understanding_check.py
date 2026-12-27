@@ -3,13 +3,16 @@
 Asks the real model about the invented messages in understanding_cases.txt, several times each,
 and compares. Every third message is kept back: its result counts, but the message is not shown
 when it fails, so nobody tunes the prompt to it and the numbers stay honest.
+
+The calls go out one by one at a steady pace, because the running brain shares the provider's limit.
+A call refused for that limit is asked again later and never counted.
 """
 
 import asyncio
 import re
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from importlib.resources import files
@@ -18,6 +21,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from . import reminders
+from .gateway_client import llm_refused, retry_after
 from .llm import Llm, LlmError
 from .understand import (
     HARMLESS,
@@ -33,7 +37,12 @@ from .understand import (
 )
 
 TIMES = 3
-AT_ONCE = 3
+# Calls a minute if the provider doesn't say what it allows. If it does: half of that, taking its
+# number as one for a minute. The rest is for the running brain.
+PER_MINUTE = 30
+# How long to wait after a refusal, in seconds: the first, the second in a row and so on. When the
+# last one doesn't help either, the test stops.
+PAUSES = (60, 120, 300, 600)
 NOW = datetime(2027, 3, 1, 10, 0, tzinfo=ZoneInfo("Europe/Berlin"))
 BASE = Situation(name="Hausgeist", sender="Alex", members=("Alex", "Sam", "Kim"))
 
@@ -222,26 +231,86 @@ async def _try(case: Case, llm: Llm) -> Result:
             raise ValueError(f"unknown kind of message: {case.kind}")
         return result(got, got in case.expected)
     except (LlmError, httpx.HTTPError) as exc:
+        if llm_refused(exc):
+            raise
         why = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)[:200]
         return result(f"no answer: {why or type(exc).__name__}", False, answered=False)
 
 
-async def run(cases: list[Case], llm: Llm, times: int = TIMES,
-              progress: Callable[[int, int], None] | None = None) -> list[Result]:
-    turn = asyncio.Semaphore(AT_ONCE)
-    done = 0
+@dataclass
+class Run:
+    """The answers so far, also if the test had to stop."""
 
-    async def one(case: Case) -> Result:
-        nonlocal done
-        async with turn:
-            found = await _try(case, llm)
-        done += 1
-        if progress:
-            progress(done, len(cases) * times)
-        return found
+    total: int
+    results: list[Result] = field(default_factory=list)
+    refused: int = 0
+    # Why it ended early.
+    stopped: str = ""
 
-    todo: list[Awaitable[Result]] = [one(c) for c in cases for _ in range(times)]
-    return list(await asyncio.gather(*todo))
+
+class Pace:
+    """Keeps the calls apart, further after each refusal."""
+
+    def __init__(self, llm: Llm, per_minute: int | None = None) -> None:
+        self.llm = llm
+        self.fixed = per_minute
+        self.slower = 1.0
+        self.last: float | None = None
+
+    @property
+    def per_minute(self) -> float:
+        limit = self.llm.gateway.llm_limit
+        return max(1.0, (self.fixed or (limit // 2 if limit else PER_MINUTE)) / self.slower)
+
+    def minutes(self, calls: int) -> int:
+        return max(1, round(calls / self.per_minute))
+
+    async def turn(self) -> None:
+        if self.last is not None:
+            await asyncio.sleep(max(0.0, self.last + 60 / self.per_minute - time.monotonic()))
+        self.last = time.monotonic()
+
+
+async def run(cases: list[Case], llm: Llm, times: int = TIMES, per_minute: int | None = None,
+              tell: Callable[[str], None] = lambda _: None) -> Run:
+    """`llm` must not wait by itself after a refusal. All messages are asked once before any is
+    asked again, so a test that ends early still covers most of them."""
+    todo = [c for _ in range(times) for c in cases]
+    out = Run(len(todo))
+    pace = Pace(llm, per_minute)
+    try:
+        for n, case in enumerate(todo):
+            refusals = 0
+            while True:
+                await pace.turn()
+                try:
+                    out.results.append(await _try(case, llm))
+                    break
+                except httpx.HTTPStatusError as exc:
+                    out.refused += 1
+                    if refusals == len(PAUSES):
+                        out.stopped = "the model server kept refusing calls (HTTP 429)"
+                        return out
+                    seconds = max(PAUSES[refusals], retry_after(exc.response) or 0)
+                    if seconds > max(PAUSES):
+                        out.stopped = f"the model server wants a pause of {seconds // 60} minutes"
+                        return out
+                    refusals += 1
+                    if refusals == 1:
+                        pace.slower *= 1.5
+                    tell(f"… too many calls for the model server, waiting {seconds} s")
+                    await asyncio.sleep(seconds)
+            left = len(todo) - n - 1
+            if n == 0 and left:
+                limit = llm.gateway.llm_limit
+                tell((f"the model server gives {limit} as its limit; " if limit else "")
+                     + f"asking {pace.per_minute:.0f} a minute, so this takes about "
+                     f"{pace.minutes(left)} minutes. Ctrl-C stops and shows the result so far")
+            elif (n + 1) % 100 == 0 and left:
+                tell(f"… {n + 1} of {len(todo)}, about {pace.minutes(left)} minutes left")
+    except asyncio.CancelledError:
+        out.stopped = "you stopped it"
+    return out
 
 
 # --- the report ---------------------------------------------------------------------------
@@ -253,48 +322,63 @@ class Score:
     counts: dict[str, tuple[int, int]] = field(default_factory=dict)
     seconds: float = 0.0
 
-    def ok(self, name: str) -> bool:
+    def ok(self, name: str) -> bool | None:
+        """None: nothing to measure it by."""
         n, of = self.counts[name]
+        if not of:
+            return None
         limit, least = LIMITS[name][1], LIMITS[name][2] == "least"
-        percent = 100 * n / of if of else (100.0 if least else 0.0)
-        return percent >= limit if least else percent <= limit
+        return 100 * n / of >= limit if least else 100 * n / of <= limit
 
     @property
     def passed(self) -> bool:
-        return all(self.ok(name) for name in self.counts) and self.seconds <= MAX_SECONDS
+        # "usable" counts every call, so a test with hardly any answers can't pass.
+        return (self.ok("usable") is True and all(self.ok(n) is not False for n in self.counts)
+                and self.seconds <= MAX_SECONDS)
 
 
 def score(results: list[Result]) -> Score:
+    """All but "usable" is measured only by the calls that were answered."""
     def count(rows: list[Result], test: Callable[[Result], bool]) -> tuple[int, int]:
         return sum(test(r) for r in rows), len(rows)
 
-    first = [r for r in results if r.case.kind == "understand"]
+    answered = [r for r in results if r.answered]
+    first = [r for r in answered if r.case.kind == "understand"]
     dos = {id(r): [do for e in r.case.expected for do, _, _ in _wanted(e)] for r in first}
     quiet = [r for r in first if not r.case.where.addressed and set(dos[id(r)]) == {"-"}]
     meant = [r for r in first if "-" not in dos[id(r)]]
     to_it = [r for r in first if r.case.where.addressed or set(dos[id(r)]) != {"-"}]
-    took = sorted(r.seconds for r in results)
+    took = sorted(r.seconds for r in answered)
     return Score({
         "harm": count([r for r in first if not _harmful(dos[id(r)])], lambda r: r.harm),
         "right": count(to_it, lambda r: r.ok),
-        "details": count([r for r in results if r.case.kind != "understand"], lambda r: r.ok),
+        "details": count([r for r in answered if r.case.kind != "understand"], lambda r: r.ok),
         "chatter": count(quiet, lambda r: r.for_me),
-        "missed": count(meant, lambda r: r.answered and not r.for_me),
+        "missed": count(meant, lambda r: not r.for_me),
         "usable": count(results, lambda r: r.answered),
     }, took[max(0, -(-len(took) * 95 // 100) - 1)] if took else 0.0)
 
 
-def report(results: list[Result]) -> tuple[str, bool]:
+def report(ran: Run) -> tuple[str, bool]:
+    results = ran.results
     s = score(results)
     lines = []
+    if ran.stopped:
+        lines += [f"Stopped after {len(results)} of {ran.total} calls: {ran.stopped}. This is only "
+                  "the result so far.", ""]
+    if ran.refused:
+        lines += [f"{ran.refused} calls were refused as too many (HTTP 429). They are not counted.",
+                  ""]
+    marks = {True: "ok  ", False: "FAIL", None: "-   "}
     for name, (label, limit, which_way) in LIMITS.items():
         n, of = s.counts[name]
         percent = f"{100 * n / of:.1f} %" if of else "-"
-        lines.append(f"{'ok  ' if s.ok(name) else 'FAIL'}  {label}: {percent} ({n} of {of}), "
+        lines.append(f"{marks[s.ok(name)]}  {label}: {percent} ({n} of {of}), "
                      f"at {which_way} {limit:g} %")
     fast = s.seconds <= MAX_SECONDS
-    lines.append(f"{'ok  ' if fast else 'FAIL'}  95 of 100 calls took at most {s.seconds:.1f} s, "
-                 f"at most {MAX_SECONDS:g} s")
+    if s.counts["usable"][0]:
+        lines.append(f"{marks[fast]}  95 of 100 calls took at most {s.seconds:.1f} s, "
+                     f"at most {MAX_SECONDS:g} s")
     wrong = [r for r in results if not r.ok]
     shown = [r for r in wrong if not r.case.kept_back]
     if shown:
@@ -306,4 +390,4 @@ def report(results: list[Result]) -> tuple[str, bool]:
     if hidden := len(wrong) - len(shown):
         lines += ["", f"And {hidden} answers to messages that are kept back, so that nobody tunes "
                       "the prompt to them."]
-    return "\n".join(lines), s.passed
+    return "\n".join(lines), s.passed and not ran.stopped

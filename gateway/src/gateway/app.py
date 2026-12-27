@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -58,6 +59,12 @@ LLM_FIELDS = {"model", "messages", "temperature", "max_tokens", "response_format
 REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high"}
 
 
+def _rate_limit(resp: httpx.Response) -> dict[str, str]:
+    """How many requests the model server allows and how long to wait. Only plain numbers pass."""
+    return {name: value for name in ("X-RateLimit-Limit", "Retry-After")
+            if re.fullmatch(r"[0-9]{1,6}", value := resp.headers.get(name, ""))}
+
+
 def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
                transport: httpx.AsyncBaseTransport | None = None,
                listen_signal: bool = True) -> FastAPI:
@@ -107,6 +114,11 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
             reason = f"the model server answered HTTP {exc.response.status_code}"
         audit.record(action, False, reason=reason, error=type(exc).__name__)
         log.warning("%s failed: %s", action, exc)
+        if action == "llm.chat" and isinstance(exc, httpx.HTTPStatusError) \
+                and exc.response.status_code == 429:
+            # Too many requests: the brain can wait and ask again.
+            return HTTPException(status_code=429, detail=f"{action}: {reason}",
+                                 headers=_rate_limit(exc.response))
         return HTTPException(status_code=502, detail=f"{action}: {reason}")
 
     @app.get("/healthz")
@@ -490,7 +502,8 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
     # --- model --------------------------------------------------------------------------
 
     @app.post("/v1/llm/chat/completions")
-    async def llm(body: dict[str, Any] = Body(...)) -> dict[str, Any]:  # noqa: B008
+    async def llm(response: Response,
+                  body: dict[str, Any] = Body(...)) -> dict[str, Any]:  # noqa: B008
         action = "llm.chat"
         if config.llm is None:
             raise deny(action, 404, "no model configured")
@@ -510,6 +523,7 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         except httpx.HTTPError as exc:
             raise upstream_failed(action, exc) from exc
         audit.record(action, True, model=model)
+        response.headers.update(_rate_limit(resp))
         return resp.json()
 
     return app
