@@ -68,6 +68,14 @@ llm:
 
 Set the same name in `.env`: `BRAIN_MODEL=provider/model-name`.
 
+To let the brain read photos of letters and scanned PDFs, give it a second model that can see
+pictures. It only copies out their text; `BRAIN_MODEL` does everything else and stays as it is
+(Infomaniak lists `mistralai/Mistral-Small-4-119B-2603` with image input, but
+`google/gemma-4-31B-it` as text only). Put its name in `.env` too:
+`BRAIN_IMAGE_MODEL=provider/image-model`. It must be in the `models` list above too, e.g.
+`models: [provider/model-name, provider/image-model]`. The provider then sees those pictures.
+Without it, the brain says that it can't read them.
+
 Let the gateway (group 10001 in its container) read the files, and nobody else on the server:
 
 ```sh
@@ -75,7 +83,7 @@ sudo chgrp -R 10001 secrets config/access.yaml
 chmod 750 secrets && chmod 640 secrets/* config/access.yaml && chmod 600 .env
 ```
 
-Test the model before moving anything. This starts only the gateway, not Signal, and sends two
+Test the model before moving anything. This starts only the gateway, not Signal, and sends a few
 invented questions:
 
 ```sh
@@ -84,7 +92,8 @@ docker compose build brain
 docker compose run --rm --no-deps brain brain check-model
 ```
 
-Both lines should start with `ok`. If one says `FAIL`:
+Each line should start with `ok` (or `skip` for pictures, if you set no image model). If one says
+`FAIL`:
 
 | Message | Likely reason |
 |---|---|
@@ -95,6 +104,8 @@ Both lines should start with `ok`. If one says `FAIL`:
 | HTTP 429 | too many requests; wait a minute |
 | empty model response, thinking | the model thinks first; raise `BRAIN_THINK_TOKENS` |
 | invalid structured output | the model or provider does not follow the JSON format; try another model |
+| pictures: wrong date | the model can't see pictures; choose another `BRAIN_IMAGE_MODEL` |
+| model not allowed | the name is missing from `models` in `access.yaml` |
 | gateway not reachable | `docker compose logs gateway` says why it refuses to start |
 
 `docker compose logs gateway` also shows whether your calendars and wikis are reachable from the

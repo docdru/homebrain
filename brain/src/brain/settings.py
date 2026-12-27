@@ -33,6 +33,10 @@ class Settings:
     brief_time: time = time(7, 0)
     brief_cutoff: time = time(12, 0)
     model: str = "qwen3.5:9b"
+    # The model that copies out the text in photos and scanned PDFs, and is used for nothing else.
+    # Empty: the brain says it can't read pictures. It isn't BRAIN_MODEL by default, because a
+    # model that can't see might make something up instead of failing.
+    image_model: str = ""
     # Passed as reasoning_effort: "none" turns thinking off (the default: thinking is too slow
     # on a 16 GB laptop), "" keeps the model's default, or low/medium/high where supported.
     reasoning: str = "none"
@@ -75,6 +79,7 @@ class Settings:
             brief_time=_time(env.get("BRIEF_TIME", "07:00")),
             brief_cutoff=_time(env.get("BRIEF_CUTOFF", "12:00")),
             model=env.get("BRAIN_MODEL", cls.model),
+            image_model=env.get("BRAIN_IMAGE_MODEL", cls.image_model).strip(),
             reasoning=env.get("BRAIN_REASONING", cls.reasoning),
             think_tokens=int(env.get("BRAIN_THINK_TOKENS", str(cls.think_tokens))),
             name=env.get("BRAIN_NAME", cls.name),

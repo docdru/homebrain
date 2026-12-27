@@ -1,6 +1,8 @@
 """A small client for the model, through the gateway's OpenAI-compatible route."""
 
+import base64
 import json
+from collections.abc import Sequence
 from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -23,6 +25,11 @@ class Llm:
         # Ollama counts thinking against max_tokens, so a thinking model gets extra room.
         self.think_tokens = 0 if reasoning == "none" else think_tokens
 
+    def with_model(self, model: str) -> "Llm":
+        other = Llm(self.gateway, model, self.reasoning)
+        other.think_tokens = self.think_tokens
+        return other
+
     def _request(self, max_tokens: int, **fields: object) -> dict[str, object]:
         body: dict[str, object] = {"model": self.model, **fields,
                                    "max_tokens": max_tokens + self.think_tokens}
@@ -30,11 +37,19 @@ class Llm:
             body["reasoning_effort"] = self.reasoning
         return body
 
-    async def text(self, system: str, user: str, max_tokens: int = 800) -> str:
+    async def text(self, system: str, user: str, max_tokens: int = 800,
+                   images: Sequence[bytes] = (), temperature: float = 0.3) -> str:
+        """`images` are JPEGs, for a model that can see."""
+        asked: str | list[dict[str, object]] = user
+        if images:
+            asked = [{"type": "text", "text": user}, *(
+                {"type": "image_url", "image_url": {
+                    "url": "data:image/jpeg;base64," + base64.b64encode(i).decode()}}
+                for i in images)]
         data = await self.gateway.chat(self._request(
             messages=[{"role": "system", "content": system},
-                      {"role": "user", "content": user}],
-            temperature=0.3,
+                      {"role": "user", "content": asked}],
+            temperature=temperature,
             max_tokens=max_tokens,
         ))
         try:

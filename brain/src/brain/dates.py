@@ -12,6 +12,10 @@ They are not action items, so passed ones don't pile up as open todos. The brief
 for today and tomorrow, questions get the coming ones, and a date is posted in the group only
 when its line has a "remind:" (taken from the reminders in the file). Code does all of it; the
 model never sees the file.
+
+Dates from documents and web pages (papers.py) go to one of two pages there: Important, or
+Optional for things the family might want to go to. The second one has "brief: no" at its top, which
+works on any page here: its dates stay out of the brief and only come up in answers.
 """
 
 import hashlib
@@ -34,13 +38,15 @@ from .store import Store
 
 log = logging.getLogger(__name__)
 
+IMPORTANT = "Important"
+OPTIONAL = "Optional"
 OFFER_PREFIX = "dates-offer:"
 OFFER_HOURS = 24
 MAX_PAGES = 50
 MAX_TITLES_SHOWN = 12
 MAX_LISTED = 20
 MAX_POSTED_AT_ONCE = 20
-ONLY_CALENDARS = ("I can only read calendar files (.ics) so far, not photos, PDFs or other files.")
+NOT_READABLE = "I can only read calendar files (.ics), PDFs and photos, not other files."
 
 _D = r"\d{4}-\d{2}-\d{2}"
 _T = r"\d{1,2}:\d{2}"
@@ -49,6 +55,8 @@ LINE = re.compile(rf"^\s*[-*]\s+(?P<day>{_D})(?:\s+to\s+(?P<last>{_D}))?"
 REMIND = re.compile(rf"\s*\(remind:\s*(?P<when>{_D} {_T}(?:\s*,\s*{_D} {_T})*)\)\s*$",
                     re.IGNORECASE)
 SOURCE = re.compile(r'^source:\s*(?P<value>".*")\s*$', re.MULTILINE)
+HEAD = re.compile(r"\A---\n.*?\n---$", re.DOTALL | re.MULTILINE)
+QUIET = re.compile(r"^brief:\s*[\"']?(?:no|off|false|nein)\b", re.MULTILINE | re.IGNORECASE)
 # "waste (1).ics" is a second download of waste.ics.
 COPY = re.compile(r"\s*\(\d+\)$")
 
@@ -105,6 +113,12 @@ class DateSet:
         return PurePosixPath(self.page).stem
 
     @property
+    def quiet(self) -> bool:
+        """Only for answers, not for the brief."""
+        head = HEAD.match(self.text)
+        return bool(head and QUIET.search(head[0]))
+
+    @property
     def source(self) -> str | None:
         """What the file called itself, so an updated file finds its page again."""
         m = SOURCE.search(self.text)
@@ -127,7 +141,7 @@ class Offer(BaseModel):
 # --- lines and pages ----------------------------------------------------------------------
 
 
-def _clean(text: str) -> str:
+def clean(text: str) -> str:
     """Text from a file made safe for one wiki line: no links, markup, mentions or 'remind:'."""
     flat = re.sub(r"[\[\]<>`|]", " ", todo_mod.one_line(text, 200))
     flat = re.sub(r"\(\s*remind:", "(", flat, flags=re.IGNORECASE)
@@ -138,8 +152,8 @@ def from_shared(d: SharedDate, settings: Settings) -> Saved:
     def local(when: datetime) -> datetime:
         return when.astimezone(settings.tz) if when.tzinfo else when.replace(tzinfo=settings.tz)
 
-    title = _clean(d.title) or "(no title)"
-    if d.location and (place := _clean(d.location)):
+    title = clean(d.title) or "(no title)"
+    if d.location and (place := clean(d.location)):
         title += f" ({place})"
     reminders = tuple(local(r).replace(tzinfo=None, second=0) for r in d.reminders)
     if not isinstance(d.start, datetime):
@@ -193,9 +207,9 @@ async def load(gw: Gateway, settings: Settings) -> list[DateSet]:
 
 
 def all_dates(sets: list[DateSet]) -> list[Saved]:
-    """Every date once, also when two sets have it."""
+    """Every date once, also when two sets have it; then the one for the brief counts."""
     seen: dict[tuple[date, time | None, str], Saved] = {}
-    for s in sets:
+    for s in sorted(sets, key=lambda s: s.quiet):
         for d in s.dates:
             seen.setdefault((d.day, d.at, d.title.casefold()), d)
     return sorted(seen.values(), key=lambda d: (d.day, d.at or time(0, 0), d.title))
@@ -220,18 +234,19 @@ def _merge(existing: DateSet | None, offer: Offer, today: date) -> tuple[list[st
             len(kept - lines))
 
 
-def _page_text(existing: DateSet | None, name: str, offer: Offer, sender: str, today: date,
-               lines: list[str]) -> str:
+def _page_text(existing: DateSet | None, name: str, source: str, sender: str, today: date,
+               lines: list[str], intro: str = "", head: str = "") -> str:
     if existing and existing.dates:
         # Keep what the family wrote around the dates.
         rows = existing.text.rstrip("\n").split("\n")
         at = next(i for i, ln in enumerate(rows) if _parse_line(ln, ""))
         rest = [ln for ln in rows if not _parse_line(ln, "")]
         return "\n".join([*rest[:at], *lines, *rest[at:]]) + "\n"
-    return (f"---\ntype: dates\nsource: {json.dumps(offer.source, ensure_ascii=False)}\n---\n\n"
+    return (f"---\ntype: dates\nsource: {json.dumps(source, ensure_ascii=False)}\n{head}---\n\n"
             f"# {name}\n\n"
-            f"From a calendar file {todo_mod.one_line(sender, 40)} shared in Signal on "
-            f"{today.isoformat()}. One date per line; edit freely. A date is posted in the "
+            + (intro or f"From a calendar file {todo_mod.one_line(sender, 40)} shared in Signal "
+                        f"on {today.isoformat()}.")
+            + " One date per line; edit freely. A date is posted in the "
             "family group only if its line ends with `(remind: YYYY-MM-DD HH:MM)`.\n\n"
             + "\n".join(lines) + "\n")
 
@@ -276,11 +291,11 @@ def prune(store: Store, now: datetime) -> None:
             _set_offers(store, key, [o for o in found if o.t >= cutoff])
 
 
-def _fmt(day: date) -> str:
+def fmt(day: date) -> str:
     return day.strftime("%a %d %b %Y")
 
 
-def _count(n: int, one: str = "date", many: str = "dates") -> str:
+def count(n: int, one: str = "date", many: str = "dates") -> str:
     return f"{n} {one if n == 1 else many}"
 
 
@@ -309,12 +324,14 @@ async def offer(msg: InboundMessage, gw: Gateway, settings: Settings, store: Sto
         today = now.date()
         dates = sorted({d for s in found.dates if (d := from_shared(s, settings)).last >= today},
                        key=lambda d: d.line)
-        odd = (f"\n({_count(found.unreadable, 'entry', 'entries')} in it I could not read.)"
+        odd = (f"\n({count(found.unreadable, 'entry', 'entries')} in it I could not read.)"
                if found.unreadable else "")
         if not dates:
             parts.append(f"{file} has no dates from today on.{odd}")
             continue
         source = _source(file, found, dates)
+        if reserved(source):
+            source += " calendar"
         if source in offered:  # two files that call themselves the same
             source = f"{source} {i + 1}"
         if sets is None:
@@ -341,31 +358,31 @@ def _source(file: str, found: SharedDates, dates: list[Saved]) -> str:
     titles = {d.title for d in dates}
     if len(titles) == 1:
         return titles.pop()[:80]
-    return _clean(found.name or "") or _clean(COPY.sub("", PurePosixPath(file).stem)) or "Dates"
+    return clean(found.name or "") or clean(COPY.sub("", PurePosixPath(file).stem)) or "Dates"
 
 
 def _describe(item: Offer, dates: list[Saved], found: SharedDates, existing: DateSet | None,
               today: date, limit: int) -> str:
-    span = _fmt(dates[0].day)
+    span = fmt(dates[0].day)
     if (last := max(d.last for d in dates)) > dates[0].day:
-        span += f" to {_fmt(last)}"
-    out = [f"{item.file}: {_count(len(dates))}, {span}."]
+        span += f" to {fmt(last)}"
+    out = [f"{item.file}: {count(len(dates))}, {span}."]
     titles = _by_title(dates)
     for title, ds in list(titles.items())[:limit]:
-        when = _fmt(ds[0].day) + (f" {ds[0].at:%H:%M}" if ds[0].at else "")
-        out.append(f"• {title}: " + (when if len(ds) == 1 else f"{_count(len(ds))}, next {when}"))
+        when = fmt(ds[0].day) + (f" {ds[0].at:%H:%M}" if ds[0].at else "")
+        out.append(f"• {title}: " + (when if len(ds) == 1 else f"{count(len(ds))}, next {when}"))
     if len(titles) > limit:
         out.append(f"• … and {len(titles) - limit} more")
     if n := sum(bool(d.reminders) for d in dates):
-        out.append(f"{_count(n, 'date has', 'dates have')} a reminder in the file; I'd post "
+        out.append(f"{count(n, 'date has', 'dates have')} a reminder in the file; I'd post "
                    "those in the family group. All of them show up in the brief.")
     if found.until:
-        out.append(f"The file goes on after {_fmt(found.until)}. I only take the dates up to "
+        out.append(f"The file goes on after {fmt(found.until)}. I only take the dates up to "
                    "then; share it again later for the rest.")
     if existing and existing.dates:
         _, new, gone, kept = _merge(existing, item, today)
         out.append(f"I already have {existing.name}: {new} new, {gone} no longer in the file "
-                   f"(I'd remove them), {_count(kept, 'other stays', 'others stay')}.")
+                   f"(I'd remove them), {count(kept, 'other stays', 'others stay')}.")
     return "\n".join(out)
 
 
@@ -373,11 +390,14 @@ async def save(name: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
                now: datetime) -> str:
     pending = offers(store, msg, now)
     if not pending:
-        return ("I have no dates from you waiting. Share a calendar file (.ics) with me first; "
+        return ("I have no dates from you waiting. Share a calendar file (.ics) or PDF first; "
                 "I keep what's in it for a day until you answer.")
     if name and len(pending) > 1:
         return (f'You shared {len(pending)} files, so I can\'t give them one name. Answer '
                 '"save dates" or "discard dates".')
+    if name and reserved(name):
+        return (f'"{name}" is my page for dates from letters and web pages. Please choose another '
+                'name, e.g. "save dates as Waste".')
     done = []
     while pending:
         item = pending[0]
@@ -386,7 +406,8 @@ async def save(name: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
         title = existing.name if existing else _slug(name or item.name)
         page = existing.page if existing else f"{settings.dates_prefix}{title}.md"
         lines, new, gone, kept = _merge(existing, item, now.date())
-        await gw.wiki_write(page, _page_text(existing, title, item, msg.sender, now.date(), lines),
+        await gw.wiki_write(page, _page_text(existing, title, item.source, msg.sender, now.date(),
+                                       lines),
                             f"Dates from {msg.sender}")
         # One by one, so a failure later doesn't ask about the saved ones again.
         pending = pending[1:]
@@ -395,8 +416,42 @@ async def save(name: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
         if existing and existing.dates:
             done.append(f"Updated {where}: {new} new, {gone} removed, {kept} kept from before.")
         else:
-            done.append(f"Saved {_count(len(lines))} in {where}.")
+            done.append(f"Saved {count(len(lines))} in {where}.")
     return "\n".join(done) + '\n"dates" lists what I have.'
+
+
+def _same(d: Saved) -> tuple[date, time | None, str]:
+    """What makes a date the same one, whatever is in the brackets after its title."""
+    return d.day, d.at, re.sub(r"\s*\([^()]*\)$", "", d.title).casefold()
+
+
+def reserved(name: str) -> bool:
+    """The pages that collect dates from many documents. A calendar file replaces the days it
+    covers, so it may not use one of them."""
+    return _slug(name).casefold() in {IMPORTANT.casefold(), OPTIONAL.casefold()}
+
+
+async def add(name: str, new: list[Saved], sender: str, gw: Gateway, settings: Settings,
+              today: date) -> str:
+    """Add single dates to the page with this name, next to what is there. Returns the page."""
+    title = _slug(name)
+    existing = _find(await load(gw, settings), title, title)
+    page = existing.page if existing else f"{settings.dates_prefix}{title}.md"
+    # A date that is there already keeps its line, unless this one brings a reminder.
+    old = {_same(d): d for d in (existing.dates if existing else [])}
+    for d in new:
+        if _same(d) not in old or d.reminders:
+            old[_same(d)] = d
+    intro, head = "Dates from documents and web pages the family shared in Signal.", ""
+    if title == OPTIONAL:
+        head = "brief: no\n"
+        intro = ("Things the family might want to go to, from documents and web pages shared in "
+                 "Signal. They are not in the brief, because of the `brief: no` at the top of "
+                 "this page; ask me about them.")
+    await gw.wiki_write(page, _page_text(existing, title, title, sender, today,
+                                         sorted(d.line for d in old.values()), intro, head),
+                        f"Dates from {sender}")
+    return page.removesuffix(".md")
 
 
 def discard(msg: InboundMessage, store: Store, now: datetime) -> str:
@@ -410,12 +465,12 @@ async def listing(gw: Gateway, settings: Settings, today: date) -> str:
     for s in await load(gw, settings):
         ahead = [d for d in all_dates([s]) if d.last >= today]
         if ahead:
-            rows.append(f"• {s.name}: {_count(len(ahead))} to come, next {_fmt(ahead[0].day)} "
-                        f"{ahead[0].title}")
+            rows.append(f"• {s.name}: {count(len(ahead))} to come, next {fmt(ahead[0].day)} "
+                        f"{ahead[0].title}" + (" (not in the brief)" if s.quiet else ""))
         elif s.dates:
             rows.append(f"• {s.name}: all dates have passed")
     if not rows:
-        return "I have no saved dates. Share a calendar file (.ics) with me to add some."
+        return "I have no saved dates. Share a calendar file (.ics) or PDF with me to add some."
     more = [f"… and {len(rows) - MAX_LISTED} more"] if len(rows) > MAX_LISTED else []
     return "\n".join(["Saved dates:", *rows[:MAX_LISTED], *more,
                       '"forget dates <name>" removes a set.'])
@@ -426,13 +481,16 @@ async def forget(name: str, msg: InboundMessage, gw: Gateway, settings: Settings
     found = _find([s for s in await load(gw, settings) if s.dates], _slug(name))
     if not found:
         return f'I have no saved dates called "{name}". "dates" lists them.'
+    if reserved(found.name):
+        return (f"{found.page.removesuffix('.md')} has dates from many documents. Please delete "
+                "the lines you don't want there.")
     source = json.dumps(found.source or found.name, ensure_ascii=False)
     await gw.wiki_write(found.page,
                         f"---\ntype: dates\nsource: {source}\n---\n\n# {found.name}\n\n"
                         f"{todo_mod.one_line(msg.sender, 40)} removed these dates on "
                         f"{today.isoformat()}. They are still in this page's history.\n",
                         f"Remove dates: {found.name}")
-    return f"Removed {_count(len(found.dates))} from {found.page.removesuffix('.md')}."
+    return f"Removed {count(len(found.dates))} from {found.page.removesuffix('.md')}."
 
 
 # --- using the dates ----------------------------------------------------------------------
@@ -440,7 +498,8 @@ async def forget(name: str, msg: InboundMessage, gw: Gateway, settings: Settings
 
 def for_question(sets: list[DateSet], terms: list[str], today: date) -> list[str]:
     """The coming dates by title: many for what the question names, the next few for the rest."""
-    rows: list[tuple[bool, str]] = []
+    quiet = {s.name for s in sets if s.quiet}
+    rows: list[tuple[tuple[bool, bool], str]] = []
     ahead = [d for d in all_dates(sets) if d.last >= today]
     for title, ds in _by_title(ahead).items():
         named = f"{title} {ds[0].group}".casefold()
@@ -448,11 +507,11 @@ def for_question(sets: list[DateSet], terms: list[str], today: date) -> list[str
         # German compounds: "Papier" is asked for as "Papierabfuhr" and the other way round.
         hit = any(t in named or any(w in t for w in words) for t in terms)
         shown = ds[:30 if hit else 3]
-        text = ", ".join(_fmt(d.day) + (f" to {_fmt(d.last)}" if d.last > d.day else "")
+        text = ", ".join(fmt(d.day) + (f" to {fmt(d.last)}" if d.last > d.day else "")
                          + (f" {d.at:%H:%M}" if d.at else "") for d in shown)
         if len(ds) > len(shown):
-            text += f" and {len(ds) - len(shown)} more until {_fmt(ds[-1].day)}"
-        rows.append((not hit, f"{title} [{ds[0].group}]: {text}"))
+            text += f" and {len(ds) - len(shown)} more until {fmt(ds[-1].day)}"
+        rows.append(((not hit, ds[0].group in quiet), f"{title} [{ds[0].group}]: {text}"))
     return [line for _, line in sorted(rows, key=lambda r: r[0])[:40]]
 
 

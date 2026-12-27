@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import io
 import logging
 import socket
 import sys
@@ -9,8 +10,10 @@ import time
 from datetime import date, datetime
 
 import httpx
+from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel
 
+from . import ocr
 from .brief import compose, deliver
 from .gateway_client import Gateway
 from .llm import Llm, LlmError
@@ -66,8 +69,17 @@ class _Appointment(BaseModel):
     date: date
 
 
+def _test_page(text: str) -> bytes:
+    image = Image.new("RGB", (900, 300), "white")
+    ImageDraw.Draw(image).text((40, 100), text, "black", ImageFont.load_default(size=60))
+    out = io.BytesIO()
+    image.save(out, "JPEG")
+    return out.getvalue()
+
+
 async def check_model(settings: Settings, gw: Gateway) -> int:
-    """Ask the model for text and for JSON, the way the brain does, with invented content."""
+    """Ask the model for text and for JSON, and the image model to read a picture, the way the brain
+    does, with invented content."""
     llm = Llm(gw, settings.model, settings.reasoning, settings.think_tokens)
     print(f"model {settings.model}, BRAIN_REASONING={settings.reasoning or '(empty)'}")
 
@@ -84,8 +96,22 @@ async def check_model(settings: Settings, gw: Gateway) -> int:
             raise LlmError(f"read the wrong date: {got.date}")
         return f"{got.title}, {got.date}"
 
+    async def seeing() -> str:
+        # The date is only in the picture, so a model that can't see can't get it right.
+        got = " ".join((await ocr.read([_test_page("Zahnarzt 23. Juni 2028")], llm, settings)
+                        ).split())
+        if "23. Juni 2028" not in got:
+            raise LlmError(f"read the wrong text: {got[:100]!r}. Can this model see pictures?")
+        return got[:100]
+
+    checks = [("text", text), ("JSON", structured)]
+    if settings.image_model:
+        print(f"model for pictures {settings.image_model}")
+        checks.append(("pictures", seeing))
+    else:
+        print("skip  pictures: BRAIN_IMAGE_MODEL is not set, so photos and scans are not read")
     ok = True
-    for label, ask in [("text", text), ("JSON", structured)]:
+    for label, ask in checks:
         start = time.monotonic()
         try:
             answer = await ask()
@@ -117,7 +143,7 @@ def main() -> None:
     b.add_argument("--send", action="store_true", help="also send it and save it to the wiki")
     b.add_argument("--date", type=date.fromisoformat, default=None)
     sub.add_parser("check-isolation", help="check the brain reaches only the gateway")
-    sub.add_parser("check-model", help="ask the model two test questions, without family data")
+    sub.add_parser("check-model", help="ask the models a few test questions, without family data")
     args = parser.parse_args()
     settings = Settings.from_env()
     if args.cmd == "run":

@@ -181,7 +181,7 @@ def render(facts: Facts, tz: ZoneInfo, days: int = 2) -> str:
     """The facts as plain text: the model's input and the wiki page's record."""
     lines: list[str] = []
     by_day = events_by_day(facts.events, tz)
-    saved = dates_mod.all_dates(facts.date_sets)
+    saved = dates_mod.all_dates([s for s in facts.date_sets if not s.quiet])
     for i in range(days):
         d = facts.day + timedelta(days=i)
         label = "Today" if i == 0 else ("Tomorrow" if i == 1 else d.strftime("%A"))

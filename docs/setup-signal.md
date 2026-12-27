@@ -105,7 +105,47 @@ dates are forgotten after a day.
 - Repeating dates are saved about 18 months ahead, at most 500 dates per file.
 - Descriptions and guest lists in the file are not kept, only title, time and place.
 
-Other files (photos, PDFs) are not read.
+Other files, such as Word documents, are not read.
+
+## Todos and dates in PDFs, photos and web pages
+
+Share a PDF (a letter from school, say), a photo of a letter or a link to a web page and ask for it: `Brain, check this
+for todos and dates`. You can also share it first and ask later the same day (`Brain, check the PDF
+for deadlines`). In a private chat, sharing it is enough. The brain answers with a numbered list.
+
+| Answer | What is kept |
+|---|---|
+| `save all`, `note them`, or yes | everything |
+| `save 1 3`, `save all but 2` | those numbers |
+| `save todos`, `save dates` | one kind |
+| `save with reminders` | everything, and a message in the group at 18:00 the evening before each date |
+| `discard` | nothing |
+
+- German works too (`alle speichern`, `speichere 1 und 3`, `notiere die Termine`, `verwerfen`).
+- Todos go to `Todos/Family`. One with a due date is posted in the group on that day, like any
+  other.
+- Dates go to one of two pages in the brain's wiki, never into a calendar:
+
+  | In the list | Page | For | In the brief |
+  |---|---|---|---|
+  | 📅 | `Notes/Dates/Important` | fixed or important dates, such as school events | yes |
+  | 💡 | `Notes/Dates/Optional` | things you might go to, such as a fair or a show | no, only when you ask |
+
+  The brain suggests which it is. Say it yourself when you share (`Brain, keep this as
+  important`, `Brain, keep this as optional`) or when you answer (`save 1 as important and 2 as
+  optional`). In German, use `wichtig` and `optional`. Each date keeps the link or the name of the letter it is from.
+- `brief: no` at the top of any page in `Notes/Dates/` keeps its dates out of the brief.
+- Only the person who asked can answer. An unanswered list is forgotten after a day.
+- The model makes the list, so compare it with the letter before you rely on it. With a hosted
+  model, the provider sees the text of the letter or page.
+- Photos and scanned PDFs (pictures of paper, without text) need a model that can see pictures:
+  set `BRAIN_IMAGE_MODEL` (see [setup-server.md](setup-server.md)). Several photos in one message
+  are read as the pages of one letter. JPEG, PNG and WebP work.
+- Photos in the group are never read, or sent to the model, unless someone asks for it.
+- Of long documents, only the first 20,000 characters are read, or the first 8 pages of a scan.
+- Web pages are opened without any login or JavaScript, and only on public addresses. Links to your
+  own network, or to the machine your calendars, files and wiki run on, are refused. To turn web
+  pages off, set `read_links: false` under `signal` in `access.yaml`.
 
 ## Private chats
 

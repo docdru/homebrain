@@ -2,13 +2,14 @@
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query, Response
 from homebrain_contracts import (
     Birthdays,
     Capabilities,
@@ -21,6 +22,7 @@ from homebrain_contracts import (
     KnownItems,
     OutboundMessage,
     SharedDates,
+    SharedText,
     ShoppingList,
     WikiAppend,
     WikiHit,
@@ -39,6 +41,7 @@ from .connectors.contacts import ContactsConnector
 from .connectors.seafile import FilePathRefused, FilesError, SeafileConnector
 from .connectors.shopping import ShoppingConnector, ShoppingError, ShoppingLoginError
 from .connectors.signal import SendRefused, SignalConnector
+from .connectors.weblink import LinkReader, LinkRefused
 from .connectors.wiki import PathRefused, WikiConnector, WikiError, WikiLoginError
 
 log = logging.getLogger(__name__)
@@ -63,7 +66,8 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
     files = SeafileConnector(config, secrets, transport) if config.files else None
     shopping = (ShoppingConnector(config.shopping, secrets, transport)
                 if config.shopping else None)
-    signal = (SignalConnector(config.signal, data_dir / "signal", audit, transport)
+    signal = (SignalConnector(config.signal, data_dir / "signal", audit, transport,
+                              LinkReader(config, transport))
               if config.signal else None)
 
     llm_headers = ({"Authorization": f"Bearer {secrets.api_key(config.llm.credential)}"}
@@ -396,6 +400,47 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         audit.record(action, True, id=message_id, count=len(found.dates),
                      unreadable=found.unreadable)
         return found
+
+    async def shared[T](action: str, message_id: int, read: Callable[[], Awaitable[T]]) -> T:
+        """Run a read of something attached to or linked in a message in the inbox."""
+        if signal is None:
+            raise deny(action, 404, "no messaging configured")
+        try:
+            found = await read()
+        except signal_files.FileUnavailable as exc:
+            raise deny(action, 404, str(exc), id=message_id) from exc
+        except (signal_files.FileTooLarge, signal_files.NoText, LinkRefused) as exc:
+            raise deny(action, 422, str(exc), id=message_id) from exc
+        except httpx.HTTPError as exc:
+            raise upstream_failed(action, exc) from exc
+        audit.record(action, True, id=message_id)
+        return found
+
+    @app.get("/v1/messages/{message_id}/files/{index}/text")
+    async def file_text(message_id: int, index: int) -> SharedText:
+        """The text of a PDF attached to a message."""
+        return await shared("messages.file_text", message_id,
+                            lambda: signal.file_text(message_id, index))
+
+    @app.get("/v1/messages/{message_id}/links/{index}/text")
+    async def link_text(message_id: int, index: int) -> SharedText:
+        """The text of a public web page or PDF linked in a message."""
+        return await shared("messages.link_text", message_id,
+                            lambda: signal.link_text(message_id, index))
+
+    @app.get("/v1/messages/{message_id}/files/{index}/content")
+    async def file_content(message_id: int, index: int) -> Response:
+        """A picture or PDF attached to a message, unopened."""
+        data = await shared("messages.file_content", message_id,
+                            lambda: signal.file_content(message_id, index))
+        return Response(data, media_type="application/octet-stream")
+
+    @app.get("/v1/messages/{message_id}/links/{index}/content")
+    async def link_content(message_id: int, index: int) -> Response:
+        """A public PDF linked in a message, unopened."""
+        data = await shared("messages.link_content", message_id,
+                            lambda: signal.link_content(message_id, index))
+        return Response(data, media_type="application/octet-stream")
 
     @app.post("/v1/messages")
     async def send(body: OutboundMessage) -> dict[str, str]:

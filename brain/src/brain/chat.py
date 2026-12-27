@@ -20,6 +20,7 @@ from . import (
     conventions,
     dates,
     pagelookup,
+    papers,
     people,
     reminders,
     shared_todos,
@@ -46,6 +47,10 @@ HELP = """I understand:
 • birthdays (or geburtstage) to list the next birthdays from the contacts
 • a calendar file (.ics) you share with me: I show its dates and keep them in my wiki if you
   answer save dates (or termine speichern)
+• a PDF, a photo of a letter or a link to a web page, with "{name}, check this for todos and
+  dates" (in a private chat, just share it): I list what I find and note it if you answer
+  save all, or save 1 3. Say "keep it as optional" for things you might go to: I leave those
+  out of the brief, and "keep it as important" for the others
 • dates (or termine) to list the saved dates, forget dates <name> to remove a set
 • shopping list (or einkaufsliste) to see what is still to buy
 • brief to get today's brief again
@@ -241,17 +246,34 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
     cmd = parse(msg.text, settings.name, private=not msg.in_group or msg.to_brain == "reply",
                 named=msg.to_brain == "mention")
     now = datetime.now(settings.tz)
+    shared = papers.note(store, msg, now)
     # "save dates" with the file itself still shows the dates first.
-    if msg.files and (cmd is None or cmd.kind in {"question", "savedates"}):
-        if any(f.calendar for f in msg.files):
+    if (msg.files or shared) and (cmd is None or cmd.kind in {"question", "savedates"}):
+        # PDFs, photos and links in the group are often for the others; read them only when
+        # asked to.
+        wanted = cmd is not None or not msg.in_group or (
+            audience.answers_all(store) and papers.asks(msg.text, shared) and not msg.to_members)
+        if not wanted:
+            shared = []
+        elif await _names_a_page(msg.text, shared, gw):
+            shared = [s for s in shared if not s.link]
+        calendars = any(f.calendar for f in msg.files)
+        if calendars or shared:
             await gw.seen(msg.id)
-            return await dates.offer(msg, gw, settings, store, now)
-        # Photos in the group are the family's own; only answer when spoken to.
-        return dates.ONLY_CALENDARS if cmd or not msg.in_group else None
+            parts = [await dates.offer(msg, gw, settings, store, now)] if calendars else []
+            if shared:
+                parts.append(await papers.read(shared, cmd.text if cmd else msg.text, msg, gw,
+                                               llm, settings, store, now))
+            return "\n\n".join(parts)
+        if msg.files:
+            # Photos in the group are the family's own; only answer when spoken to.
+            return dates.NOT_READABLE if cmd or not msg.in_group else None
     # Nobody said it is for the brain, but the family wants answers anyway.
     overheard = cmd is None and msg.in_group and bool(msg.text) and audience.answers_all(store)
     if overheard:
         cmd = Command("question", msg.text)
+    if (done := await _about_papers(cmd, overheard, msg, gw, llm, settings, store, now)):
+        return done
     if cmd is None:
         return None
     if cmd.kind == "question" and (pending := dates.offers(store, msg, now)):
@@ -277,6 +299,53 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
     if any(f.calendar for f in msg.files):  # a command with a calendar file attached: do both
         reply = f"{reply}\n\n{await dates.offer(msg, gw, settings, store, now)}"
     return reply
+
+
+async def _names_a_page(text: str, shared: list[papers.Shared], gw: Gateway) -> bool:
+    """True if the link leads to a page in one of the family's wikis, which a question can use."""
+    if not any(s.link for s in shared):
+        return False
+    try:
+        readable = (await gw.capabilities()).shared_wikis
+    except Exception:  # noqa: BLE001
+        readable = []
+    return bool(await pagelookup.find(gw, " ".join(pagelookup.URL.findall(text)), readable))
+
+
+async def _about_papers(cmd: Command | None, overheard: bool, msg: InboundMessage, gw: Gateway,
+                        llm: Llm, settings: Settings, store: Store, now: datetime) -> str | None:
+    """Answers to a list from a PDF or web page ("save 1 3", "yes"), and "check the PDF" some
+    time after it was shared. None if the message is about something else."""
+    waiting = papers.pending(store, msg, now)
+    calendars = dates.offers(store, msg, now)
+    if cmd and cmd.kind in {"savedates", "discarddates"}:
+        # These words are for calendar files first.
+        if not waiting or calendars:
+            return None
+        await gw.seen(msg.id)
+        if cmd.kind == "discarddates":
+            return papers.discard(msg, store)
+        return await papers.save(papers.Choice(save=True, todos=False), msg, gw, settings, store,
+                                 now, name=cmd.text)
+    if cmd and cmd.kind != "question":
+        return None
+    text = cmd.text if cmd else msg.text
+    addressed = cmd is not None and not overheard
+    chosen = papers.choice(text)
+    if chosen and papers.applies(chosen, waiting, addressed, overheard, msg, now):
+        await gw.seen(msg.id)
+        reply = (await papers.save(chosen, msg, gw, settings, store, now) if chosen.save
+                 else papers.discard(msg, store))
+        if chosen.plain and calendars:  # one yes for everything that was asked
+            reply += "\n" + (await dates.save("", msg, gw, settings, store, now) if chosen.save
+                             else dates.discard(msg, store, now))
+        return reply
+    # A reply to the message with the PDF is also "to" whoever shared it.
+    if cmd and (addressed or not msg.to_members) and (
+            found := papers.meant(text, store, msg, now)):
+        await gw.seen(msg.id)
+        return await papers.read(found, text, msg, gw, llm, settings, store, now)
+    return None
 
 
 async def _overheard(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
@@ -429,8 +498,10 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
     asked_before = " ".join(t["text"] for t in history if t["who"] != "you")
     saved_terms = wikisearch.terms(cmd.text) + wikisearch.terms(asked_before)
     if saved := dates.for_question(facts.date_sets, saved_terms, now.date()):
-        context += ("\n\nComing dates from calendar files the family shared (complete unless a "
-                    "line says how many more there are):\n"
+        context += ("\n\nComing dates from files and pages the family shared (complete unless a "
+                    "line says how many more there are). Those marked "
+                    f"[{dates.OPTIONAL}] are only ideas for things to go to: nothing is planned, "
+                    "so say that when you mention one:\n"
                     + "\n".join(f"- {line}" for line in saved))
     if overheard and (chatter := audience.recent(store, now)):
         context += ("\n\nRecent messages between family members (to see who is talking to whom):"
