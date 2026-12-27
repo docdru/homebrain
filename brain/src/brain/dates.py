@@ -16,13 +16,16 @@ model never sees the file.
 Dates from documents and web pages (papers.py) go to one of two pages there: Important, or
 Optional for things the family might want to go to. The second one has "brief: no" at its top, which
 works on any page here: its dates stay out of the brief and only come up in answers.
+
+A list someone pastes, or a document, can also become a set of its own (datelists.py). There the
+model copies the dates out of the text; from then on it is the same as a set from a file.
 """
 
 import hashlib
 import json
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from pathlib import PurePosixPath
 
@@ -43,6 +46,8 @@ OPTIONAL = "Optional"
 OFFER_PREFIX = "dates-offer:"
 OFFER_HOURS = 24
 MAX_PAGES = 50
+# "save with reminders" posts a date in the group at this time the day before.
+REMIND_AT = time(18, 0)
 MAX_TITLES_SHOWN = 12
 MAX_LISTED = 20
 MAX_POSTED_AT_ONCE = 20
@@ -136,6 +141,8 @@ class Offer(BaseModel):
     name: str
     source: str
     lines: list[str]
+    # What the dates are from, if not a calendar file.
+    origin: str = ""
 
 
 # --- lines and pages ----------------------------------------------------------------------
@@ -352,6 +359,36 @@ async def offer(msg: InboundMessage, gw: Gateway, settings: Settings, store: Sto
     return "\n\n".join(parts)
 
 
+async def offer_list(name: str, label: str, origin: str, dates: list[Saved], shown: list[str],
+                     notes: list[str], msg: InboundMessage, gw: Gateway, settings: Settings,
+                     store: Store, now: datetime) -> str:
+    """The same for dates from a pasted list or a document, which become the set `name`."""
+    source = _slug(name)
+    existing = _find(await load(gw, settings), source, source)
+    item = Offer(t=now.timestamp(), file=label, source=source, origin=origin,
+                 name=existing.name if existing else source, lines=[d.line for d in dates])
+    pending = [o for o in offers(store, msg, now) if o.source != source] + [item]
+    _set_offers(store, _key(msg), pending)
+    out = [f"{item.name}: {count(len(dates))} from {label}.", *shown, *notes]
+    if existing and existing.dates:
+        out.append(_compared(existing, item, now.date(), "list"))
+    if len(pending) == 1:
+        ask = (f'Shall I keep them as "{item.name}", for the whole family? Answer "save dates", '
+               '"save dates as <name>" for another name, ')
+    else:
+        ask = (f"Shall I keep them, and the dates from before ({len(pending)} sets)? Answer "
+               '"save dates", ')
+    return "\n".join(out) + (
+        f'\n\n{ask}"save with reminders" to also get a message the evening before each date, or '
+        '"discard dates".')
+
+
+def _compared(existing: DateSet, item: Offer, today: date, what: str) -> str:
+    _, new, gone, kept = _merge(existing, item, today)
+    return (f"I already have {existing.name}: {new} new, {gone} no longer in the {what} "
+            f"(I'd remove them), {count(kept, 'other stays', 'others stay')}.")
+
+
 def _source(file: str, found: SharedDates, dates: list[Saved]) -> str:
     """A steady name for the set: the calendar's own or the file's. A file about one thing is
     named after it, because phones export single events under names like "Calendar"."""
@@ -380,20 +417,19 @@ def _describe(item: Offer, dates: list[Saved], found: SharedDates, existing: Dat
         out.append(f"The file goes on after {fmt(found.until)}. I only take the dates up to "
                    "then; share it again later for the rest.")
     if existing and existing.dates:
-        _, new, gone, kept = _merge(existing, item, today)
-        out.append(f"I already have {existing.name}: {new} new, {gone} no longer in the file "
-                   f"(I'd remove them), {count(kept, 'other stays', 'others stay')}.")
+        out.append(_compared(existing, item, today, "file"))
     return "\n".join(out)
 
 
 async def save(name: str, msg: InboundMessage, gw: Gateway, settings: Settings, store: Store,
-               now: datetime) -> str:
+               now: datetime, remind: bool = False) -> str:
+    """`remind`: also post each date in the group the evening before."""
     pending = offers(store, msg, now)
     if not pending:
         return ("I have no dates from you waiting. Share a calendar file (.ics) or PDF first; "
                 "I keep what's in it for a day until you answer.")
     if name and len(pending) > 1:
-        return (f'You shared {len(pending)} files, so I can\'t give them one name. Answer '
+        return (f'You shared {len(pending)} sets of dates, so I can\'t give them one name. Answer '
                 '"save dates" or "discard dates".')
     if name and reserved(name):
         return (f'"{name}" is my page for dates from letters and web pages. Please choose another '
@@ -401,13 +437,19 @@ async def save(name: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
     done = []
     while pending:
         item = pending[0]
+        if remind:
+            item = item.model_copy(update={"lines": [
+                (d if d.reminders else replace(d, reminders=evening_before(d.day, now))).line
+                for ln in item.lines if (d := _parse_line(ln, ""))]})
         sets = await load(gw, settings)
         existing = _find(sets, _slug(name)) if name else _find(sets, item.name, item.source)
         title = existing.name if existing else _slug(name or item.name)
         page = existing.page if existing else f"{settings.dates_prefix}{title}.md"
         lines, new, gone, kept = _merge(existing, item, now.date())
+        intro = (f"From {item.origin} {todo_mod.one_line(msg.sender, 40)} shared in Signal on "
+                 f"{now.date().isoformat()}." if item.origin else "")
         await gw.wiki_write(page, _page_text(existing, title, item.source, msg.sender, now.date(),
-                                       lines),
+                                       lines, intro),
                             f"Dates from {msg.sender}")
         # One by one, so a failure later doesn't ask about the saved ones again.
         pending = pending[1:]
@@ -418,6 +460,12 @@ async def save(name: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
         else:
             done.append(f"Saved {count(len(lines))} in {where}.")
     return "\n".join(done) + '\n"dates" lists what I have.'
+
+
+def evening_before(day: date, now: datetime) -> tuple[datetime, ...]:
+    """When to remind of a date, unless that has passed."""
+    when = datetime.combine(day - timedelta(days=1), REMIND_AT)
+    return (when,) if when > now.replace(tzinfo=None) else ()
 
 
 def _same(d: Saved) -> tuple[date, time | None, str]:

@@ -6,6 +6,9 @@ say, no code or setup details, one line each, no names or other private details.
 day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
 ## 2026-12-27
+- Ask me to keep a list of dates under its own name: write "make a dates file called Swimming club:" with the list below it in the same message, or "make a dates file from this PDF" (or photo, or link). I show the dates first; "save dates" keeps them as a set, like a calendar file, and "save with reminders" also posts a message the evening before each one.
+- When you ask me to note or save something in words I don't act on, I tell you what to write instead of saying I can't.
+- "note: …" now keeps long notes whole, with their line breaks. If the note is a list of dates, I also show the dates, and "save dates" keeps them as a set.
 - Share a PDF, a photo of a letter or a link to a web page and ask me to check it for todos and dates. I list what I find; answer "save all", or "save 1 3" for only some, and I note them. "save with reminders" also posts a message the evening before each date.
 - Dates from letters and web pages are important or optional: "keep this as important" for fixed ones, which are in the brief, and "keep this as optional" for things you might go to, which I only bring up when you ask. If you don't say, I suggest one.
 - I can read the shopping app: write "shopping list" to see what is still to buy, or ask me what we need at a store, whether there is still milk at home or where something is cheapest. I can't change the list; you do that in the app.

@@ -209,6 +209,8 @@ def test_inbox_keeps_only_family_messages(api):
     assert signal.accept(envelope("+10000000001", "hi", group="other")) is None
     direct = signal.accept(envelope("+10000000001", "hi", group=None))
     assert direct and direct.in_group is False and direct.sender == "Alex"
+    long = signal.accept(envelope("+10000000001", "x" * 30_000, group=None))
+    assert long.truncated and len(long.text) == 20_000 and not direct.truncated
     msg = signal.accept(envelope("+10000000001", "todo: milk"))
     assert msg and msg.sender == "Alex"
     inbox = api.get("/v1/messages/inbox", params={"after": msg.id - 1}).json()["messages"]
