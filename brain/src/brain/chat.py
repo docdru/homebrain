@@ -48,8 +48,8 @@ HELP = """I understand:
   answer save dates (or termine speichern)
 • a PDF, a photo of a letter or a link to a web page, with "{name}, check this for todos and
   dates" (in a private chat, just share it): I list what I find and note it if you answer
-  save all, or save 1 3. Say "keep it just in case" for things you might go to: I leave those
-  out of the brief, and "add it to the event calendar" for the others
+  save all, or save 1 3. Say "keep it as optional" for things you might go to: I leave those
+  out of the brief, and "keep it as important" for the others
 • dates (or termine) to list the saved dates, forget dates <name> to remove a set
 • brief to get today's brief again
 • answer all (or antworte immer) and I answer in the group without my name, except when you
@@ -493,8 +493,8 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
     if saved := dates.for_question(facts.date_sets, saved_terms, now.date()):
         context += ("\n\nComing dates from files and pages the family shared (complete unless a "
                     "line says how many more there are). Those marked "
-                    f"[{dates.IDEAS}] are only ideas for things to go to: nothing is planned, so "
-                    "say that when you mention one:\n"
+                    f"[{dates.OPTIONAL}] are only ideas for things to go to: nothing is planned, "
+                    "so say that when you mention one:\n"
                     + "\n".join(f"- {line}" for line in saved))
     if overheard and (chatter := audience.recent(store, now)):
         context += ("\n\nRecent messages between family members (to see who is talking to whom):"

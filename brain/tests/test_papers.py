@@ -19,8 +19,8 @@ NOW = datetime.now(TZ)
 TODAY = NOW.date()
 URL = "https://school.example.org/camp"
 TODOS = "Todos/Family.md"
-EVENTS = "Notes/Dates/Events.md"
-IDEAS = "Notes/Dates/Just in case.md"
+IMPORTANT = "Notes/Dates/Important.md"
+OPTIONAL = "Notes/Dates/Optional.md"
 FROM = "(School letter camp)"
 
 
@@ -38,8 +38,8 @@ def found(*items: dict, title: str = "School letter camp") -> str:
 
 
 LETTER = found(item("todo", "Return the form", day(10)),
-               item("date", "Camp", day(40), end_date=day(44)),
-               item("date", "Parents' evening", day(20), time="19:30", end_time="21:00"),
+               item("important", "Camp", day(40), end_date=day(44)),
+               item("important", "Parents' evening", day(20), time="19:30", end_time="21:00"),
                item("todo", "Label the clothes"))
 
 
@@ -81,11 +81,11 @@ async def test_listed_first_and_saved_only_after_a_yes(fake, say, letter, group)
     assert fake.pages == before and fake.seen == [1]
     assert await say(msg("save all", group=True, sender="Sam")) is None  # not Sam's list
     reply = await say(msg("Brain, please note them", group=group))
-    assert reply == f"Saved 2 todos in Todos/Family and 2 dates in {EVENTS[:-3]}."
+    assert reply == f"Saved 2 todos in Todos/Family and 2 dates in {IMPORTANT[:-3]}."
     assert bullets(fake, TODOS)[-2:] == [
         f"- [ ] Return the form (School letter camp) due: {day(10)}",
         "- [ ] Label the clothes (School letter camp)"]
-    assert bullets(fake, EVENTS) == [f"- {day(20)} 19:30-21:00: Parents' evening {FROM}",
+    assert bullets(fake, IMPORTANT) == [f"- {day(20)} 19:30-21:00: Parents' evening {FROM}",
                                      f"- {day(40)} to {day(44)}: Camp {FROM}"]
 
 
@@ -106,15 +106,15 @@ async def test_choosing_some_and_the_rest_later(fake, say, letter):
     assert "1 date in" in await say("speichere die Termine außer 2")
     # A second choice adds to the page and removes nothing.
     assert "1 date in" in await say("save dates")
-    assert len(bullets(fake, EVENTS)) == 2
+    assert len(bullets(fake, IMPORTANT)) == 2
     assert "1 todo in" in await say("save todos")
 
 
 async def test_reminders_are_the_evening_before(fake, say, letter):
     await say(msg(files=("letter.pdf",)))
     await say("save with reminders")
-    assert bullets(fake, EVENTS)[0].endswith(f"(remind: {day(19)} 18:00)")
-    assert dates.parse_page(EVENTS, fake.pages[EVENTS]).dates[0].reminders
+    assert bullets(fake, IMPORTANT)[0].endswith(f"(remind: {day(19)} 18:00)")
+    assert dates.parse_page(IMPORTANT, fake.pages[IMPORTANT]).dates[0].reminders
 
 
 async def test_reading_and_saving_again_makes_no_doubles(fake, say, letter):
@@ -123,10 +123,10 @@ async def test_reading_and_saving_again_makes_no_doubles(fake, say, letter):
         await say(msg(files=("letter.pdf",)))
         reply = await say("yes")
     assert "2 todos were already on the list" in reply
-    assert fake.pages[TODOS].count("Return the form") == 1 and len(bullets(fake, EVENTS)) == 2
+    assert fake.pages[TODOS].count("Return the form") == 1 and len(bullets(fake, IMPORTANT)) == 2
 
 
-FAIR = found(item("idea", "Medieval fair", day(3)), item("date", "School fair", day(3)),
+FAIR = found(item("optional", "Medieval fair", day(3)), item("important", "School fair", day(3)),
              item("todo", "Buy tickets", day(1)), title="Town news")
 
 
@@ -139,31 +139,33 @@ def news(fake):
 async def test_ideas_have_their_own_page_and_stay_out_of_the_brief(fake, say, news, gw, llm,
                                                                    settings, store):
     reply = await say(msg(URL))
-    assert "1. 💡" in reply and "Medieval fair (just in case)" in reply and "2. 📅" in reply
-    assert '"save 1 as event"' in reply
-    assert "1 date in Notes/Dates/Events and 1 date in Notes/Dates/Just in case" in (
+    assert "1. 💡" in reply and "Medieval fair (optional)" in reply and "2. 📅" in reply
+    assert '"save 1 as important"' in reply
+    assert "1 date in Notes/Dates/Important and 1 date in Notes/Dates/Optional" in (
         await say("save all"))
     # The address stays with it, to read more later.
-    assert bullets(fake, IDEAS) == [f"- {day(3)}: Medieval fair ({URL})"]
-    assert bullets(fake, EVENTS) == [f"- {day(3)}: School fair ({URL})"]
+    assert bullets(fake, OPTIONAL) == [f"- {day(3)}: Medieval fair ({URL})"]
+    assert bullets(fake, IMPORTANT) == [f"- {day(3)}: School fair ({URL})"]
     facts = await gather(gw, llm, settings, store, TODAY + timedelta(days=3))
     assert "School fair" in (text := render(facts, TZ)) and "Medieval" not in text
     fake.llm_calls.clear()
     fake.llm_replies = ["The medieval fair, maybe."]
     await say("what could we do next weekend?")
     prompt = fake.llm_calls[0]["messages"][1]["content"]
-    assert f"Medieval fair ({URL}) [Just in case]: " in prompt.split("Coming dates")[1]
-    assert "Just in case: 1 date to come" in (listed := await say("dates"))
+    assert f"Medieval fair ({URL}) [Optional]: " in prompt.split("Coming dates")[1]
+    assert "Optional: 1 date to come" in (listed := await say("dates"))
     assert listed.count("(not in the brief)") == 1
 
 
 @pytest.mark.parametrize("words,ideas", [
     ("Brain, keep this just in case", 2), ("Brain, add this to the event calendar", 0),
     ("Brain, merk dir das für alle Fälle", 2), ("Brain, trag das in den Kalender ein", 0),
+    ("Brain, keep this as optional", 2), ("Brain, das ist wichtig", 0),
+    ("Brain, this is required", 0), ("Brain, check this for important dates", 1),
     ("Brain, check this for dates", 1)])
 async def test_the_family_says_where_while_sharing(say, news, words, ideas):
     reply = await say(msg(f"{words}: {URL}", group=True))
-    assert reply.count("(just in case)") == ideas and "3. ☐ Buy tickets" in reply
+    assert reply.count("(optional)") == ideas and "3. ☐ Buy tickets" in reply
 
 
 async def test_saying_it_after_sharing(say, news):
@@ -176,11 +178,14 @@ async def test_saying_it_after_sharing(say, news):
     ("save the events", ["School"], []), ("speichere nur die Ideen", [], ["Medieval"]),
     ("save 1 as event and 2 in case", ["Medieval"], ["School"]), ("save dates", ["School"],
                                                                   ["Medieval"]),
-    ("save 3 to the calendar", ["Buy"], [])])
+    ("save 3 to the calendar", ["Buy"], []), ("save the optional ones", [], ["Medieval"]),
+    ("save 1 as important and 2 as optional", ["Medieval"], ["School"]),
+    ("speichere alle als wichtig", ["Medieval", "School"], []),
+    ("1 als Pflicht speichern", ["Medieval"], [])])
 async def test_changing_the_place_in_the_answer(fake, say, news, answer, events, ideas):
     await say(msg(URL))
     await say(answer)
-    for page, want in ((EVENTS, events), (IDEAS, ideas)):
+    for page, want in ((IMPORTANT, events), (OPTIONAL, ideas)):
         lines = bullets(fake, page) if page in fake.pages else []
         assert sorted(ln.split(": ")[1].split()[0] for ln in lines) == want
 
@@ -188,31 +193,34 @@ async def test_changing_the_place_in_the_answer(fake, say, news, answer, events,
 async def test_reminders_for_an_idea_only_by_number(fake, say, news):
     await say(msg(URL))
     await say("save all with reminders")
-    assert "(remind: " in bullets(fake, EVENTS)[0] and "(remind: " not in bullets(fake, IDEAS)[0]
+    assert "(remind: " in bullets(fake, IMPORTANT)[0]
+    assert "(remind: " not in bullets(fake, OPTIONAL)[0]
     fake.llm_replies = [FAIR]
     await say(msg(URL))
     await say("save 1 with reminder")
-    [line] = bullets(fake, IDEAS)
+    [line] = bullets(fake, OPTIONAL)
     assert line.endswith(f"({URL}) (remind: {day(2)} 18:00)")
 
 
 async def test_a_calendar_file_cannot_take_over_these_pages(fake, say):
-    fake.pages[EVENTS] = f"# Events\n- {day(5)}: Camp\n"
-    fake.shared_dates[1, 0] = {"name": "Events", "first": day(1), "dates": [
+    fake.pages[IMPORTANT] = f"# Important\n- {day(5)}: Camp\n"
+    fake.shared_dates[1, 0] = {"name": "Important", "first": day(1), "dates": [
         {"title": t, "start": day(n)} for n, t in ((1, "Paper"), (9, "Glass"))]}
     await say(msg(files=("x.ics",)))
-    assert "choose another name" in await say("save dates as just in case")
-    assert "Notes/Dates/Events calendar" in await say("save dates")
-    assert "delete the lines" in await say("forget dates Events")
-    assert bullets(fake, EVENTS) == [f"- {day(5)}: Camp"]
+    assert "choose another name" in await say("save dates as optional")
+    assert "Notes/Dates/Important calendar" in await say("save dates")
+    assert "delete the lines" in await say("forget dates Important")
+    assert bullets(fake, IMPORTANT) == [f"- {day(5)}: Camp"]
 
 
 @pytest.mark.parametrize("text,want", [
+    ("keep it as optional", True), ("it's important", False), ("mark this optional", True),
+    ("any optional courses?", None), ("important dates?", None),
     ("keep it just in case", True), ("check this in case I missed a date", None),
     ("add it to the event calendar", False), ("check this for events", None),
     ("als Idee, nicht als Termin", None), ("save these as events", False)])
-def test_as_idea(text, want):
-    assert papers.as_idea(text) is want
+def test_as_optional(text, want):
+    assert papers.as_optional(text) is want
 
 
 async def test_discard(fake, say, letter):
@@ -280,8 +288,10 @@ async def test_two_documents_share_one_numbering(fake, say, letter):
 
 async def test_code_checks_what_the_model_returns(fake, say, letter):
     fake.llm_replies = [found(
-        item("date", "Over", day(-3)), item("date", "No day"), item("date", "Bad", "2027-02-30"),
-        item("date", "Far", day(2000)), item("todo", "Sign @alex [[x]] → done due: 2027-01-01"),
+        item("important", "Over", day(-3)), item("important", "No day"),
+        item("important", "Bad", "2027-02-30"),
+        item("important", "Far", day(2000)),
+        item("todo", "Sign @alex [[x]] → done due: 2027-01-01"),
         item("todo", "sign alex x - done"),
         *[item("todo", f"Thing {i}") for i in range(30)])]
     reply = await say(msg(files=("letter.pdf",)))

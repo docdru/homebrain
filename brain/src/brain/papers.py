@@ -58,9 +58,9 @@ summary: what the document is, in one short sentence. If the family member asked
 specific, answer that instead, from the document only.
 title: a short name for it, at most 6 words, e.g. "School letter ski camp".
 items: one entry for each thing, the most important first:
-- kind: "todo" for something the family must do (sign, pay, reply, bring, register), "date" for
+- kind: "todo" for something the family must do (sign, pay, reply, bring, register), "important" for
   something that is fixed or matters to this family (school event, day off, meeting,
-  appointment), "idea" for something they could go to if they like (fair, theatre, concert, open
+  appointment), "optional" for something they could go to if they like (fair, theatre, concert, open
   day, optional course). A deadline is a todo. If the family member says which it is, follow that.
 - title: what it is, short but clear on its own, without the date.
 - date: YYYY-MM-DD, the day it happens or is due, or null if the document gives none. If the year
@@ -98,8 +98,8 @@ class Item(BaseModel):
 
     n: int
     todo: bool
-    # Only a date: something the family might go to.
-    idea: bool = False
+    # Only a date: something the family might go to, or not.
+    optional: bool = False
     title: str
     day: date | None = None
     last: date | None = None
@@ -117,8 +117,8 @@ class Item(BaseModel):
                 when += f" {self.at:%H:%M}" + (f"–{self.until:%H:%M}" if self.until else "")
         if self.todo:
             return f"{self.n}. ☐ {self.title}" + (f", due {when}" if when else "")
-        if self.idea:
-            return f"{self.n}. 💡 {when}: {self.title} (just in case)"
+        if self.optional:
+            return f"{self.n}. 💡 {when}: {self.title} (optional)"
         return f"{self.n}. 📅 {when}: {self.title}"
 
 
@@ -216,30 +216,34 @@ _THIS = re.compile(r"\b(?:this|it|that|das|dies|es|ihn)\b"
 
 
 _IN_CASE = r"in case(?!\s+(?:i|we|you|there|it|he|she|they|the)\b)"
-_AS_IDEA = re.compile(rf"\b(?:{_IN_CASE}|for later|keep in mind|as (?:an? )?ideas?|als ideen?|"
+# "it's optional", "keep this as optional", "das ist wichtig"
+_IS = r"(?:as|is|are|it'?s|it’s|als|ist|sind|mark\w*|markier\w*)(?: (?:an?|this|it|das|only|nur))*"
+_AS_OPTIONAL = re.compile(rf"\b(?:{_IS} (?:optional\w*|options?|ideas?|ideen?)|{_IN_CASE}|"
+                      r"for later|keep in mind|"
                       r"für alle fälle|für den fall|im hinterkopf)\b", re.IGNORECASE)
-_AS_EVENT = re.compile(
+_AS_IMPORTANT = re.compile(
+    rf"\b{_IS} (?:important|required|wichtig\w*|pflicht)\b|"
     r"\b(?:add|put|save|note|keep|trag\w*|notier\w*|speicher\w*|schreib\w*|nimm)\b.*"
     r"\b(?:events?|calendar|event-?kalender|kalender|termin(?:e|en)?|veranstaltung(?:en)?)\b|"
     r"\bas (?:an? )?events?\b|\bals (?:termine?|veranstaltung)\b", re.IGNORECASE)
 
 
-def as_idea(request: str) -> bool | None:
-    """Which kind of date the family member says it is: "keep it just in case" (True), "add it to
-    the event calendar" (False), or None if they don't say, or say both."""
-    idea, event = bool(_AS_IDEA.search(request)), bool(_AS_EVENT.search(request))
-    return idea if idea != event else None
+def as_optional(request: str) -> bool | None:
+    """Which kind of date the family member says it is: "keep it as optional" (True), "add it as
+    important" (False), or None if they don't say, or say both."""
+    optional, important = bool(_AS_OPTIONAL.search(request)), bool(_AS_IMPORTANT.search(request))
+    return optional if optional != important else None
 
 
 def asks(text: str, shared: list[Shared]) -> bool:
     """True if a message that comes with these wants them read."""
     only_photos = all(s.photos for s in shared)
-    return bool((_WHAT if only_photos else _LOOK).search(text)) or as_idea(text) is not None
+    return bool((_WHAT if only_photos else _LOOK).search(text)) or as_optional(text) is not None
 
 
 def meant(text: str, store: Store, msg: InboundMessage, now: datetime) -> list[Shared]:
     """What "check the PDF for todos" is about: the newest fitting thing shared in this chat."""
-    placed = as_idea(text) is not None
+    placed = as_optional(text) is not None
     if not (placed or _LOOK.search(text)) or re.search(r"wiki", text, re.IGNORECASE):
         return []
     seen = _seen(store, msg, now)
@@ -286,8 +290,8 @@ def _title(text: str, limit: int = 90) -> str:
 
 
 def check(found: Found, today: date, first: int, limit: int,
-          idea: bool | None = None) -> tuple[list[Item], list[str]]:
-    """The usable entries, numbered from `first`, and what to say about the others. `idea`: what
+          optional: bool | None = None) -> tuple[list[Item], list[str]]:
+    """The usable entries, numbered from `first`, and what to say about the others. `optional`: what
     the family said the dates are."""
     items: list[Item] = []
     seen: set[tuple[bool, str, date | None]] = set()
@@ -317,7 +321,7 @@ def check(found: Found, today: date, first: int, limit: int,
             day, until = last, None
         items.append(Item(
             n=first + len(items), todo=todo, title=title, day=day, last=last, at=at,
-            idea=not todo and (kind == "idea" if idea is None else idea),
+            optional=not todo and (kind == "optional" if optional is None else optional),
             until=until if until and at and until > at else None))
     left_out = []
     if passed:
@@ -448,7 +452,7 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
         papers = [p for p in papers if p.source != source]
         first = max((i.n for p in papers for i in p.items), default=0) + 1
         items, left_out = check(found, now.date(), first, MAX_ITEMS // len(shared),
-                                as_idea(request))
+                                as_optional(request))
         summary = todo_mod.one_line(found.summary, 250 if len(shared) == 1 else 100)
         lines = [f"{s.name}: {summary}" if summary else f"{s.name}:"]
         lines += [i.shown for i in items] or ["I found no todos or coming dates in it."]
@@ -474,8 +478,8 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
                      '"save with reminders" to also get a message the evening before each date, '
                      'or "discard".')
         if days := [i for p in papers for i in p.items if not i.todo]:
-            other = "as event" if days[0].idea else "just in case"
-            parts.append(f'📅 goes to {dates.EVENTS} and into the brief, 💡 to "{dates.IDEAS}", '
+            other = "as important" if days[0].optional else "as optional"
+            parts.append(f'📅 is important and goes into the brief, 💡 is optional, '
                          f'only for when you ask. To change one: "save {days[0].n} {other}".')
     return "\n\n".join(parts)
 
@@ -490,8 +494,8 @@ class Choice:
     save: bool
     todos: bool = True
     dates: bool = True
-    # Only the ideas (True) or only the events (False).
-    idea: bool | None = None
+    # Only the optional ones (True) or only the important ones (False).
+    optional: bool | None = None
     # Where the dates go, if not as in the list: by number, or under None for all.
     move: dict[int | None, bool] = field(default_factory=dict)
     only: frozenset[int] = field(default_factory=frozenset)
@@ -508,13 +512,15 @@ _SAVE = set("save note keep add put store speichern speichere speicher notiere n
 _DISCARD = set("discard forget drop delete verwerfen verwirf vergiss lösche".split())
 _TODOS = set("todo todos task tasks aufgabe aufgaben".split())
 _DATES = set("date dates termin termine".split())
-_EVENTS = set("event events calendar kalender eventkalender veranstaltung veranstaltungen".split())
-_IDEAS = set("idea ideas case maybe idee ideen fall fälle vielleicht".split())
+_IMPORTANT = set("important required wichtig wichtige wichtigen pflicht event events "
+                 "calendar kalender eventkalender veranstaltung veranstaltungen".split())
+_OPTIONAL = set("optional optionale optionalen option options idea ideas case "
+                "maybe idee ideen fall fälle vielleicht".split())
 _REMIND = set("reminder reminders erinnerung erinnerungen".split())
 _ALL = set("all everything alle alles both beide".split())
 _EXCEPT = set("except without but not außer ohne nicht".split())
 _FILL = set("please bitte them it these those down the of for us me in your wiki number numbers "
-            "nummer nummern only just nur items and und with mit sie es das die diese uns mir "
+            "nummer nummern only just nur ones items and und with mit sie es das die diese uns mir "
             "an a into as als zu zum für den im yes ja ok okay to list can could you kannst du no "
             "nein".split())
 
@@ -527,7 +533,7 @@ def choice(text: str) -> Choice | None:
         return Choice(save=word in dates.YES, plain=True)
     words = re.findall(r"\w+", text.lower())
     kinds = set(words)
-    places = _EVENTS | _IDEAS
+    places = _IMPORTANT | _OPTIONAL
     known = places | _SAVE | _DISCARD | _TODOS | _DATES | _REMIND | _ALL | _EXCEPT | _FILL
     if not kinds or any(w not in known and not re.fullmatch(r"[0-9]{1,3}", w) for w in words):
         return None
@@ -540,12 +546,12 @@ def choice(text: str) -> Choice | None:
     cut = next((i for i, w in enumerate(words) if w in _EXCEPT), len(words))
     only = frozenset(int(w) for w in words[:cut] if w.isdigit())
     without = frozenset(int(w) for w in words[cut:] if w.isdigit())
-    move, idea = _places(words[:cut], bool(only))
+    move, optional = _places(words[:cut], bool(only))
     if move is None:
         return None
     if kinds & places and not move:
-        # "save the events", "save the todos and ideas"
-        idea = None if kinds & _DATES else idea
+        # "save the important ones", "save todos and optional"
+        optional = None if kinds & _DATES else optional
         kinds |= _DATES & {"dates"}
     remind = bool(kinds & _REMIND) and not set(words[cut:]) & _REMIND
     named = kinds & (_TODOS | _DATES)
@@ -554,7 +560,7 @@ def choice(text: str) -> Choice | None:
         named = (_TODOS | _DATES) - (_TODOS if set(words[cut:]) & _TODOS else set()) - (
             _DATES if set(words[cut:]) & _DATES else set())
     return Choice(save=True, todos=not named or bool(named & _TODOS),
-                  dates=not named or bool(named & _DATES), idea=idea, move=move, only=only,
+                  dates=not named or bool(named & _DATES), optional=optional, move=move, only=only,
                   without=without, remind=remind,
                   explicit=bool(only or named or kinds & _ALL or remind or move))
 
@@ -562,26 +568,26 @@ def choice(text: str) -> Choice | None:
 def _places(words: list[str], numbers: bool) -> tuple[dict[int | None, bool] | None,
                                                       bool | None]:
     """(where to put what, or None if that is unclear; which kind of date is meant)"""
-    said = [w in _IDEAS for w in words if w in _EVENTS | _IDEAS]
+    said = [w in _OPTIONAL for w in words if w in _IMPORTANT | _OPTIONAL]
     if not said:
         return {}, None
     if len(set(said)) == 1:
-        # "save 2 as event" and "save all in case" move; "save the events" chooses.
+        # "save 2 as important" and "save all as optional" move; "save the optional ones" chooses.
         moves = numbers or bool(set(words) & (_ALL | {
             "as", "als", "in", "into", "to", "for", "zu", "zum", "für", "just"}))
         return ({None: said[0]}, None) if moves else ({}, said[0])
-    # "save 1 and 3 as event and 2 in case"
+    # "save 1 and 3 as important and 2 as optional"
     move: dict[int | None, bool] = {}
     waiting: list[int] = []
     for w in words:
         if w.isdigit():
             waiting.append(int(w))
-        elif w in _EVENTS | _IDEAS:
+        elif w in _IMPORTANT | _OPTIONAL:
             if waiting:
-                move |= dict.fromkeys(waiting, w in _IDEAS)
+                move |= dict.fromkeys(waiting, w in _OPTIONAL)
                 waiting = []
             elif not move:
-                return (None if numbers else {}), None  # "save events and ideas" is all of them
+                return (None if numbers else {}), None  # "save important and optional"
     return (None if waiting else move), None
 
 
@@ -643,13 +649,13 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
 
     def wanted(i: Item) -> bool:
         return ((not c.only or i.n in c.only) and i.n not in c.without
-                and (c.todos if i.todo else c.dates and c.idea in {None, i.idea}))
+                and (c.todos if i.todo else c.dates and c.optional in {None, i.optional}))
 
     def placed(i: Item) -> Item:
-        idea = c.move.get(i.n, c.move.get(None))
-        if idea is None or (i.todo and not (i.day and i.n in c.only)):
+        optional = c.move.get(i.n, c.move.get(None))
+        if optional is None or (i.todo and not (i.day and i.n in c.only)):
             return i
-        return i.model_copy(update={"todo": False, "idea": idea})
+        return i.model_copy(update={"todo": False, "optional": optional})
 
     if not any(wanted(i) for p in papers for i in p.items):
         return "There is nothing like that in my list."
@@ -670,12 +676,13 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
             known += len(tasks) - len(lines)
             # Step by step, so a failure later doesn't write these again.
             _keep(store, msg, papers, index, tasks)
-        for idea in (False, True):
-            if not (days := [i for i in chosen if not i.todo and i.idea == idea]):
+        for optional in (False, True):
+            if not (days := [i for i in chosen if not i.todo and i.optional == optional]):
                 continue
-            # Reminders for a mere idea only if it was named.
-            new = [_saved(i, paper, now, c.remind and (not idea or i.n in c.only)) for i in days]
-            title = await dates.add(name or (dates.IDEAS if idea else dates.EVENTS), new,
+            # Reminders for something optional only if it was named.
+            new = [_saved(i, paper, now, c.remind and (not optional or i.n in c.only))
+                   for i in days]
+            title = await dates.add(name or (dates.OPTIONAL if optional else dates.IMPORTANT), new,
                                     msg.sender, gw, settings, now.date())
             where.append(f"{len(days)} {'date' if len(days) == 1 else 'dates'} in {title}")
             _keep(store, msg, papers, index, days)

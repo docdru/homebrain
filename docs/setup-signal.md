@@ -128,12 +128,12 @@ for deadlines`). In a private chat, sharing it is enough. The brain answers with
 
   | In the list | Page | For | In the brief |
   |---|---|---|---|
-  | 📅 | `Notes/Dates/Events` | fixed or important dates, such as school events | yes |
-  | 💡 | `Notes/Dates/Just in case` | things you might go to, such as a fair or a show | no, only when you ask |
+  | 📅 | `Notes/Dates/Important` | fixed or important dates, such as school events | yes |
+  | 💡 | `Notes/Dates/Optional` | things you might go to, such as a fair or a show | no, only when you ask |
 
-  The brain suggests which it is. Say it yourself when you share (`Brain, add this to the event
-  calendar`, `Brain, keep this just in case`) or when you answer (`save 1 as event and 2 in case`).
-  Each date keeps the link or the name of the letter it is from.
+  The brain suggests which it is. Say it yourself when you share (`Brain, keep this as
+  important`, `Brain, keep this as optional`) or when you answer (`save 1 as important and 2 as
+  optional`). In German, use `wichtig` and `optional`. Each date keeps the link or the name of the letter it is from.
 - `brief: no` at the top of any page in `Notes/Dates/` keeps its dates out of the brief.
 - Only the person who asked can answer. An unanswered list is forgotten after a day.
 - The model makes the list, so compare it with the letter before you rely on it. With a hosted

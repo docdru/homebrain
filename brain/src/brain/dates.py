@@ -13,8 +13,8 @@ for today and tomorrow, questions get the coming ones, and a date is posted in t
 when its line has a "remind:" (taken from the reminders in the file). Code does all of it; the
 model never sees the file.
 
-Dates from documents and web pages (papers.py) go to one of two pages there: Events, or "Just in
-case" for things the family might want to go to. The second one has "brief: no" at its top, which
+Dates from documents and web pages (papers.py) go to one of two pages there: Important, or
+Optional for things the family might want to go to. The second one has "brief: no" at its top, which
 works on any page here: its dates stay out of the brief and only come up in answers.
 """
 
@@ -38,8 +38,8 @@ from .store import Store
 
 log = logging.getLogger(__name__)
 
-EVENTS = "Events"
-IDEAS = "Just in case"
+IMPORTANT = "Important"
+OPTIONAL = "Optional"
 OFFER_PREFIX = "dates-offer:"
 OFFER_HOURS = 24
 MAX_PAGES = 50
@@ -428,7 +428,7 @@ def _same(d: Saved) -> tuple[date, time | None, str]:
 def reserved(name: str) -> bool:
     """The pages that collect dates from many documents. A calendar file replaces the days it
     covers, so it may not use one of them."""
-    return _slug(name).casefold() in {EVENTS.casefold(), IDEAS.casefold()}
+    return _slug(name).casefold() in {IMPORTANT.casefold(), OPTIONAL.casefold()}
 
 
 async def add(name: str, new: list[Saved], sender: str, gw: Gateway, settings: Settings,
@@ -443,7 +443,7 @@ async def add(name: str, new: list[Saved], sender: str, gw: Gateway, settings: S
         if _same(d) not in old or d.reminders:
             old[_same(d)] = d
     intro, head = "Dates from documents and web pages the family shared in Signal.", ""
-    if title == IDEAS:
+    if title == OPTIONAL:
         head = "brief: no\n"
         intro = ("Things the family might want to go to, from documents and web pages shared in "
                  "Signal. They are not in the brief, because of the `brief: no` at the top of "
