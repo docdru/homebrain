@@ -303,7 +303,7 @@ def check(found: Found, today: date, first: int, limit: int,
         kind = f.kind.strip().lower()
         # Who asks for the dates gets a deadline as a date.
         todo = kind == "todo" and not (found.only_dates and day)
-        if not title:
+        if not title or (found.only_dates and todo and not f.date):
             continue
         last = max(day, day_of(f.end_date) or day) if day else None
         if (day and day > today + MAX_AHEAD) or (not day and (f.date or not todo)):
@@ -539,6 +539,7 @@ _FILL = set("please bitte them it these those down the of for us me in your wiki
 
 
 _AS_DATES = re.compile(r"\b(?:as|als)\s+(?:dates?|termine?)\b", re.IGNORECASE)
+_AS_TODOS = re.compile(r"\b(?:as|als)\s+(?:todos?|tasks?|aufgaben?)\b", re.IGNORECASE)
 
 
 def choice(text: str) -> Choice | None:
@@ -548,6 +549,8 @@ def choice(text: str) -> Choice | None:
     if word in dates.YES | dates.NO:
         return Choice(save=word in dates.YES, plain=True)
     text, as_dates = _AS_DATES.subn(" ", text)
+    if as_dates and _AS_TODOS.search(text):  # "1 as dates and 2 as todos" takes two answers
+        return None
     words = re.findall(r"\w+", text.lower())
     kinds = set(words)
     places = _IMPORTANT | _OPTIONAL

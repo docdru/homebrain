@@ -195,7 +195,8 @@ DEADLINES = (item("todo", "Sign up for the winter week", day(10), time="23:59"),
 
 
 async def test_who_asks_for_dates_gets_dates(fake, say, letter):
-    fake.llm_replies = [json.dumps(json.loads(found(*DEADLINES)) | {"only_dates": True})]
+    fake.llm_replies = [json.dumps(json.loads(found(
+        *DEADLINES, item("todo", "Label the clothes"))) | {"only_dates": True})]
     reply = await say(msg("Can you extract the dates when registration closes?", ("plan.pdf",)))
     assert "1. 📅" in reply and "☐" not in reply and "23:59" not in reply
     assert '"save dates as <name>"' in reply
@@ -386,7 +387,8 @@ def test_choices(text, want):
 
 
 @pytest.mark.parametrize("text", ["save the whales", "please add milk", "when is camp?", "", "1 3",
-                                  "forget dates Waste", "discard 2"])
+                                  "forget dates Waste", "discard 2",
+                                  "save 1 as dates and 2 as todos"])
 def test_other_words_are_not_a_choice(text):
     assert papers.choice(text) is None
 
