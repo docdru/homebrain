@@ -3,10 +3,10 @@ school.
 
 The gateway turns the file or page into text; the text in photos and scanned PDFs is copied out by
 a separate model that can see (see pictures.py and ocr.py). The main model lists what is in it, in
-a call that can do nothing else, and code checks the list. The brain shows it with numbers and writes nothing
-until the person who asked says so. Then todos go to the family's todo page (one with a due date
-is posted in the group on that day, like any other) and dates to a page under Notes/Dates/
-(see dates.py).
+a call that can do nothing else, and code checks the list. The brain shows it with numbers and
+writes nothing until the person who asked says so. Then todos go to the family's todo page (one
+with a due date is posted in the group on that day, like any other) and dates to a page under
+Notes/Dates/ (see dates.py).
 """
 
 import asyncio
