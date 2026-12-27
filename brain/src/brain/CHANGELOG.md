@@ -10,6 +10,7 @@ day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 - "add dates to School dates", or "save dates as School dates", adds the dates I just showed you to a set I have, without removing any there. "undo" takes back such a change for half an hour.
 - "save 1-3" now saves 1, 2 and 3. Commands with a dash instead of a colon, like "todo - buy milk", only work in the group if you say my name.
 - Ask me to keep a list of dates under its own name: in your own words, for example "make a dates file called Swimming club:" with the list below it in the same message, or "make a dates file from this PDF" (or photo, or link). I show the dates first; "save dates" keeps them as a set, like a calendar file, and "save with reminders" also posts a message the evening before each one.
+- Ask me only for the dates or deadlines in a letter, and I list them as dates instead of todos. If I show deadlines as todos, "save all as dates" keeps them as dates.
 - When you ask me to note or save something in words I don't act on, I tell you what to write instead of saying I can't.
 - "note: …" now keeps long notes whole, with their line breaks. If the note is a list of dates, I also show the dates, and "save dates" keeps them as a set.
 - Share a PDF, a photo of a letter or a link to a web page and ask me to check it for todos and dates. I list what I find; answer "save all", or "save 1 3" for only some, and I note them. "save with reminders" also posts a message the evening before each date.

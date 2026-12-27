@@ -1,9 +1,11 @@
 """Merging sets of dates, adding to one, and undoing it."""
 
+import json
 from datetime import datetime, timedelta
 
 import pytest
 from brain.dates import parse_page
+from homebrain_contracts import SharedFile
 from test_dates import TZ, day, ics, lines, msg, say  # noqa: F401 - say is a fixture
 
 from brain import audience, changes, chat, dates
@@ -192,3 +194,18 @@ def test_save_dates_wording(text, name):
                                   "Note - see you later", "termine zu Ostern"])
 def test_a_dash_is_not_a_command_unless_said_to_the_brain(text):
     assert chat.parse(text, "Brain") is None
+
+
+async def test_deadlines_from_a_letter_go_into_a_set_and_back(fake, say):  # noqa: F811
+    before = dict(fake.pages)
+    fake.shared_texts[1, "files", 0] = "Letter"
+    fake.llm_replies = [json.dumps({"title": "Letter", "items": [
+        {"kind": "todo", "title": "Register for the gala", "date": day(20)}]})]
+    pdf = msg("check this for todos and dates").model_copy(
+        update={"files": [SharedFile(name="letter.pdf", pdf=True)]})
+    assert "Register for the gala" in await say(pdf)
+    assert '"undo" takes it back' in await say("add dates to School dates")
+    assert f"- {day(20)}: Register for the gala (Letter)" in lines(fake, SCHOOL)
+    assert len(lines(fake, SCHOOL)) == 4
+    assert "Undone" in await say("undo")
+    assert fake.pages == before

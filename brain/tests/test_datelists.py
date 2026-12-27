@@ -186,6 +186,15 @@ async def test_from_a_pdf_or_link(fake, say):
     assert url in fake.pages["Notes/Dates/Club.md"]
 
 
+async def test_only_some_dates_of_a_document(fake, say):
+    fake.shared_texts[1, "files", 0] = f"Camp {ch(9)}, sign up by {ch(5)}"
+    fake.llm_replies = [asked(None, 1), rows(("Sign up: camp", iso(5)), only_some=True)]
+    reply = await say(msg("make a dates file of the deadlines in this", ("plan.pdf",)))
+    assert "wrote: make a dates file of the deadlines" in (
+        fake.llm_calls[1]["messages"][1]["content"])
+    assert f"left out because you asked for only some: {on(9):%d %b %Y}." in reply
+
+
 async def test_nothing_to_read(fake, say):
     fake.shared_texts[1, "files", 0] = {"detail": "it is locked"}
     fake.llm_replies = [asked(None, 1)]

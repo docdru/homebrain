@@ -669,12 +669,12 @@ async def save(name: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
         else:
             done.append(f"Saved {count(len(lines))} in {where}.")
     if len(changed) == len(done):  # all of it can be taken back
-        changes.record(store, msg, _joined(changed), now)
+        changes.record(store, msg, joined(changed), now)
         return "\n".join(done) + '\n"undo" takes it back, "dates" lists what I have.'
     return "\n".join(done) + '\n"dates" lists what I have.'
 
 
-def _joined(pages: list[changes.Page]) -> list[changes.Page]:
+def joined(pages: list[changes.Page]) -> list[changes.Page]:
     """Two sets saved to the same page are one change."""
     out: dict[str, changes.Page] = {}
     for p in pages:
@@ -702,8 +702,9 @@ def reserved(name: str) -> bool:
 
 
 async def add(name: str, new: list[Saved], sender: str, gw: Gateway, settings: Settings,
-              today: date) -> str:
-    """Add single dates to the page with this name, next to what is there. Returns the page."""
+              today: date) -> tuple[str, changes.Page | None]:
+    """Add single dates to the page with this name, next to what is there. Returns the page's name,
+    and what changed on it if it had dates before, for "undo"."""
     title = next((r for r in (IMPORTANT, OPTIONAL) if r.casefold() == _slug(name).casefold()),
                  _slug(name))
     existing = _find(await load(gw, settings), title, title)
@@ -715,7 +716,7 @@ async def add(name: str, new: list[Saved], sender: str, gw: Gateway, settings: S
             text = _head(text, "merged", json.dumps([*existing.merged, DOCUMENTS],
                                                     ensure_ascii=False))
         await gw.wiki_write(page, text, f"Dates from {sender}", replaces=existing.text)
-        return page.removesuffix(".md")
+        return existing.where, changes.Page(page=page, before=existing.text, after=text)
     intro, head = "Dates from documents and web pages the family shared in Signal.", ""
     if not reserved(title):
         head = f"merged: {json.dumps([DOCUMENTS])}\n"
@@ -727,7 +728,7 @@ async def add(name: str, new: list[Saved], sender: str, gw: Gateway, settings: S
     await gw.wiki_write(page, _page_text(existing, title, title, sender, today,
                                          sorted({d.line for d in new}), intro, head),
                         f"Dates from {sender}")
-    return page.removesuffix(".md")
+    return page.removesuffix(".md"), None
 
 
 def discard(msg: InboundMessage, store: Store, now: datetime) -> str:

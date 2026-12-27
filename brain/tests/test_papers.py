@@ -190,6 +190,42 @@ async def test_changing_the_place_in_the_answer(fake, say, news, answer, events,
         assert sorted(ln.split(": ")[1].split()[0] for ln in lines) == want
 
 
+DEADLINES = (item("todo", "Sign up for the winter week", day(10), time="23:59"),
+             item("todo", "Sign up for the summer week", day(20)))
+
+
+async def test_who_asks_for_dates_gets_dates(fake, say, letter):
+    fake.llm_replies = [json.dumps(json.loads(found(
+        *DEADLINES, item("todo", "Label the clothes"))) | {"only_dates": True})]
+    reply = await say(msg("Can you extract the dates when registration closes?", ("plan.pdf",)))
+    assert "1. 📅" in reply and "☐" not in reply and "23:59" not in reply
+    assert '"save dates as <name>"' in reply
+    assert "2 dates in Notes/Dates/Club" in await say("save dates as Club")
+    assert bullets(fake, "Notes/Dates/Club.md") == [
+        f"- {day(10)}: Sign up for the winter week {FROM}",
+        f"- {day(20)}: Sign up for the summer week {FROM}"]
+
+
+@pytest.mark.parametrize("answer", ["save all as dates", "speichere alle als Termine",
+                                    "save them as dates, not todos", "save dates",
+                                    "save all as important"])
+async def test_todos_can_be_kept_as_dates(fake, say, letter, answer):
+    fake.llm_replies = [found(*DEADLINES, item("todo", "Label the clothes"))]
+    assert '"save all as dates"' in await say(msg(files=("letter.pdf",)))
+    before = fake.pages[TODOS]
+    await say(answer)
+    assert len(bullets(fake, IMPORTANT)) == 2
+    assert "winter" not in fake.pages[TODOS]
+    # The one without a day can only be a todo, and is saved only by "all" or "them".
+    assert (fake.pages[TODOS] != before) == (answer not in {"save dates", "save all as important"})
+
+
+async def test_as_dates_by_number_in_a_mixed_list(fake, say, letter):
+    await say(msg(files=("letter.pdf",)))
+    await say("save 1 2 as dates")
+    assert len(bullets(fake, IMPORTANT)) == 2 and "Return" not in fake.pages[TODOS]
+
+
 async def test_reminders_for_an_idea_only_by_number(fake, say, news):
     await say(msg(URL))
     await say("save all with reminders")
@@ -352,7 +388,8 @@ def test_choices(text, want):
 
 
 @pytest.mark.parametrize("text", ["save the whales", "please add milk", "when is camp?", "", "1 3",
-                                  "forget dates Waste", "discard 2"])
+                                  "forget dates Waste", "discard 2",
+                                  "save 1 as dates and 2 as todos"])
 def test_other_words_are_not_a_choice(text):
     assert papers.choice(text) is None
 
