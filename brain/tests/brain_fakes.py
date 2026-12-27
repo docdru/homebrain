@@ -26,6 +26,11 @@ class FakeGateway:
     # None: no contacts configured. Private ones belong to the person with sender_id "s-alex".
     birthdays: list[dict] | None = None
     birthdays_fail: bool = False
+    # The open list and the known items; None: no shopping app configured.
+    shopping: dict | None = None
+    items: list[dict] = field(default_factory=list)
+    shopping_fails: bool = False
+    item_searches: list[str | None] = field(default_factory=list)
     # (message id, file index) -> what the gateway read, or why it could not.
     shared_dates: dict[tuple[int, int], dict | str] = field(default_factory=dict)
     # (message id, "files" or "links", index) -> the text, or a dict with a "detail" of why not.
@@ -47,6 +52,17 @@ class FakeGateway:
             mine = request.url.params.get("to") == "s-alex"
             return httpx.Response(200, json={"birthdays": [
                 b for b in self.birthdays if mine or not b.get("private")]})
+        if path.startswith("/v1/shopping/"):
+            if self.shopping is None:
+                return httpx.Response(404)
+            if self.shopping_fails:
+                return httpx.Response(502)
+            if path == "/v1/shopping/list":
+                return httpx.Response(200, json=self.shopping)
+            q = request.url.params.get("q")
+            self.item_searches.append(q)
+            hits = [i for i in self.items if (q or "") in i["name"].lower()]
+            return httpx.Response(200, json={"total": len(hits), "items": hits[:100]})
         if path == "/v1/capabilities":
             return httpx.Response(200, json={
                 "calendars": ["family"],

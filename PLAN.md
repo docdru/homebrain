@@ -8,7 +8,7 @@ Last checked against upstream docs: 2026-12-19.
 
 A locally hosted family assistant that:
 
-- **reads** family data: calendars (CalDAV on RustiCal), birthdays from contacts (CardDAV), and later weather and a few town web pages;
+- **reads** family data: calendars (CalDAV on RustiCal), birthdays from contacts (CardDAV), the shopping list (ShopApp, through its MCP server), and later weather and a few town web pages;
 - **keeps its own memory and notes** in its own GitQuire wiki, which the family can read and edit too (todos are plain lists there);
 - **keeps its own files** in its own Seafile account, with its library shared with the family;
 - **reminds** the family with messages in the group when wiki action items are due, and **notes things** they do not want to forget;
@@ -28,7 +28,7 @@ The brain writes in English, but much of what it reads (letters, school notes, w
 
 ### Out of scope for now
 
-- Shopping list and email (both later, see section 5).
+- Email (later, see section 5).
 - Writing to real calendars or to wikis and libraries the family owns.
 - Free web browsing. Only a fixed list of URLs, later.
 - Voice, smart-home control, multi-household use.
@@ -79,6 +79,7 @@ Read:
 
 - `GET /v1/calendar/events?start=&end=&calendars=`: expanded occurrences (recurrences and time zones resolved by the gateway), with hidden fields removed per calendar
 - `GET /v1/birthdays?to=`: names and birthdays from the contacts, nothing else about a person. Without `to`, only address books the family may see; with `to` (a sender id), also that person's own, for their private chat
+- `GET /v1/shopping/list`, `GET /v1/shopping/items?q=`: the shopping app's list, and the items the family knows with stock, stores and prices, read only (no write route exists)
 - `GET /v1/wiki/pages/{path}`, `GET /v1/wiki/list?prefix=`, `GET /v1/wiki/search?q=`: the brain's own wiki
 - `GET /v1/shared-wikis/{id}/pages/{path}`, `…/list`, `…/search`: family wikis shared with the brain's Forgejo user, read only (no write route exists)
 - `GET /v1/files/list?dir=`, `GET /v1/files/text?path=`: the brain's own Seafile library; text is extracted from `.txt`, `.md` and `.pdf`
@@ -107,6 +108,7 @@ One YAML file, `config/access.yaml` (git-ignored), with a committed `config/acce
 - Anything not listed is denied.
 - The gateway **refuses to start** if a referenced secret is missing or a writable prefix is unsafe.
 - The DAV client for calendars and contacts can only send `PROPFIND`, `REPORT` and `GET`. Read-only holds by construction, not only by rule, because RustiCal has no documented read-only sharing.
+- The shopping app's token could change the list, because the app has only one kind. The gateway's client calls only its two reading tools (`get_shopping_list`, `search_items`), and its routes pick the tool, not the model.
 - Every request is written to an append-only audit log (time, route, decision, no content).
 
 ### The wiki: the brain's own Forgejo user, through git
@@ -125,6 +127,7 @@ Principle: **code gathers the facts, the model only writes and interprets.**
 - **Todos and dates from PDFs, photos and web pages**: the gateway turns the PDF or page into text, and the model lists the todos and dates in it, in a call with no tools and a fixed JSON shape. Code checks the list (real dates, not passed, no markup or mentions) and shows it with numbers; `save all` or `save 1 3` from the same person writes the todos to the todo page and the dates to one of two pages: `Notes/Dates/Important` for fixed dates, or `Notes/Dates/Optional` for things to go to, which stay out of the brief (`brief: no` in its frontmatter) and only come up in answers. The model suggests which; the family can say it when sharing or saving. In the group, the brain reads a PDF or link only when asked. The text in photos and scans is first copied out by a separate model that can see (`BRAIN_IMAGE_MODEL`), which does nothing else. The brain prepares the pictures, not the gateway, because that takes large native libraries and the brain has no secrets.
 - **Scheduler**: a small loop with persisted "last run" dates. A laptop sleeps, so a missed brief runs once on wake (until a configurable cut-off) instead of being skipped or repeated.
 - **Birthdays**: code works out the next date and the age, and posts one message a week before and on the day, to the group for shared contacts and privately for someone's own. Private birthdays never reach the brief, because it is composed only from what the group may see.
+- **Shopping list** (added 2026-12-27): `shopping list` prints it without the model. Questions get the open list, details of the items they name, and, when they are about shopping, the stock of everything tracked. The provider of a hosted model sees these too.
 - **LLM client**: about 50 lines over the OpenAI-compatible API through the gateway. No LangChain.
 
 ### Untrusted content
@@ -180,7 +183,7 @@ The brain gets its own Authelia user, like a family member, and the family share
 1. **Reminders from documents**: when a summarised letter has a due date, the brief offers a reminder and a family member confirms it with one reply, so untrusted text never adds reminders by itself.
 2. **Eval set** of 20–30 fixture cases, including German letters and injection attempts, and a runner to compare models on the Air.
 3. **Weather** (Open-Meteo, location in private config) and **town pages** (fixed URL list, change detection).
-4. **Shopping list** once its API is known.
+4. **Changing the shopping list** (add, mark as bought) from Signal, as commands parsed by code, if the family wants it.
 5. **Email**: a separate mailbox for the brain that the family forwards to, treated as untrusted input.
 6. **Dedicated hardware**: `compose.gpu.yaml`, a larger model chosen with the same evals, host firewall, backups of the brain's SQLite and Signal volumes.
 

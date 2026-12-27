@@ -195,6 +195,15 @@ class SignalConfig(Strict):
     read_links: bool = True
 
 
+class ShoppingConfig(Strict):
+    """The family's shopping app (ShopApp), read through its MCP server."""
+
+    # https://<the app>/api/mcp
+    url: str
+    # Secret file holding the app's MCP_TOKEN, and nothing else.
+    credential: str
+
+
 class LlmConfig(Strict):
     """Any server with an OpenAI-compatible API: Ollama at home, or a hosted provider."""
 
@@ -219,6 +228,7 @@ class AccessConfig(Strict):
     shared_wikis: list[SharedWikiConfig] = []
     files: FilesConfig | None = None
     signal: SignalConfig | None = None
+    shopping: ShoppingConfig | None = None
     llm: LlmConfig | None = None
 
 
@@ -282,8 +292,9 @@ class Secrets:
         if not value:
             raise ConfigError(f"secret {name!r} is empty")
         if not re.fullmatch(r"[\x21-\x7e]+", value):
-            raise ConfigError(f"secret {name!r} must be only the API key, on one line without "
-                              "spaces or special characters (was other text pasted into it?)")
+            raise ConfigError(f"secret {name!r} must be only the API key or token, on one line "
+                              "without spaces or special characters (was other text pasted "
+                              "into it?)")
         return value
 
     def user_and_password(self, name: str, token: bool = False) -> tuple[str, str]:
@@ -370,10 +381,19 @@ def _check_llm(llm: LlmConfig, secrets: Secrets) -> None:
         secrets.api_key(llm.credential)
 
 
+def _check_shopping(shopping: ShoppingConfig, secrets: Secrets) -> None:
+    # The token could change the list, so it may not cross a network in the clear.
+    if not shopping.url.lower().startswith("https://"):
+        raise ConfigError("shopping: url must use https://")
+    secrets.api_key(shopping.credential)
+
+
 def check_secrets(config: AccessConfig, secrets: Secrets) -> None:
     """Refuse to start when a referenced secret is missing or malformed."""
     if config.llm:
         _check_llm(config.llm, secrets)
+    if config.shopping:
+        _check_shopping(config.shopping, secrets)
     if config.authelia:
         secrets.user_and_password(config.authelia.credential)
     for cal in config.calendars:

@@ -59,7 +59,8 @@ def own_hosts(config: AccessConfig) -> set[str]:
     """The hosts of the services this gateway holds credentials for."""
     urls = [c.url for c in config.calendars] + [c.url for c in config.contacts]
     urls += [w.repo for w in config.shared_wikis]
-    urls += [part.url for part in (config.files, config.signal, config.llm) if part]
+    urls += [part.url for part in (config.files, config.shopping, config.signal, config.llm)
+             if part]
     if config.wiki:
         urls.append(config.wiki.repo)
     hosts = set()

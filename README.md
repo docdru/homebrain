@@ -4,8 +4,8 @@
 
 # homebrain
 
-A privacy-focused, locally hosted family assistant. It reads the family's group calendars
-and the birthdays in its contacts,
+A privacy-focused, locally hosted family assistant. It reads the family's group calendars,
+the birthdays in its contacts and the list in its shopping app,
 keeps its own notes, todos and reminders in its own GitQuire wiki, reads (never writes) the
 family wikis you share with it, files documents in its own Seafile library, and talks to the
 family in a Signal group. An open-weight model writes the words, running locally in Ollama or, if
@@ -26,8 +26,9 @@ page. In the group, family members can write:
 | a calendar file (`.ics`) shared with it | shows the dates in it, and keeps them in `Notes/Dates` in the brain's wiki once you answer `save dates` / `termine speichern` |
 | a PDF, a photo of a letter or a link to a web page, with `Brain, check this for todos and dates` | lists the todos and dates in it; `save all`, `save 1 3` or `save with reminders` puts the todos in `Todos/Family` and the dates in `Notes/Dates/Important`, or in `Notes/Dates/Optional` for things you might go to |
 | `dates` / `termine`, `forget dates <name>` | lists the saved sets of dates, removes one |
+| `shopping list` / `einkaufsliste` | what is still to buy, from the family's shopping app (read only) |
 | `brief` | today's brief again |
-| `Brain, <question>` | an answer from the calendar, birthdays, todos, notes and the wikis |
+| `Brain, <question>` | an answer from the calendar, birthdays, todos, notes, the wikis, and the shopping app's list, stock and prices |
 | `changelog` / `änderungsprotokoll`, or `Brain, what are your new features?` | what is new in the brain itself, from [its change log](brain/src/brain/CHANGELOG.md) |
 | `answer all` / `antworte immer` | it answers without its name, except when you write to each other |
 | `answer by name` / `antworte nur mit Namen` | back to answering only when addressed (the default) |
@@ -42,7 +43,7 @@ Documents dropped into the `Inbox` folder of the brain's Seafile library (German
 
 ```
 brain (no secrets, no internet) ──► gateway (credentials, rules, audit) ──► RustiCal, Forgejo (wiki),
-                                                                            Seafile, Signal, Ollama
+                                                                            Seafile, ShopApp, Signal, Ollama
                                                                             (or a hosted open model)
 ```
 

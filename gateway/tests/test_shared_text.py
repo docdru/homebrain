@@ -255,9 +255,10 @@ def test_own_hosts_cover_every_service():
         "wiki": {"repo": "git@git.example.org:a/b.git"},
         "shared_wikis": [{"id": "s", "repo": "https://git2.example.org/a/b.git"}],
         "files": {"url": "https://files.example.org", "credential": "c", "library": "l"},
+        "shopping": {"url": "https://shop.example.org/mcp", "credential": "c"},
         "llm": {"url": "https://llm.example.org/v1", "models": ["m"]}})
     assert own_hosts(c) == {f"{h}.example.org" for h in (
-        "dav", "card", "git", "git2", "files", "llm")}
+        "dav", "card", "git", "git2", "files", "shop", "llm")}
 
 
 def test_page_text_details():

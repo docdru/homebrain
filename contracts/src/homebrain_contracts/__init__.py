@@ -58,6 +58,70 @@ class Birthdays(BaseModel):
     unreadable: int = 0
 
 
+class AvoidStore(BaseModel):
+    store: str
+    reason: str = ""
+
+
+class ShoppingEntry(BaseModel):
+    """One line of the family's shopping list."""
+
+    name: str
+    # Set when the entry is one specific product: the item it is one of.
+    item: str | None = None
+    quantity: float = 0
+    unit: str = ""
+    note: str = ""
+    category: str = ""
+    buy_at: list[str] = []
+    not_at: list[AvoidStore] = []
+
+
+class ShoppingList(BaseModel):
+    # Still to buy.
+    open: list[ShoppingEntry]
+    # Bought, but not cleared from the list yet.
+    in_cart: list[ShoppingEntry] = []
+
+
+class SeenPrice(BaseModel):
+    store: str
+    # In euros.
+    price: float
+    # YYYY-MM-DD, or empty.
+    seen: str = ""
+
+
+class KnownProduct(BaseModel):
+    name: str
+    pack: str = ""
+    # preferred, ok or dont_buy
+    verdict: str = "ok"
+    reason: str = ""
+    prices: list[SeenPrice] = []
+
+
+class KnownItem(BaseModel):
+    """Something the family buys now and then, whether or not it is on the list."""
+
+    name: str
+    # Comma-separated.
+    aliases: str = ""
+    category: str = ""
+    # What is left at home: ok, low or out. Empty: the family doesn't track it.
+    stock: str = ""
+    on_list: bool = False
+    buy_at: list[str] = []
+    not_at: list[AvoidStore] = []
+    products: list[KnownProduct] = []
+
+
+class KnownItems(BaseModel):
+    items: list[KnownItem]
+    # How many there are; `items` holds at most the first 100.
+    total: int
+
+
 class WikiPage(BaseModel):
     path: str
     content: str
@@ -203,6 +267,7 @@ class Capabilities(BaseModel):
     files: bool
     files_writable_dirs: list[str]
     messaging: bool
+    shopping: bool = False
     # Names of the people the brain listens to in Signal.
     members: list[str] = []
     llm_models: list[str]

@@ -19,9 +19,11 @@ from homebrain_contracts import (
     FileText,
     FileTextWrite,
     Inbox,
+    KnownItems,
     OutboundMessage,
     SharedDates,
     SharedText,
+    ShoppingList,
     WikiAppend,
     WikiHit,
     WikiList,
@@ -37,6 +39,7 @@ from .connectors import signal as signal_files
 from .connectors.caldav import CalendarConnector
 from .connectors.contacts import ContactsConnector
 from .connectors.seafile import FilePathRefused, FilesError, SeafileConnector
+from .connectors.shopping import ShoppingConnector, ShoppingError, ShoppingLoginError
 from .connectors.signal import SendRefused, SignalConnector
 from .connectors.weblink import LinkReader, LinkRefused
 from .connectors.wiki import PathRefused, WikiConnector, WikiError, WikiLoginError
@@ -61,6 +64,8 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
                             read_only=True)
         for w in config.shared_wikis}
     files = SeafileConnector(config, secrets, transport) if config.files else None
+    shopping = (ShoppingConnector(config.shopping, secrets, transport)
+                if config.shopping else None)
     signal = (SignalConnector(config.signal, data_dir / "signal", audit, transport,
                               LinkReader(config, transport))
               if config.signal else None)
@@ -89,7 +94,8 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
 
     def upstream_failed(action: str, exc: Exception) -> HTTPException:
         # The brain gets only the kind of failure; the reason stays in the gateway's log.
-        reason = "login failed" if isinstance(exc, WikiLoginError) else "upstream error"
+        reason = "login failed" if isinstance(
+            exc, (WikiLoginError, ShoppingLoginError)) else "upstream error"
         if action == "llm.chat" and isinstance(exc, httpx.HTTPStatusError):
             # Tells a wrong key (401) from a refused field (400) or no credit left (402).
             reason = f"the model server answered HTTP {exc.response.status_code}"
@@ -113,6 +119,7 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
             files=files is not None,
             files_writable_dirs=config.files.writable_dirs if config.files else [],
             messaging=signal is not None,
+            shopping=shopping is not None,
             members=sorted(set(signal.config.senders.values())) if signal else [],
             llm_models=config.llm.models if config.llm else [],
         )
@@ -162,6 +169,37 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         audit.record(action, True, private=to is not None, count=len(found.birthdays),
                      unreadable=found.unreadable)
         return Birthdays(birthdays=found.birthdays, unreadable=found.unreadable)
+
+    # --- shopping list: read only, no write routes exist ---------------------------------
+
+    def need_shopping(action: str) -> ShoppingConnector:
+        if shopping is None:
+            raise deny(action, 404, "no shopping app configured")
+        return shopping
+
+    @app.get("/v1/shopping/list")
+    async def shopping_list() -> ShoppingList:
+        action = "shopping.list"
+        s = need_shopping(action)
+        try:
+            found = await s.shopping_list()
+        except (ShoppingError, httpx.HTTPError) as exc:
+            raise upstream_failed(action, exc) from exc
+        audit.record(action, True, count=len(found.open))
+        return found
+
+    @app.get("/v1/shopping/items")
+    async def shopping_items(q: str | None = Query(default=None, min_length=2, max_length=100),
+                             ) -> KnownItems:
+        """What the family buys now and then, with stock, stores and prices; `q` searches."""
+        action = "shopping.items"
+        s = need_shopping(action)
+        try:
+            found = await s.items(q)
+        except (ShoppingError, httpx.HTTPError) as exc:
+            raise upstream_failed(action, exc) from exc
+        audit.record(action, True, count=len(found.items))
+        return found
 
     # --- wiki ---------------------------------------------------------------------------
 
