@@ -787,7 +787,8 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
 
     def placed(i: Item) -> Item:
         if c.want:
-            # The deadline is also a todo from now on: both flags.
+            # The deadline is also a todo from now on: both flags. An optional date they want is
+            # important, so the brief has it.
             return i.model_copy(update={"todo": i.todo or i.deadline, "optional": False})
         if c.as_deadlines and i.day:
             return i.model_copy(update={"todo": False, "optional": False, "deadline": True,
@@ -856,6 +857,10 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
     if pages and len(pages) == len(changed):  # all of it can be taken back
         changes.record(store, msg, dates.joined(pages), now)
         out += ' "undo" takes it back.'
+    if ideas := sum(c.want and i.optional and i.n in c.only for i in items):
+        out += (" The optional one is" if ideas == 1 else " The optional ones are") + (
+            " important now, so the brief shows it." if ideas == 1
+            else " important now, so the brief shows them.")
     if known:
         out += f" {dates.count(known, 'todo was', 'todos were')} already on the list."
     if left := sum(len(p.items) for p in papers):

@@ -179,6 +179,11 @@ async def test_tick_off_and_drop(fake, gw, llm, settings, store):
     assert "That fits 2" in await say("Brain, ski is done")
     assert fake.pages[TODOS] == page
     assert "changed nothing" in await say("Brain, no")
+    # Whole words first, then the start of one.
+    fake.pages[TODOS] += "- [ ] Skiing trip\n"
+    assert "Skiing" not in await say("Brain, ski is done")
+    await say("Brain, no")
+    assert "Skiing trip" in await say("done skii")
     assert "Cancelled" in await say("drop homework")
     assert "- [x] Homework sheet → cancelled" in fake.pages[TODOS]
 

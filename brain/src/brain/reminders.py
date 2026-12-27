@@ -171,16 +171,19 @@ async def tick(text: str, addressed: bool, msg: InboundMessage, gw: Gateway, set
     words = [w for w in re.findall(r"\w+", m["what"].casefold()) if w not in _FILL]
     if not any(not w.isdigit() for w in words):
         return None
+    texts = {page: await gw.wiki_page(page) or "" for page in settings.reminder_sources}
+    items = [i for page, text_ in texts.items() for i in todo_mod.parse(page, text_) if not i.done]
+
+    def fitting(end: str) -> list[todo_mod.Todo]:
+        return [i for i in items
+                if all(re.search(rf"\b{w}{end}", i.text.casefold()) for w in words)]
+
+    # "ski" is the ski camp before it is the skiing trip or the Skilager.
+    found = fitting(r"\b") or fitting("")
     pages: list[changes.Page] = []
-    found: list[todo_mod.Todo] = []
-    for page in settings.reminder_sources:
-        if not (before := await gw.wiki_page(page)):
+    for page, before in texts.items():
+        if not (fits := [i for i in found if i.page == page]):
             continue
-        fits = [i for i in todo_mod.parse(page, before) if not i.done
-                and all(re.search(rf"\b{w}", i.text.casefold()) for w in words)]
-        if not fits:
-            continue
-        found += fits
         lines = {i.line for i in fits}
         after = "\n".join(
             ln.replace("[ ]", "[x]", 1) + (" → cancelled" if drop else "") if ln in lines else ln

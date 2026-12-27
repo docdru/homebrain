@@ -174,3 +174,19 @@ async def test_a_dates_file_marks_deadlines(fake, say):
     await say("save dates")
     assert lines(fake, "Notes/Dates/Clubs.md") == [
         f"- {day(20)}: ⏳ Registration deadline: chess"]
+
+
+def test_an_open_deadline_is_mentioned_also_if_another_page_has_it_as_important():
+    def page(name: str, sign: str) -> dates.DateSet:
+        return dates.parse_page(f"Notes/Dates/{name}.md", f"- {day(14)}: {sign}Ski camp\n")
+    important, still_open, taken = page("A", ""), page("B", "⏳ "), page("C", "☑ ")
+    assert len(dates.closing([important, still_open], TODAY)) == 1
+    assert len(dates.for_brief([important, still_open])) == 1
+    assert dates.closing([important, still_open, taken], TODAY) == []
+
+
+async def test_wanting_an_optional_date_makes_it_important(fake, say):
+    fake.llm_replies = [PLAN]
+    await say(files=("plan.pdf",))
+    assert "The optional one is important now, so the brief shows it" in await say("want 5")
+    assert lines(fake, CARE) == [f"- {day(40)}: Open day"] and len(lines(fake, TODOS)) == 1

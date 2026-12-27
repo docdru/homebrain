@@ -292,10 +292,14 @@ def for_brief(sets: list[DateSet]) -> list[Saved]:
 def closing(sets: list[DateSet], today: date) -> list[str]:
     """Open deadlines to mention today, one line for each day they fall on."""
     out = []
+    taken = {_exactly(d) for s in sets for d in s.dates if d.sign == TAKEN}
+    # Also if another page has the same date as important: that one is shown on its day.
+    still_open = all_dates([replace(s, dates=[
+        d for d in s.dates if d.sign == OPEN and not d.quiet and _exactly(d) not in taken])
+        for s in sets])
     for days in sorted(MENTION_DAYS):
         day = today + timedelta(days=days)
-        titles = [d.title for d in all_dates(sets)
-                  if d.sign == OPEN and not d.quiet and d.day == day]
+        titles = [d.title for d in still_open if d.day == day]
         if titles:
             out.append(f"closes in {days} days, {fmt(day)}: {'; '.join(titles)}")
     return out
