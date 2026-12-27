@@ -701,16 +701,24 @@ def reserved(name: str) -> bool:
     return _slug(name).casefold() in {IMPORTANT.casefold(), OPTIONAL.casefold()}
 
 
+def set_name(title: str) -> str:
+    """A name for the set of one document, as its page will be called."""
+    name = _slug(title)
+    return f"{name} dates" if reserved(name) else name
+
+
 async def add(name: str, new: list[Saved], sender: str, gw: Gateway, settings: Settings,
-              today: date) -> tuple[str, changes.Page | None]:
+              today: date, own: bool = False, quiet: bool = False
+              ) -> tuple[str, changes.Page | None]:
     """Add single dates to the page with this name, next to what is there. Returns the page's name,
-    and what changed on it if it had dates before, for "undo"."""
+    and what changed on it if it had dates before, for "undo". `own`: the set of one document, and
+    `quiet` keeps a new one out of the brief."""
     title = next((r for r in (IMPORTANT, OPTIONAL) if r.casefold() == _slug(name).casefold()),
                  _slug(name))
     existing = _find(await load(gw, settings), title, title)
     page = existing.page if existing else f"{settings.dates_prefix}{title}.md"
     if existing and existing.dates:
-        text = _adding(existing.text, new, _same).text
+        text = _adding(existing.text, new, _exactly if own else _same).text
         if not reserved(title) and DOCUMENTS not in existing.merged:
             # So that a calendar file with this name doesn't remove them again.
             text = _head(text, "merged", json.dumps([*existing.merged, DOCUMENTS],
@@ -719,7 +727,7 @@ async def add(name: str, new: list[Saved], sender: str, gw: Gateway, settings: S
         return existing.where, changes.Page(page=page, before=existing.text, after=text)
     intro, head = "Dates from documents and web pages the family shared in Signal.", ""
     if not reserved(title):
-        head = f"merged: {json.dumps([DOCUMENTS])}\n"
+        head = f"merged: {json.dumps([DOCUMENTS])}\n" + ("brief: no\n" if own and quiet else "")
     if title == OPTIONAL:
         head = "brief: no\n"
         intro = ("Things the family might want to go to, from documents and web pages shared in "

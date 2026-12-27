@@ -220,6 +220,65 @@ async def test_todos_can_be_kept_as_dates(fake, say, letter, answer):
     assert (fake.pages[TODOS] != before) == (answer not in {"save dates", "save all as important"})
 
 
+CLUB = "Notes/Dates/Club year.md"
+
+
+def many(kind: str, n: int = 5) -> list[dict]:
+    return [item(kind, f"{kind.title()} {i} (Group A)", day(10 + i)) for i in range(n)]
+
+
+async def test_many_dates_get_a_set_of_their_own(fake, say, letter):
+    fake.pages[IMPORTANT] = f"# Important\n- {day(5)}: Camp\n"
+    fake.llm_replies = [found(*many("important"), item("optional", "Fair", day(3)),
+                              title="Club year")]
+    reply = await say(msg(files=("plan.pdf",)))
+    assert '📅 in "Club year". "save dates as <name>" gives another name' in reply
+    assert "4 dates in Notes/Dates/Club year and 1 date in Notes/Dates/Optional" in (
+        await say("save all but 1"))
+    # Its name already says where they are from.
+    assert bullets(fake, CLUB)[0] == f"- {day(11)}: Important 1 (Group A)"
+    assert "1 date in Notes/Dates/Important" in await say("save 1 as important")
+    assert len(bullets(fake, IMPORTANT)) == 2 and len(bullets(fake, CLUB)) == 4
+    assert "• Club year: 4 dates to come" in await say("dates")
+
+
+async def test_the_rest_of_many_goes_to_the_same_set(fake, say, letter):
+    fake.llm_replies = [found(*many("important"), title="Club year")]
+    await say(msg(files=("plan.pdf",)))
+    await say("save 1")
+    await say("save all")
+    assert len(bullets(fake, CLUB)) == 5 and IMPORTANT not in fake.pages
+
+
+async def test_many_deadlines_kept_as_dates_get_a_set_too(fake, say, letter):
+    fake.llm_replies = [found(*many("todo"), title="Club year")]
+    assert '"save all as dates" (as the set "Club year")' in await say(msg(files=("plan.pdf",)))
+    await say("save all as dates")
+    assert len(bullets(fake, CLUB)) == 5 and IMPORTANT not in fake.pages
+
+
+async def test_many_optional_dates_stay_out_of_the_brief(fake, say, letter):
+    fake.llm_replies = [found(*many("optional"), title="Club year")]
+    await say(msg(files=("plan.pdf",)))
+    await say("save all")
+    page = "Notes/Dates/Club year optional.md"
+    assert dates.parse_page(page, fake.pages[page]).quiet and OPTIONAL not in fake.pages
+
+
+@pytest.mark.parametrize("request_,answer,page", [
+    ("", "save dates as Swimming", "Notes/Dates/Swimming.md"),
+    ("", "save all as important", IMPORTANT),
+    ("add this to the event calendar", "save all", IMPORTANT),
+    ("notiere die Termine", "save all", CLUB)])
+async def test_what_the_family_says_wins_over_the_own_set(fake, say, letter, request_, answer,
+                                                          page):
+    fake.llm_replies = [found(*many("important"), title="Club year")]
+    await say(msg(request_, ("plan.pdf",)))
+    await say(answer)
+    assert len(bullets(fake, page)) == 5
+    assert (CLUB in fake.pages) == (page == CLUB)
+
+
 async def test_as_dates_by_number_in_a_mixed_list(fake, say, letter):
     await say(msg(files=("letter.pdf",)))
     await say("save 1 2 as dates")
