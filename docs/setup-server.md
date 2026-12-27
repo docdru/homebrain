@@ -109,12 +109,21 @@ lost. The steps below stop the Mac first and keep it stopped.
 1. **On the server**, stop the test and delete its data, so the copy starts from nothing. Only do
    this before the move; afterwards these volumes hold the real data.
 
+   If you started everything and not only the gateway, first check that Signal has no account
+   here. This must print `[]`:
+
    ```sh
-   docker compose down
-   docker volume rm homebrain_gateway_data homebrain_brain_data
+   docker compose exec -T signal curl -s localhost:8080/v1/accounts
    ```
 
-   "No such volume" for one of them is fine.
+   Then:
+
+   ```sh
+   docker compose down
+   docker volume rm homebrain_gateway_data homebrain_brain_data homebrain_signal_data
+   ```
+
+   "No such volume" is fine.
 
 2. **On the Mac**, stop everything and check that nothing is left:
 
@@ -169,6 +178,9 @@ lost. The steps below stop the Mac first and keep it stopped.
    Compose may warn that the volumes were "not created by Docker Compose". That is expected.
 
 7. Write `help` in the family group. When Hausgeist answers, the move is done.
+
+   If it stays silent, run the account check from step 1 again. `[]` means the Signal account was
+   not copied: Signal then starts without an error, but no message ever arrives.
 
 **Going back.** Until step 6, delete the `COMPOSE_FILE` line from the Mac's `.env` and start it
 there again. After step 6 the Mac's copy of the Signal account is out of date: stop the server,
