@@ -191,6 +191,8 @@ async def test_nothing_to_read(fake, say):
     fake.llm_replies = [asked(None, 1)]
     assert await say(msg("make a dates file from this", ("a.pdf",))) == (
         "I could not read a.pdf: it is locked.")
+    fake.llm_replies = [asked()]
+    assert "Paste the list below" in await say("make a dates file called Club")
     text = "make a dates file called Club: 1 2 3"
     fake.llm_replies = [asked(), "nonsense", "nonsense"]
     assert "Please try again" in await say(text)
@@ -223,7 +225,7 @@ async def test_free_wording_reaches_the_model(fake, say, text):
 
 
 @pytest.mark.parametrize("text", [
-    "any dates this week?", "what is in the dates file Club?", "when is the match on 5 March?",
+    "any dates this week?", "when is the match on 5 March?",
     "add milk to the list", "save the dates"])
 async def test_other_messages_cost_no_extra_call(fake, say, text):
     await say(text)

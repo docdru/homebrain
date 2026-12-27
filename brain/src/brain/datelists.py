@@ -105,8 +105,8 @@ class Asked(BaseModel):
 ASKED = """You decide what a family member wants from their assistant. Reply with JSON only:
 wanted: true only if they ask to turn a list of dates into a set, file, list or note of its own,
   or to keep a list of dates under a name. The dates are in the message itself or in one of the
-  documents. False for anything else: a question, a request to check a document for todos and
-  dates, or to keep something as important or optional.
+  documents, or they forgot to add them. False for anything else: a question, a request to check a
+  document for todos and dates, or to keep something as important or optional.
 name: the name they give the set, exactly as written, or null if they give none.
 documents: the numbers of the documents the dates are in, usually the newest that fits. Empty if
   the dates are in the message itself.
@@ -119,22 +119,21 @@ _KEEP = re.compile(r"\b(?:files?|lists?|notes?|sets?|name|call(?:ed)?|as|als|nen
                    r"(?:datei|liste|notiz)\b", re.IGNORECASE)
 
 
-def _maybe(text: str, shared: list[papers.Shared]) -> bool:
+def _maybe(text: str) -> bool:
     if papers.choice(text):  # "save the dates" answers a list the brain showed
         return False
     if "\n" in text and len(written(text)) >= MIN_IN_NOTE:
         return True
-    return bool(_DATES.search(text) and _KEEP.search(text)
-                and (shared or re.search(r"\d", text)))
+    return bool(_DATES.search(text) and _KEEP.search(text))
 
 
 async def request(text: str, msg: InboundMessage, llm: Llm, store: Store,
                   now: datetime) -> Request | None:
     """The request in "create a dates note from this data, name it Club" with a list below it, or
     "make a dates file from the PDF". None if the message asks for something else."""
-    shared = papers.shared_lately(store, msg, now)
-    if not _maybe(text, shared):
+    if not _maybe(text):
         return None
+    shared = papers.shared_lately(store, msg, now)
     listed = [f"{n}. {s.name} ({s.kind}, "
               + ("in this message)" if s.id == msg.id else
                  f"shared {round((now.timestamp() - s.t) / 60)} minutes ago)")
@@ -151,8 +150,6 @@ async def request(text: str, msg: InboundMessage, llm: Llm, store: Store,
     if not asked.wanted:
         return None
     documents = tuple(s for n, s in enumerate(shared, 1) if n in asked.documents)
-    if not documents and not re.search(r"\d", text):
-        return None
     name = " ".join((asked.name or "").split())
     if name.casefold() not in " ".join(text.split()).casefold():
         name = ""  # not theirs
@@ -169,12 +166,6 @@ def in_note(text: str, today: date) -> Request | None:
     if len(first) > 60 or written(first):
         return Request(text=text.strip())
     return Request(dates.clean(first).strip(" .,:;"), "\n".join(lines[1:]).strip())
-
-
-def shared_before(req: Request, store: Store, msg: InboundMessage,
-                  now: datetime) -> list[papers.Shared]:
-    """The document "make a dates file from the PDF" is about, shared earlier in this chat."""
-    return papers.meant(f"check {req.about}", store, msg, now)
 
 
 def explain(name: str) -> str:
@@ -354,6 +345,8 @@ async def offer(req: Request, msg: InboundMessage, gw: Gateway, llm: Llm, settin
     set."""
     problems: list[str] = []
     texts: list[_Text] = []
+    if not req.documents and not re.search(r"\d", req.text):
+        return explain(settings.name)
     if not req.documents:
         texts.append(_Text(req.text, "your list", note=(
             "Your message is very long; I only got the first part." if msg.truncated else "")))

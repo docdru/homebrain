@@ -136,7 +136,7 @@ Principle: **code gathers the facts, the model only writes and interprets.**
 Calendar invitations, wiki pages, documents and chat messages can contain text written to steer the model. Defences:
 
 1. **Capability limits** (the main one): whatever the model is tricked into, the brain can only post to the family group and write to its own wiki and library. It cannot fetch a URL of its choosing: the gateway opens only links from a family member's own message.
-2. **The model never picks actions.** Commands are parsed by code; the model only writes text.
+2. **The model never picks actions that change something.** Commands are parsed by code; the model only writes text. One exception so far: for a set of dates, the model decides whether a message asks for one, its name and which shared document is meant. That only leads to a list the family sees; saving it takes their `save dates`, which code parses.
 3. **Quarantined reading**: documents are summarised in a call with no tools and a fixed JSON output.
 4. **Sender allowlist**: messages from anyone outside the family are dropped at the gateway.
 
