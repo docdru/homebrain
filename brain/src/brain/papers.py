@@ -13,7 +13,7 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
@@ -55,6 +55,8 @@ Reply with JSON only:
 summary: what the document is, in one short sentence. If the family member asked something
 specific, answer that instead, from the document only.
 title: a short name for it, at most 6 words, e.g. "School letter ski camp".
+only_dates: true if the family member asks for dates or deadlines and does not mention todos or
+  tasks, else false.
 items: one entry for each thing, the most important first:
 - kind: "todo" for something the family must do (sign, pay, reply, bring, register), "important" for
   something that is fixed or matters to this family (school event, day off, meeting,
@@ -89,6 +91,7 @@ class FoundItem(BaseModel):
 class Found(BaseModel):
     summary: str = ""
     title: str = ""
+    only_dates: bool = False
     items: list[FoundItem] = Field(default_factory=list)
 
 
@@ -298,8 +301,9 @@ def check(found: Found, today: date, first: int, limit: int,
     for f in found.items:
         title, day = safe_title(f.title), day_of(f.date)
         kind = f.kind.strip().lower()
-        todo = kind == "todo"
-        if not title:
+        # Who asks for the dates gets a deadline as a date.
+        todo = kind == "todo" and not (found.only_dates and day)
+        if not title or (found.only_dates and todo and not f.date):
             continue
         last = max(day, day_of(f.end_date) or day) if day else None
         if (day and day > today + MAX_AHEAD) or (not day and (f.date or not todo)):
@@ -315,6 +319,8 @@ def check(found: Found, today: date, first: int, limit: int,
             continue
         seen.add((todo, title.casefold(), day))
         at = time_of(f.time) if day else None
+        if at == time(23, 59):  # a deadline's "until the end of the day"
+            at = None
         until = time_of(f.end_time) if at else None
         if todo:  # due on its last day
             day, until = last, None
@@ -328,7 +334,8 @@ def check(found: Found, today: date, first: int, limit: int,
     if unclear:
         left_out.append(f"{unclear} without a clear date")
     if more:
-        left_out.append(f"{more} more than I can list")
+        left_out.append(f'{more} more than I can list (for all dates, ask me to "make a dates '
+                        'file from it")')
     return items, left_out
 
 
@@ -480,7 +487,11 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
         if days := [i for p in papers for i in p.items if not i.todo]:
             other = "as important" if days[0].optional else "as optional"
             parts.append(f'📅 is important and goes into the brief, 💡 is optional, '
-                         f'only for when you ask. To change one: "save {days[0].n} {other}".')
+                         f'only for when you ask. To change one: "save {days[0].n} {other}". '
+                         '"save dates as <name>" keeps the dates on a page of their own.')
+        if any(i.todo and i.day for p in papers for i in p.items):
+            parts.append('To keep the todos with a due date as dates instead: "save all as '
+                         'dates".')
     return "\n\n".join(parts)
 
 
@@ -501,6 +512,8 @@ class Choice:
     only: frozenset[int] = field(default_factory=frozenset)
     without: frozenset[int] = field(default_factory=frozenset)
     remind: bool = False
+    # Todos with a due date are kept as dates.
+    as_dates: bool = False
     # Clear enough to count when the message doesn't name the brain.
     explicit: bool = False
     # Nothing but "yes" or "no", which can be about something else.
@@ -525,12 +538,19 @@ _FILL = set("please bitte them it these those down the of for us me in your wiki
             "nein".split())
 
 
+_AS_DATES = re.compile(r"\b(?:as|als)\s+(?:dates?|termine?)\b", re.IGNORECASE)
+_AS_TODOS = re.compile(r"\b(?:as|als)\s+(?:todos?|tasks?|aufgaben?)\b", re.IGNORECASE)
+
+
 def choice(text: str) -> Choice | None:
     """Reads "save 1 and 3", "please note them", "speichere die Termine", "save all but 2",
     "yes" or "discard". Any word it doesn't know makes it something else."""
     word = text.lower().strip().rstrip("!. ")
     if word in dates.YES | dates.NO:
         return Choice(save=word in dates.YES, plain=True)
+    text, as_dates = _AS_DATES.subn(" ", text)
+    if as_dates and _AS_TODOS.search(text):  # "1 as dates and 2 as todos" takes two answers
+        return None
     words = re.findall(r"\w+", text.lower())
     kinds = set(words)
     places = _IMPORTANT | _OPTIONAL
@@ -559,10 +579,13 @@ def choice(text: str) -> Choice | None:
         # "save all except the dates"
         named = (_TODOS | _DATES) - (_TODOS if set(words[cut:]) & _TODOS else set()) - (
             _DATES if set(words[cut:]) & _DATES else set())
-    return Choice(save=True, todos=not named or bool(named & _TODOS),
+    if as_dates:  # also "save them as dates, not todos"
+        named = set()
+    return Choice(save=True, as_dates=bool(as_dates), todos=not named or bool(named & _TODOS),
                   dates=not named or bool(named & _DATES), optional=optional, move=move, only=only,
                   without=without, remind=remind,
-                  explicit=bool(only or named or kinds & _ALL or remind or move))
+                  explicit=bool(only or named or kinds & _ALL or remind or move
+                                or as_dates))
 
 
 def _places(words: list[str], numbers: bool) -> tuple[dict[int | None, bool] | None,
@@ -644,12 +667,22 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
     if missing := sorted((c.only | c.without) - numbers):
         return f"There is no number {', '.join(map(str, missing))} in my list."
 
+    items = [i for p in papers for i in p.items]
+    if (all(i.todo for i in items) and any(i.day for i in items) and c.optional is None
+            and (c.move or not c.todos)):
+        # "save dates" or "save all as important", and all it can mean are the deadlines.
+        c = replace(c, todos=True, as_dates=True)
+        if not c.only:
+            c = replace(c, without=c.without | {i.n for i in items if not i.day})
+
     def wanted(i: Item) -> bool:
         return ((not c.only or i.n in c.only) and i.n not in c.without
                 and (c.todos if i.todo else c.dates and c.optional in {None, i.optional}))
 
     def placed(i: Item) -> Item:
         optional = c.move.get(i.n, c.move.get(None))
+        if i.todo and i.day and c.as_dates:
+            return i.model_copy(update={"todo": False, "optional": bool(optional)})
         if optional is None or (i.todo and not (i.day and i.n in c.only)):
             return i
         return i.model_copy(update={"todo": False, "optional": optional})

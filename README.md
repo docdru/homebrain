@@ -24,7 +24,7 @@ page. In the group, family members can write:
 | `reminders` / `erinnerungen`, `cancel reminder 2` | lists upcoming reminders, removes one |
 | `birthdays` / `geburtstage` | lists the next birthdays from the contacts; they are also posted a week before and on the day |
 | a calendar file (`.ics`) shared with it | shows the dates in it, and keeps them in `Notes/Dates` in the brain's wiki once you answer `save dates` / `termine speichern` |
-| a PDF, a photo of a letter or a link to a web page, with `Brain, check this for todos and dates` | lists the todos and dates in it; `save all`, `save 1 3` or `save with reminders` puts the todos in `Todos/Family` and the dates in `Notes/Dates/Important`, or in `Notes/Dates/Optional` for things you might go to |
+| a PDF, a photo of a letter or a link to a web page, with `Brain, check this for todos and dates` | lists the todos and dates in it; `save all`, `save 1 3` or `save with reminders` puts the todos in `Todos/Family` and the dates in `Notes/Dates/Important`, or in `Notes/Dates/Optional` for things you might go to. Asked only for dates, it lists deadlines as dates too, and `save all as dates` does that afterwards |
 | `Brain, make a dates file called Swimming club:` with a list below it in the same message, or `Brain, make a dates file from this PDF` (photo, link) | shows the dates in it, and keeps them as a set of their own in `Notes/Dates` once you answer `save dates`; `save with reminders` also posts a message the evening before each one |
 | `dates` / `termine`, `forget dates <name>` | lists the saved sets of dates, removes one |
 | `shopping list` / `einkaufsliste` | what is still to buy, from the family's shopping app (read only) |
