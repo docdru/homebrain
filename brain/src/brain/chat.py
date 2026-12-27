@@ -23,6 +23,7 @@ from . import (
     people,
     reminders,
     shared_todos,
+    shopping,
     wikisearch,
 )
 from . import todos as todo_mod
@@ -46,12 +47,13 @@ HELP = """I understand:
 • a calendar file (.ics) you share with me: I show its dates and keep them in my wiki if you
   answer save dates (or termine speichern)
 • dates (or termine) to list the saved dates, forget dates <name> to remove a set
+• shopping list (or einkaufsliste) to see what is still to buy
 • brief to get today's brief again
 • answer all (or antworte immer) and I answer in the group without my name, except when you
   write to each other; answer by name (or antworte nur mit Namen) to stop. Now: {mode}
 • changelog (or änderungsprotokoll) to see my new features
-• {name}, <question> to ask about the calendar, birthdays, todos and notes (in a private
-  chat with me, just the question)"""
+• {name}, <question> to ask about the calendar, birthdays, todos, notes, the shopping list
+  and what is left at home (in a private chat with me, just the question)"""
 
 QUESTION_SYSTEM = """You are {name}, the family's assistant, answering {where}.
 Answer in English, or in German if the question is in German. Use only the facts given; if they
@@ -80,8 +82,8 @@ ANSWER_NAMED = {"answer by name", "answer only by name", "only answer by name",
 @dataclass(frozen=True)
 class Command:
     # learn | note | todo | todos | mytodos | remind | reminders | cancel | birthdays | brief |
-    # dates | savedates | discarddates | forgetdates | answerall | answernamed | changelog |
-    # whichchanges | help | question
+    # shopping | dates | savedates | discarddates | forgetdates | answerall | answernamed |
+    # changelog | whichchanges | help | question
     kind: str
     text: str = ""
 
@@ -131,6 +133,8 @@ def parse(text: str, name: str, private: bool = False, named: bool = False) -> C
         return Command("reminders")
     if word in {"birthdays", "geburtstage"}:
         return Command("birthdays")
+    if word in shopping.COMMANDS:
+        return Command("shopping")
     if word in {"brief", "briefing"}:
         return Command("brief")
     if m := changelog.COMMAND.fullmatch(t):
@@ -362,6 +366,8 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
     to = None if msg.in_group else (msg.sender_id or None)
     if cmd.kind == "birthdays":
         return await birthdays.listing(gw, now.date(), to)
+    if cmd.kind == "shopping":
+        return await shopping.listing(gw)
     if cmd.kind == "savedates":
         return await dates.save(cmd.text, msg, gw, settings, store, now)
     if cmd.kind == "discarddates":
@@ -418,6 +424,7 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
     if known := birthdays.for_question(facts.birthdays, asked, now.date()):
         context += ("\n\nBirthdays from the contacts (dates and ages are already worked out):\n"
                     + "\n".join(f"- {line}" for line in known))
+    context += await shopping.for_question(gw, cmd.text, asked)
     context += changelog.for_question(cmd.text)
     asked_before = " ".join(t["text"] for t in history if t["who"] != "you")
     saved_terms = wikisearch.terms(cmd.text) + wikisearch.terms(asked_before)

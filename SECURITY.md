@@ -2,7 +2,7 @@
 
 Home Brain is built so that a confused or manipulated model can do very little harm: the brain
 holds no credentials and can reach only the gateway, and the gateway offers a short list of
-typed routes that read family calendars and birthdays and write only to the brain's own wiki,
+typed routes that read family calendars, birthdays and the shopping list and write only to the brain's own wiki,
 its own file library and the family group chat. Of files shared in Signal, only calendar files
 from listed senders are read, by code in the gateway, and nothing from them is kept until the
 sender confirms. With a hosted model, the provider sees the text of every question to the model;

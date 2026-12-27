@@ -203,6 +203,56 @@ questions such as "when is Mia's birthday?" work too. After changing `access.yam
 
 Reminders do not need a calendar: they are action items in the brain's wiki (see below).
 
+## Shopping list (ShopApp, read only)
+
+The brain reads the family's [ShopApp](https://github.com/docdru/shopapp) through the MCP server
+built into it: the list, the stock at home, and the stores and prices of known items. With a
+hosted model, the provider sees what is used for an answer.
+
+1. **In ShopApp**, switch on its access for a home AI: the account, `MCP_TOKEN` and `MCP_USER`,
+   the nginx line and the check of the log. The steps are in
+   [its deployment guide](https://github.com/docdru/shopapp/blob/main/deploy/README.md#home-ai).
+   If you limit the nginx line to one address, it must be the one the gateway's requests come
+   from. On the same server as ShopApp that is not your home's address; the nginx access log
+   shows it.
+2. **Save the token** in `homebrain`, without it landing in the shell history:
+
+   ```sh
+   read -rs TOKEN      # paste MCP_TOKEN, then press Enter; nothing is shown
+   printf '%s\n' "$TOKEN" > secrets/shopapp; unset TOKEN
+   ```
+
+   Give the file the same owner and rights as the others in `secrets/`. On a server set up with
+   [setup-server.md](setup-server.md):
+
+   ```sh
+   sudo chgrp 10001 secrets/shopapp && chmod 640 secrets/shopapp
+   ```
+
+3. **Add it to `config/access.yaml`**, with your app's address:
+
+   ```yaml
+   shopping:
+     url: https://shop.example.org/api/mcp
+     credential: shopapp               # the file secrets/shopapp
+   ```
+
+4. **Restart** with `docker compose down && docker compose up -d --build`, and write
+   `shopping list` to the brain.
+
+If it says it can't read the shopping app, `docker compose logs gateway | grep shopping` says why:
+
+| Message | Likely reason |
+|---|---|
+| HTTP 401 | `secrets/shopapp` is not the app's `MCP_TOKEN` |
+| HTTP 403 | the nginx line does not let the gateway's address in |
+| HTTP 404 | the nginx line is missing, the address is wrong, or MCP is off in the app |
+| a connection error | the gateway can't reach the app under its public name |
+
+The app has only one kind of token, and it could change the list too. The gateway keeps it
+read-only: its client can call only the app's two reading tools, and there is no write route. To
+end the access, change or empty `MCP_TOKEN` in ShopApp.
+
 ## Seafile (the brain's own library)
 
 1. Create the brain's Seafile account. If accounts are created through Authelia OIDC, sign in

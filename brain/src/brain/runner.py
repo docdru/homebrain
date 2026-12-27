@@ -37,7 +37,7 @@ def failure_reply(exc: Exception) -> str:
             detail = str(exc.response.json().get("detail", ""))
         except ValueError:
             detail = ""
-        if detail.endswith(": login failed"):  # only wiki routes report this
+        if detail.endswith(": login failed"):  # the wiki; shopping.py handles its own
             return ("I can't log in to the wiki right now, so that did not work. The gateway's "
                     "log says why (often the wiki credential in secrets/).")
     return "Sorry, that did not work. Try again later."
