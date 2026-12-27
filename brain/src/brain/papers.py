@@ -42,6 +42,8 @@ THIS_MINUTES = 15
 MAX_READ = 4
 MAX_ITEMS = 18
 MAX_AHEAD = timedelta(days=2 * 366)
+# From this many dates of one kind on, a document gets a set of its own.
+MANY_DATES = 4
 
 NO_IMAGE_MODEL = "it is a picture, and no model that can see pictures is set up for me yet"
 
@@ -133,6 +135,11 @@ class Paper(BaseModel):
     items: list[Item]
     # The address of a web page.
     url: str = ""
+    # Name of the set the important and the optional dates get, if there are many of a kind.
+    own: str = ""
+    own_optional: str = ""
+    # The same for todos that are kept as dates.
+    own_as_dates: str = ""
     # Some of it was saved, so a plain "yes" is about something else.
     partly: bool = False
 
@@ -235,6 +242,24 @@ def as_optional(request: str) -> bool | None:
     important" (False), or None if they don't say, or say both."""
     optional, important = bool(_AS_OPTIONAL.search(request)), bool(_AS_IMPORTANT.search(request))
     return optional if optional != important else None
+
+
+_PLACED = re.compile(r"\b(?:important|required|wichtig|pflicht|events?|\w*calendar|\w*kalender)",
+                     re.IGNORECASE)
+
+
+def _own_sets(items: list[Item], title: str, request: str) -> dict[str, str]:
+    """Names for the sets a document with many dates gets, unless the family said where its dates
+    belong. "Note the dates" alone doesn't say that."""
+    if (said := as_optional(request)) or (said is False and _PLACED.search(request)):
+        return {}
+    name = dates.set_name(title)
+    fixed = sum(not i.todo and not i.optional for i in items)
+    ideas = sum(not i.todo and i.optional for i in items)
+    due = sum(i.todo and i.day is not None for i in items)
+    return {"own": name if fixed >= MANY_DATES else "",
+            "own_optional": f"{name} optional" if ideas >= MANY_DATES else "",
+            "own_as_dates": name if fixed + due >= MANY_DATES else ""}
 
 
 def asks(text: str, shared: list[Shared]) -> bool:
@@ -472,10 +497,10 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
         if items:
             found_any = True
             stem = PurePosixPath(s.name).stem if s.kind == "pdf" else ""
+            title = (safe_title(found.title, 60) or safe_title(doc.title or stem, 60)
+                     or ("Photo" if s.photos else s.name))
             papers.append(Paper(t=now.timestamp(), source=source, items=items, url=s.url,
-                                title=safe_title(found.title, 60)
-                                or safe_title(doc.title or stem, 60)
-                                or ("Photo" if s.photos else s.name)))
+                                title=title, **_own_sets(items, title, request)))
     _set(store, _key(msg), papers)
     if found_any:
         total = sum(len(p.items) for p in papers)
@@ -486,12 +511,19 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
                      'or "discard".')
         if days := [i for p in papers for i in p.items if not i.todo]:
             other = "as important" if days[0].optional else "as optional"
+            own = [f"{mark} in \"{name}\"" for p in papers
+                   for mark, name in (("📅", p.own), ("💡", p.own_optional)) if name]
+            if own:
+                parts.append(f"There are many dates, so I'd keep them as a set of their own: "
+                             f'{", ".join(own)}. "save dates as <name>" gives another name.')
             parts.append(f'📅 is important and goes into the brief, 💡 is optional, '
-                         f'only for when you ask. To change one: "save {days[0].n} {other}". '
-                         '"save dates as <name>" keeps the dates on a page of their own.')
-        if any(i.todo and i.day for p in papers for i in p.items):
+                         f'only for when you ask. To change one: "save {days[0].n} {other}".'
+                         + ("" if own else ' "save dates as <name>" keeps the dates on a page '
+                                           "of their own."))
+        if due := [p for p in papers if any(i.todo and i.day for i in p.items)]:
+            own = [f'"{p.own_as_dates}"' for p in due if p.own_as_dates]
             parts.append('To keep the todos with a due date as dates instead: "save all as '
-                         'dates".')
+                         'dates"' + (f" (as the set {', '.join(own)})" if own else "") + ".")
     return "\n\n".join(parts)
 
 
@@ -649,10 +681,14 @@ def _origin(paper: Paper) -> str:
     return dates.clean(paper.title).strip("() ")
 
 
-def _saved(item: Item, paper: Paper, now: datetime, remind: bool) -> dates.Saved:
+def _saved(item: Item, paper: Paper, now: datetime, remind: bool, own: bool) -> dates.Saved:
+    """`own`: in the document's own set, whose name says already where the date is from."""
     assert item.day and item.last
     reminders = dates.evening_before(item.day, now) if remind else ()
-    return dates.Saved(item.day, f"{item.title} ({_origin(paper)})", item.last, item.at,
+    title = item.title
+    if not own or paper.url:
+        title += f" ({_origin(paper)})"
+    return dates.Saved(item.day, title, item.last, item.at,
                        item.until, reminders)
 
 
@@ -702,6 +738,10 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
     for index in range(len(papers)):
         paper = papers[index]
         chosen = [placed(i) for i in paper.items if wanted(i)]
+        # "save 2 as important" goes there, whatever else is in the document.
+        said = {i.n for i in chosen if None in c.move or i.n in c.move}
+        own = {False: paper.own_as_dates if c.as_dates else paper.own,
+               True: paper.own_optional}
         if tasks := [i for i in chosen if i.todo]:
             text = await gw.wiki_page(page) or ""
             have = {(t.text, t.due) for t in todo_mod.parse(page, text) if not t.done}
@@ -713,15 +753,18 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
             known += len(tasks) - len(lines)
             # Step by step, so a failure later doesn't write these again.
             _keep(store, msg, papers, index, tasks)
-        for optional in (False, True):
-            if not (days := [i for i in chosen if not i.todo and i.optional == optional]):
-                continue
+        groups: dict[tuple[bool, str], list[Item]] = {}
+        for i in chosen:
+            if not i.todo:
+                own_set = "" if name or i.n in said else own[i.optional]
+                groups.setdefault((i.optional, own_set), []).append(i)
+        for (optional, own_set), days in sorted(groups.items(), key=lambda g: g[0]):
             # Reminders for something optional only if it was named.
-            new = [_saved(i, paper, now, c.remind and (not optional or i.n in c.only))
-                   for i in days]
+            new = [_saved(i, paper, now, c.remind and (not optional or i.n in c.only),
+                          bool(own_set)) for i in days]
             title, change = await dates.add(
-                name or (dates.OPTIONAL if optional else dates.IMPORTANT), new, msg.sender, gw,
-                settings, now.date())
+                name or own_set or (dates.OPTIONAL if optional else dates.IMPORTANT), new,
+                msg.sender, gw, settings, now.date(), own=bool(own_set), quiet=optional)
             where.append(f"{len(days)} {'date' if len(days) == 1 else 'dates'} in {title}")
             changed.append(change)
             _keep(store, msg, papers, index, days)
