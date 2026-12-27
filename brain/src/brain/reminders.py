@@ -87,12 +87,17 @@ def describe(day: date, at: time | None) -> str:
     return f"{when} {at.strftime('%H:%M')}" if at else when
 
 
+async def extract(text: str, llm: Llm, now: datetime) -> ReminderFields:
+    """What the model reads out of one request; `check` checks it."""
+    return await llm.structured(
+        EXTRACT_SYSTEM.format(today=now.strftime("%A %Y-%m-%d"), tz=now.tzinfo),
+        text, ReminderFields, max_tokens=200)
+
+
 async def create(text: str, sender: str, gw: Gateway, llm: Llm, settings: Settings) -> str:
     now = datetime.now(settings.tz)
     try:
-        fields = await llm.structured(
-            EXTRACT_SYSTEM.format(today=now.strftime("%A %Y-%m-%d"), tz=settings.tz.key),
-            text, ReminderFields, max_tokens=200)
+        fields = await extract(text, llm, now)
     except LlmError:
         return f"I could not work out when. Try e.g. {EXAMPLE}."
     try:

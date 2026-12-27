@@ -1,0 +1,159 @@
+"""The understanding step, with a scripted model. How well a real one understands is for
+"brain check-understanding"."""
+
+import asyncio
+import json
+from typing import get_args
+
+import httpx
+import pytest
+from brain.cli import check_understanding
+from brain.gateway_client import Gateway
+from brain.llm import LlmError
+from brain.understand import (
+    HARMLESS,
+    SYSTEM,
+    Do,
+    Situation,
+    entry_change,
+    list_reply,
+    said,
+    understand,
+    which,
+)
+from brain.understanding_check import NOW, _harmful, _wanted, built_in, parse
+
+from brain import understand as module
+
+GROUP = Situation(name="Brain", sender="Alex", members=("Alex", "Sam"), addressed=True)
+CASES = built_in()
+
+
+def reply(**fields) -> str:
+    return json.dumps(fields)
+
+
+async def test_the_model_gets_the_message_and_facts_from_code(fake, llm):
+    fake.llm_replies = [reply(for_me=True, about=[], actions=[
+        {"do": "todo", "words": "milk money"}])]
+    where = Situation(name="Brain", sender="Alex", members=("Alex", "Sam"), addressed=True,
+                      list_entries=5, shared=(("pdf", 3),), earlier=("hi",))
+    got = await understand("put milk money on the list", where, llm)
+    assert [(a.do, a.words) for a in got.actions] == [("todo", "milk money")]
+    [call] = fake.llm_calls
+    user = call["messages"][1]["content"]
+    assert "a list of 5 todos" in user and "pdf, 3 minutes ago" in user
+    assert user.endswith("<message>\nput milk money on the list\n</message>")
+    assert call["temperature"] == 0 and call["response_format"]["type"] == "json_schema"
+
+
+async def test_code_knows_who_is_spoken_to(fake, llm):
+    not_mine = reply(for_me=False, actions=[{"do": "todo", "words": "milk"}], about=[])
+    fake.llm_replies = [not_mine, not_mine]
+    assert (await understand("milk", GROUP, llm)).actions
+    unclear = Situation(name="Brain", sender="Alex")
+    assert not (await understand("milk", unclear, llm)).actions
+
+
+async def test_a_long_message_is_cut_in_the_middle(fake, llm):
+    fake.llm_replies = [reply(for_me=True, actions=[], about=[])]
+    await understand("start " + "x" * 5000 + " end", GROUP, llm)
+    system, user = (m["content"] for m in fake.llm_calls[0]["messages"])
+    assert len(user) < 2300 and "start" in user and "end" in user and "first ten" in system
+
+
+async def test_no_answer_is_an_error_not_a_guess(fake, llm, monkeypatch):
+    fake.llm_replies = [reply(for_me=True, actions=[{"do": "sell_house", "words": ""}])] * 2
+    with pytest.raises(LlmError):
+        await understand("hm", GROUP, llm)
+    monkeypatch.setattr(module, "SECONDS", 0.01)
+
+    async def slow(*_, **__):
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(llm, "structured", slow)
+    with pytest.raises(LlmError, match="no answer"):
+        await understand("hm", GROUP, llm)
+
+
+@pytest.mark.parametrize("words,ok", [("Milk  money", True), ("milk\nmoney", True),
+                                      ("money for milk", False), ("", False)])
+def test_said(words, ok):
+    assert said(words, "Put milk money on it") is ok
+
+
+async def test_second_calls_only_return_what_is_there(fake, llm):
+    fake.llm_replies = [reply(decision="save", numbers=[3]), reply(op="remove", numbers=[]),
+                        reply(op="change", numbers=[1], kind="important"), reply(numbers=[1, 9])]
+    assert (await list_reply("the third", ["A", "B <x>"], llm)).decision == "unclear"
+    assert "2. B x\n" in fake.llm_calls[0]["messages"][1]["content"]
+    assert (await entry_change("away", ["A"], llm, NOW)).op == "unclear"
+    assert (await entry_change("A matters", ["A"], llm, NOW)).op == "move"
+    assert await which("both", ["A", "B"], llm) == []
+
+
+def test_the_prompt_explains_every_action():
+    assert all(do in SYSTEM for do in get_args(Do)) and HARMLESS < set(get_args(Do))
+
+
+def test_the_messages_are_sound():
+    known = {*get_args(Do), "-"}
+    tested = set()
+    for c in (c for c in CASES if c.kind == "understand"):
+        for do, words, about in (w for e in c.expected for w in _wanted(e)):
+            assert do in known, c
+            assert not words or said(words, c.text), c
+            assert not about or about in {"shopping", "birthdays", "new_features"}, c
+            tested.add(do)
+    assert tested == known
+    assert {c.kind for c in CASES} == {"understand", "replies", "changes", "reminders", "which"}
+    quiet = [c for c in CASES if c.kind == "understand"
+             and not _harmful(do for e in c.expected for do, _, _ in _wanted(e))]
+    assert len(quiet) >= 100 and len(CASES) >= 250
+    assert len({(c.text, c.where, c.kind) for c in CASES}) == len(CASES)
+
+
+OWN = """@ group
+todo[milk] | add milk
+answer | is there milk?
+@ group unclear
+- | bring milk
+= replies
+: 1. A
+: 2. B
+save 2 important | B matters
+"""
+
+
+async def test_check_understanding(fake, gw, settings, capsys, monkeypatch):
+    right = [reply(for_me=True, actions=[{"do": "todo", "words": "milk"}]),
+             reply(for_me=True, actions=[{"do": "answer", "words": "is there milk?"}]),
+             reply(for_me=False, actions=[]),
+             reply(decision="save", numbers=[2], kind="important")]
+    monkeypatch.setattr("brain.understanding_check.AT_ONCE", 1)
+    fake.llm_replies = list(right)
+    assert await check_understanding(settings, gw, OWN, only_own=True, times=1) == 0
+    out = capsys.readouterr().out
+    assert out.count("ok  ") == 7 and "went wrong" not in out and out.endswith("\npassed\n")
+    fake.llm_replies = [right[0], right[0], *right[2:]]  # a question becomes a todo
+    assert await check_understanding(settings, gw, OWN, only_own=True, times=1) == 1
+    out = capsys.readouterr().out
+    assert "1x HARM is there milk? -> todo[milk], expected answer" in out
+    assert "FAIL  Saves, changes" in out and "not passed" in out
+
+
+async def test_messages_kept_back_are_only_counted(settings, capsys):
+    gw = Gateway("http://gateway", transport=httpx.MockTransport(lambda _: httpx.Response(502)))
+    assert await check_understanding(settings, gw, times=1) == 1
+    out = capsys.readouterr().out
+    hidden = [c for c in CASES if c.kept_back]
+    assert len(hidden) == len(CASES) // 3 and "answers to messages that are kept back" in out
+    shown = {c.text for c in CASES if not c.kept_back}
+    assert not [c for c in hidden if c.text not in shown and f"x {c.text} ->" in out]
+    await gw.close()
+
+
+def test_own_messages_are_read_strictly():
+    for bad in ("no bar here", "@ somewhere\n- | hi", "@ group; cat 3\n- | hi"):
+        with pytest.raises(ValueError):
+            parse(bad)

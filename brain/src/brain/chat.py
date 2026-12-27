@@ -18,6 +18,7 @@ from . import (
     audience,
     birthdays,
     changelog,
+    changes,
     conventions,
     datelists,
     dates,
@@ -57,6 +58,8 @@ HELP = """I understand:
   from this PDF" (photo, link): I show the dates and keep them as a set of their own if you
   answer save dates
 • dates (or termine) to list the saved dates, forget dates <name> to remove a set
+• add dates to <name> to put dates I just showed you into a set I have, merge dates <name> into
+  <name> to put two sets together (I ask first), undo to take back such a change
 • shopping list (or einkaufsliste) to see what is still to buy
 • brief to get today's brief again
 • answer all (or antworte immer) and I answer in the group without my name, except when you
@@ -98,8 +101,8 @@ ANSWER_NAMED = {"answer by name", "answer only by name", "only answer by name",
 @dataclass(frozen=True)
 class Command:
     # learn | note | todo | todos | mytodos | remind | reminders | cancel | birthdays | brief |
-    # shopping | dates | savedates | discarddates | forgetdates | answerall | answernamed |
-    # changelog | whichchanges | help | question
+    # shopping | dates | savedates | adddates | discarddates | forgetdates | mergedates | undo |
+    # answerall | answernamed | changelog | whichchanges | help | question
     kind: str
     text: str = ""
     # savedates: with a message the evening before each date.
@@ -114,18 +117,20 @@ def parse(text: str, name: str, private: bool = False, named: bool = False) -> C
     if rest is not None:
         named, t = True, rest
     addressed = private or named
-    m = re.match(r"^(note|notiz)\s*[:\-]\s*(?P<rest>.+)$", t, re.IGNORECASE | re.DOTALL)
+    # "Todo - nothing today" in the group is not for the brain; with a colon it is.
+    mark = r"\s*[:\-]\s*" if addressed else r"\s*:\s*"
+    m = re.match(rf"^(note|notiz){mark}(?P<rest>.+)$", t, re.IGNORECASE | re.DOTALL)
     if m:
         return Command("note", m["rest"])
-    m = re.match(r"^(learn|merke|lerne)\s*[:\-]\s*(?P<rest>.+)$", t, re.IGNORECASE | re.DOTALL)
+    m = re.match(rf"^(learn|merke|lerne){mark}(?P<rest>.+)$", t, re.IGNORECASE | re.DOTALL)
     if m:
         return Command("learn", m["rest"])
-    m = re.match(r"^(todo|aufgabe)\s*[:\-]\s*(?P<rest>.+)$", t, re.IGNORECASE | re.DOTALL)
+    m = re.match(rf"^(todo|aufgabe){mark}(?P<rest>.+)$", t, re.IGNORECASE | re.DOTALL)
     if m:
         return Command("todo", m["rest"])
     # "remind: …" needs the colon, so ordinary chat ("remind me later") is left alone, also
     # in a private chat; only "Brain, remind us Friday …" (by name) works without it.
-    sep = r"\s*[:\-]?\s+" if named else r"\s*[:\-]\s*"
+    sep = r"\s*[:\-]?\s+" if named else mark
     m = re.match(r"^(remind(?:\s+(?:me|us))?|erinnere(?:\s+(?:mich|uns))?|erinnerung)"
                  + sep + r"(?P<rest>.+)$", t, re.IGNORECASE | re.DOTALL)
     if m:
@@ -136,6 +141,10 @@ def parse(text: str, name: str, private: bool = False, named: bool = False) -> C
         return Command("cancel", m["n"])
     if m := dates.SAVE.match(t):
         return Command("savedates", m["name"] or "")
+    if m := dates.ADD.match(t):
+        return Command("adddates", (m["name"] or m["zu"]).strip(" \"'“”„"))
+    if m := dates.MERGE.match(t):
+        return Command("mergedates", m["sets"])
     if dates.DISCARD.match(t):
         return Command("discarddates")
     if m := dates.FORGET.match(t):
@@ -143,6 +152,8 @@ def parse(text: str, name: str, private: bool = False, named: bool = False) -> C
     word = t.lower().rstrip("?!.")
     if word in {"dates", "termine"}:
         return Command("dates")
+    if word in changes.UNDO:
+        return Command("undo")
     if word in {"todos", "aufgaben"}:
         return Command("todos")
     if word in {"my todos", "my tasks", "meine todos", "meine aufgaben"}:
@@ -264,6 +275,13 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
                 named=msg.to_brain == "mention")
     now = datetime.now(settings.tz)
     shared = papers.note(store, msg, now)
+    if (change := _answered_change(cmd, msg, store, now)) is not None:
+        await gw.seen(msg.id)
+        yes, asked = change
+        if yes:
+            return await changes.carry_out(asked, msg, gw, store, now)
+        changes.drop(store, msg)
+        return "OK, I changed nothing."
     if ((cmd is None or cmd.kind == "question") and not any(f.calendar for f in msg.files)
             and await _for_the_brain(cmd, msg, gw, settings, store, now)
             and (wanted_set := await datelists.request(cmd.text if cmd else msg.text, msg, llm,
@@ -330,6 +348,22 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
     return reply
 
 
+def _answered_change(cmd: Command | None, msg: InboundMessage, store: Store, now: datetime
+                     ) -> tuple[bool, changes.Change] | None:
+    """A plain yes or no to "Shall I?", and the change it is about. None for anything else, also
+    if the brain asked about something newer."""
+    if cmd is not None and cmd.kind != "question":
+        return None
+    if cmd is None and (msg.to_members or not audience.answers_all(store)):
+        return None  # that may be for someone else
+    word = (cmd.text if cmd else msg.text).lower().strip().rstrip("!. ")
+    if word not in dates.YES | dates.NO or not (asked := changes.asked(store, msg, now)):
+        return None
+    newer = [o.t for o in dates.offers(store, msg, now)] + [
+        p.t for p in papers.pending(store, msg, now)]
+    return None if any(t > asked.t for t in newer) else (word in dates.YES, asked)
+
+
 def _whole_set(text: str) -> papers.Choice | None:
     """ "save them", "save all with reminders", "discard them": an answer to an offered set of
     dates, which has no numbers or kinds to choose from."""
@@ -366,13 +400,16 @@ async def _about_papers(cmd: Command | None, overheard: bool, msg: InboundMessag
     time after it was shared. None if the message is about something else."""
     waiting = papers.pending(store, msg, now)
     calendars = dates.offers(store, msg, now)
-    if cmd and cmd.kind in {"savedates", "discarddates"}:
+    if cmd and cmd.kind in {"savedates", "adddates", "discarddates"}:
         # These words are for calendar files first.
         if not waiting or calendars:
             return None
         await gw.seen(msg.id)
         if cmd.kind == "discarddates":
             return papers.discard(msg, store)
+        changes.forget(store, msg)
+        if cmd.kind == "adddates" and (no := await dates.missing(cmd.text, gw, settings)):
+            return no
         return await papers.save(papers.Choice(save=True, todos=False), msg, gw, settings, store,
                                  now, name=cmd.text)
     if cmd and cmd.kind != "question":
@@ -382,6 +419,8 @@ async def _about_papers(cmd: Command | None, overheard: bool, msg: InboundMessag
     chosen = papers.choice(text)
     if chosen and papers.applies(chosen, waiting, addressed, overheard, msg, now):
         await gw.seen(msg.id)
+        if chosen.save:
+            changes.forget(store, msg)
         reply = (await papers.save(chosen, msg, gw, settings, store, now) if chosen.save
                  else papers.discard(msg, store))
         if chosen.plain and calendars:  # one yes for everything that was asked
@@ -449,9 +488,15 @@ def _recent_notes(page: str) -> str:
                      for e in entries[-RECENT_NOTES:])
 
 
+# What writes to the wiki. "undo" after one of these must not take back something older.
+SAVING = {"note", "learn", "todo", "remind", "cancel", "savedates", "adddates", "forgetdates"}
+
+
 async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
                   settings: Settings, store: Store, now: datetime,
                   overheard: bool = False) -> str | None:
+    if cmd.kind in SAVING:
+        changes.forget(store, msg)
     if cmd.kind == "help":
         return HELP.format(name=settings.name, mode=(
             "I answer all" if audience.answers_all(store) else "only by name"))
@@ -527,6 +572,15 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
         return await shopping.listing(gw)
     if cmd.kind == "savedates":
         return await dates.save(cmd.text, msg, gw, settings, store, now, cmd.remind)
+    if cmd.kind == "adddates":
+        if dates.offers(store, msg, now) and (
+                no := await dates.missing(cmd.text, gw, settings)):
+            return no
+        return await dates.save(cmd.text, msg, gw, settings, store, now, add_only=True)
+    if cmd.kind == "mergedates":
+        return await dates.merge(cmd.text, msg, gw, settings, store, now)
+    if cmd.kind == "undo":
+        return await changes.undo(msg, gw, store, now)
     if cmd.kind == "discarddates":
         return dates.discard(msg, store, now)
     if cmd.kind == "forgetdates":

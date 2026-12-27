@@ -8,6 +8,7 @@ written into the clone's config or shown in a process list.
 """
 
 import asyncio
+import hashlib
 import os
 import re
 import subprocess
@@ -41,6 +42,10 @@ LOGIN_REFUSED = re.compile(r"could not read username|authentication failed|"
 
 class PathRefused(Exception):
     pass
+
+
+class PageChanged(Exception):
+    """The page is not what the brain read any more, so its change was not written."""
 
 
 class WikiConnector:
@@ -141,7 +146,27 @@ class WikiConnector:
         self._git("pull", "--rebase", "--quiet", "origin", self.config.branch)
         self._last_pull = time.monotonic()
 
-    def _commit_and_push(self, rel: str, message: str) -> None:
+    def _replace(self, rel: str, full: Path, content: str, message: str, replaces: str) -> None:
+        """Write a page only if it still is what the brain read. An edit that arrives while this
+        is pushed counts too, so nothing is merged into it."""
+        for attempt in range(3):
+            self._pull(True)
+            current = full.read_text(encoding="utf-8") if full.is_file() else None
+            if current is None or hashlib.sha256(current.encode()).hexdigest() != replaces:
+                raise PageChanged(rel)
+            if current == content:
+                return
+            before = self._git("rev-parse", "HEAD").strip()
+            full.write_text(content, encoding="utf-8")
+            try:
+                self._commit_and_push(rel, message, retry=False)
+                return
+            except WikiError:
+                self._git("reset", "--quiet", "--hard", before)
+                if attempt == 2:
+                    raise
+
+    def _commit_and_push(self, rel: str, message: str, retry: bool = True) -> None:
         if self.read_only:
             raise PathRefused("this wiki is read only")
         self._git("add", "--", rel)
@@ -153,7 +178,7 @@ class WikiConnector:
                 self._git("push", "--quiet", "origin", f"HEAD:{self.config.branch}")
                 return
             except WikiError:
-                if attempt == 2:
+                if attempt == 2 or not retry:
                     raise
                 self._git("pull", "--rebase", "--quiet", "origin", self.config.branch)
 
@@ -237,17 +262,24 @@ class WikiConnector:
                     return hits[:limit]
         return hits
 
-    async def write(self, path: str, content: str, message: str | None) -> str:
+    async def write(self, path: str, content: str, message: str | None,
+                    replaces: str | None = None) -> str:
+        """`replaces`: the SHA-256 of the page this is a change to."""
         rel, full = self._page(path)
         if not self.writable(rel):
             raise PathRefused(f"the brain may not write {rel!r}")
         if len(content.encode()) > MAX_PAGE_BYTES:
             raise PathRefused("page too large")
+        if not content.endswith("\n"):
+            content += "\n"
         async with self._lock:
+            if replaces:
+                await asyncio.to_thread(self._replace, rel, full, content,
+                                        message or f"Update {rel}", replaces)
+                return rel
             await asyncio.to_thread(self._pull, True)
             full.parent.mkdir(parents=True, exist_ok=True)
-            full.write_text(content if content.endswith("\n") else content + "\n",
-                            encoding="utf-8")
+            full.write_text(content, encoding="utf-8")
             await asyncio.to_thread(self._commit_and_push, rel, message or f"Update {rel}")
         return rel
 

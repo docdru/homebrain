@@ -1,3 +1,4 @@
+import hashlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -142,6 +143,28 @@ def test_wiki_read_write_append(api, wiki_remote, tmp_path):
                                   "Notes/.hidden.md", "Notes/script.sh"])
 def test_wiki_write_outside_prefixes_refused(api, path):
     assert api.put(f"/v1/wiki/pages/{path}", json={"content": "x"}).status_code in {403, 404}
+
+
+def test_wiki_change_only_to_the_page_that_was_read(api, wiki_remote, tmp_path):
+    url = "/v1/wiki/pages/Todos/Family.md"
+
+    def put(content: str, read: str):
+        return api.put(url, json={"content": content,
+                                  "replaces": hashlib.sha256(read.encode()).hexdigest()})
+
+    first = api.get(url).json()["content"]
+    assert put("- [ ] One\n", first).status_code == 200
+    assert put("- [ ] Two\n", first).status_code == 409
+    # An edit in the wiki that the gateway has not pulled yet counts too.
+    other = tmp_path / "other"
+    git("clone", str(wiki_remote), str(other), cwd=tmp_path)
+    (other / "Todos/Family.md").write_text("- [ ] By hand\n")
+    git("commit", "-qam", "by hand", cwd=other)
+    git("push", "-q", cwd=other)
+    assert put("- [ ] Two\n", "- [ ] One\n").status_code == 409
+    assert put("- [ ] Two\n", "- [ ] By hand\n").status_code == 200
+    assert api.put("/v1/wiki/pages/Notes/New.md", json={
+        "content": "x", "replaces": "0" * 64}).status_code == 409
 
 
 def test_wiki_merges_concurrent_edits(api, wiki_remote, tmp_path):

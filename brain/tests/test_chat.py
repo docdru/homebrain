@@ -6,7 +6,7 @@ from brain import chat
 
 @pytest.mark.parametrize("text,kind,rest", [
     ("note: dentist moved to Tuesday", "note", "dentist moved to Tuesday"),
-    ("Notiz - Oma anrufen", "note", "Oma anrufen"),
+    ("Brain, Notiz - Oma anrufen", "note", "Oma anrufen"),
     ("todo: buy milk", "todo", "buy milk"),
     ("Aufgabe: Steuererklärung", "todo", "Steuererklärung"),
     ("Brain, todo: buy milk", "todo", "buy milk"),

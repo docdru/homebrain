@@ -22,7 +22,7 @@ import httpx
 from homebrain_contracts import InboundMessage
 from pydantic import BaseModel, Field
 
-from . import audience, dates, ocr, pictures
+from . import audience, changes, dates, ocr, pictures
 from . import todos as todo_mod
 from .gateway_client import FileUnreadable, Gateway
 from .llm import Llm, LlmError
@@ -538,16 +538,22 @@ _FILL = set("please bitte them it these those down the of for us me in your wiki
             "nein".split())
 
 
+# "save 1-3"
+_RANGE = re.compile(r"\b(\d{1,3})\s*(?:-|–|bis|to)\s*(\d{1,3})\b", re.IGNORECASE)
 _AS_DATES = re.compile(r"\b(?:as|als)\s+(?:dates?|termine?)\b", re.IGNORECASE)
 _AS_TODOS = re.compile(r"\b(?:as|als)\s+(?:todos?|tasks?|aufgaben?)\b", re.IGNORECASE)
 
 
 def choice(text: str) -> Choice | None:
-    """Reads "save 1 and 3", "please note them", "speichere die Termine", "save all but 2",
-    "yes" or "discard". Any word it doesn't know makes it something else."""
+    """Reads "save 1 and 3", "save 1-3", "please note them", "speichere die Termine", "save all
+    but 2", "yes" or "discard". Any word it doesn't know makes it something else."""
     word = text.lower().strip().rstrip("!. ")
     if word in dates.YES | dates.NO:
         return Choice(save=word in dates.YES, plain=True)
+    ranges = [(int(m[1]), int(m[2])) for m in _RANGE.finditer(text)]
+    if any(not a <= b < a + 100 for a, b in ranges):
+        return None
+    text = _RANGE.sub(lambda m: " ".join(map(str, range(int(m[1]), int(m[2]) + 1))), text)
     text, as_dates = _AS_DATES.subn(" ", text)
     if as_dates and _AS_TODOS.search(text):  # "1 as dates and 2 as todos" takes two answers
         return None
@@ -692,6 +698,7 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
     page = settings.todo_pages[0]
     added = known = 0
     where: list[str] = []
+    changed: list[changes.Page | None] = []
     for index in range(len(papers)):
         paper = papers[index]
         chosen = [placed(i) for i in paper.items if wanted(i)]
@@ -712,14 +719,20 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
             # Reminders for something optional only if it was named.
             new = [_saved(i, paper, now, c.remind and (not optional or i.n in c.only))
                    for i in days]
-            title = await dates.add(name or (dates.OPTIONAL if optional else dates.IMPORTANT), new,
-                                    msg.sender, gw, settings, now.date())
+            title, change = await dates.add(
+                name or (dates.OPTIONAL if optional else dates.IMPORTANT), new, msg.sender, gw,
+                settings, now.date())
             where.append(f"{len(days)} {'date' if len(days) == 1 else 'dates'} in {title}")
+            changed.append(change)
             _keep(store, msg, papers, index, days)
     done = []
     if added:
         done.append(f"{dates.count(added, 'todo', 'todos')} in {page.removesuffix('.md')}")
     out = f"Saved {' and '.join(done + where)}." if done or where else ""
+    pages = [c for c in changed if c]
+    if pages and len(pages) == len(changed) and not added:  # all of it can be taken back
+        changes.record(store, msg, dates.joined(pages), now)
+        out += ' "undo" takes it back.'
     if known:
         out += f" {dates.count(known, 'todo was', 'todos were')} already on the list."
     if left := sum(len(p.items) for p in papers):
