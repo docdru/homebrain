@@ -71,7 +71,8 @@ Leave out dates that are only mentioned, such as when the letter was written, an
 
 
 PICTURES = """
-The text was read from a picture and can have mistakes; [?] is something that could not be read.
+The text was read from a picture and can have mistakes; [?] is something that could not be read,
+and a | or line break can split what belongs together, such as the parts of a date.
 Leave out an entry whose date is unclear because of that, and say so in the summary."""
 MAX_TEXT = 20_000
 # Fewer letters than this is a photo of something else.
