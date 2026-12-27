@@ -23,7 +23,7 @@ async def test_check_model_fails_on_a_wrong_answer(gw, fake, settings, capsys):
 async def test_check_model_tries_pictures(gw, fake, settings, capsys):
     note = '{"title": "Elternabend", "date": "2027-01-14"}'
     seeing = replace(settings, image_model="eyes")
-    fake.llm_replies = ["A spirit.", note, "Zahnarzt\n23. Juni 2028"]
+    fake.llm_replies = ["A spirit.", note, "Zahnarzt | 23. Juni | 2028"]
     assert await check_model(seeing, gw) == 0
     assert fake.llm_calls[2]["model"] == "eyes"
     assert len(fake.llm_calls[2]["messages"][1]["content"]) == 2

@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import io
 import logging
+import re
 import socket
 import sys
 import time
@@ -100,7 +101,8 @@ async def check_model(settings: Settings, gw: Gateway) -> int:
         # The date is only in the picture, so a model that can't see can't get it right.
         got = " ".join((await ocr.read([_test_page("Zahnarzt 23. Juni 2028")], llm, settings)
                         ).split())
-        if "23. Juni 2028" not in got:
+        # Only the words count: models set their own line breaks and separators.
+        if "23 Juni 2028" not in " ".join(re.findall(r"\w+", got)):
             raise LlmError(f"read the wrong text: {got[:100]!r}. Can this model see pictures?")
         return got[:100]
 
