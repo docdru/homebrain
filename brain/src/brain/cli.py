@@ -13,6 +13,7 @@ import httpx
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel
 
+from . import ocr
 from .brief import compose, deliver
 from .gateway_client import Gateway
 from .llm import Llm, LlmError
@@ -77,8 +78,8 @@ def _test_page(text: str) -> bytes:
 
 
 async def check_model(settings: Settings, gw: Gateway) -> int:
-    """Ask the model for text and for JSON, and the image model about two pictures, the way the
-    brain does, with invented content."""
+    """Ask the model for text and for JSON, and the image model to read a picture, the way the brain
+    does, with invented content."""
     llm = Llm(gw, settings.model, settings.reasoning, settings.think_tokens)
     print(f"model {settings.model}, BRAIN_REASONING={settings.reasoning or '(empty)'}")
 
@@ -96,15 +97,12 @@ async def check_model(settings: Settings, gw: Gateway) -> int:
         return f"{got.title}, {got.date}"
 
     async def seeing() -> str:
-        # The date is only in the pictures, so a model that can't see can't get it right.
-        got = await llm.with_model(settings.image_model).structured(
-            "The two pictures are the pages of one note. Read the title and the date "
-            "(YYYY-MM-DD) from them. Answer as JSON with the fields title and date.",
-            "Pages: 2", _Appointment, max_tokens=100,
-            images=[_test_page("Zahnarzt"), _test_page("23. Juni 2028")])
-        if got.date != date(2028, 6, 23):
-            raise LlmError(f"read the wrong date: {got.date}. Can this model see pictures?")
-        return f"{got.title}, {got.date}"
+        # The date is only in the picture, so a model that can't see can't get it right.
+        got = " ".join((await ocr.read([_test_page("Zahnarzt 23. Juni 2028")], llm, settings)
+                        ).split())
+        if "23. Juni 2028" not in got:
+            raise LlmError(f"read the wrong text: {got[:100]!r}. Can this model see pictures?")
+        return got[:100]
 
     checks = [("text", text), ("JSON", structured)]
     if settings.image_model:

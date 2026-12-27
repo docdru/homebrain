@@ -1,9 +1,9 @@
 """Todos and dates in PDFs, photos and web pages the family shares in Signal, e.g. a letter from
 school.
 
-The gateway turns the file or page into text; photos and scanned PDFs go to a model that can see,
-as pictures (see pictures.py). The model lists what is in it, in a call that can
-do nothing else, and code checks the list. The brain shows it with numbers and writes nothing
+The gateway turns the file or page into text; the text in photos and scanned PDFs is copied out by
+a separate model that can see (see pictures.py and ocr.py). The main model lists what is in it, in
+a call that can do nothing else, and code checks the list. The brain shows it with numbers and writes nothing
 until the person who asked says so. Then todos go to the family's todo page (one with a due date
 is posted in the group on that day, like any other) and dates to a page under Notes/Dates/
 (see dates.py).
@@ -22,7 +22,7 @@ import httpx
 from homebrain_contracts import InboundMessage
 from pydantic import BaseModel, Field
 
-from . import audience, dates, pictures
+from . import audience, dates, ocr, pictures
 from . import todos as todo_mod
 from .gateway_client import FileUnreadable, Gateway
 from .llm import Llm, LlmError
@@ -69,9 +69,11 @@ Leave out dates that are only mentioned, such as when the letter was written, an
 
 
 PICTURES = """
-The document is in the pictures, its pages in order. Read only what you can clearly see: leave out
-an entry whose text or date is hard to read, and say so in the summary. A photo that is not a
-document or notice has no items."""
+The text was read from a picture and can have mistakes; [?] is something that could not be read.
+Leave out an entry whose date is unclear because of that, and say so in the summary."""
+MAX_TEXT = 20_000
+# Fewer letters than this is a photo of something else.
+MIN_LETTERS = 20
 
 
 class FoundItem(BaseModel):
@@ -335,12 +337,12 @@ def prune(store: Store, now: datetime) -> None:
 class _Document:
     title: str = ""
     text: str = ""
-    pages: list[bytes] = field(default_factory=list)
     note: str = ""
+    from_picture: bool = False
 
 
-async def _open(s: Shared, gw: Gateway, settings: Settings) -> _Document:
-    """The text, or the pages as pictures. Raises FileUnreadable."""
+async def _open(s: Shared, gw: Gateway, llm: Llm, settings: Settings) -> _Document:
+    """The text of what was shared, also of a picture. Raises FileUnreadable or LlmError."""
     if not s.photos:
         doc = await gw.shared_text(s.id, s.index, link=s.link)
         if not doc.scan:
@@ -365,26 +367,25 @@ async def _open(s: Shared, gw: Gateway, settings: Settings) -> _Document:
         raise FileUnreadable("it takes too long to open") from exc
     if not pages:
         raise FileUnreadable("it has no pages")
-    return _Document(pages=pages, note=f"It has {total} pages; I only read the first {len(pages)}."
-                     if total > len(pages) else "")
-
-
-async def _ask(doc: _Document, name: str, request: str, llm: Llm, settings: Settings,
-               now: datetime) -> Found:
-    system = SYSTEM.format(today=now.strftime("%A %Y-%m-%d"))
-    user = (f"The family member wrote: {todo_mod.one_line(request) or '(nothing)'}\n\n"
-            f"Name: {doc.title or name}\n\n")
-    if not doc.pages:
-        return await llm.structured(system, f"{user}<document>\n{doc.text}\n</document>", Found,
-                                    max_tokens=2500)
     try:
-        return await llm.with_model(settings.image_model).structured(
-            system + PICTURES, f"{user}Pages: {len(doc.pages)}", Found, max_tokens=2500,
-            images=doc.pages)
+        text = await ocr.read(pages, llm, settings)
     except httpx.HTTPStatusError as exc:
         # E.g. the model is not in access.yaml, or can't see. "brain check-model" tells which.
         log.warning("image model: %s", exc.response.text[:200])
         raise FileUnreadable("the model I use for pictures refused it") from exc
+    if sum(c.isalpha() for c in text) < MIN_LETTERS:
+        raise FileUnreadable("I see no text in it")
+    return _Document(text=text[:MAX_TEXT], from_picture=True,
+                     note=f"It has {total} pages; I only read the first {len(pages)}."
+                     if total > len(pages) else "")
+
+
+async def _ask(doc: _Document, name: str, request: str, llm: Llm, now: datetime) -> Found:
+    system = SYSTEM.format(today=now.strftime("%A %Y-%m-%d"))
+    user = (f"The family member wrote: {todo_mod.one_line(request) or '(nothing)'}\n\n"
+            f"Name: {doc.title or name}\n\n<document>\n{doc.text}\n</document>")
+    return await llm.structured(system + (PICTURES if doc.from_picture else ""), user, Found,
+                                max_tokens=2500)
 
 
 async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gateway, llm: Llm,
@@ -400,8 +401,8 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
         shared = shared[:MAX_READ]
     for s in shared:
         try:
-            doc = await _open(s, gw, settings)
-            found = await _ask(doc, s.name, request, llm, settings, now)
+            doc = await _open(s, gw, llm, settings)
+            found = await _ask(doc, s.name, request, llm, now)
         except FileUnreadable as exc:
             parts.append(f"I could not read {s.name}: {exc}.")
             continue
@@ -422,7 +423,7 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
             lines.append(f"Left out: {', '.join(left_out)}.")
         if doc.note:
             lines.append(doc.note)
-        if doc.pages and items:
+        if doc.from_picture and items:
             lines.append("I read this from a picture, so please check the dates.")
         parts.append("\n".join(lines))
         if items:

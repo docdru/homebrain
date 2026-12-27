@@ -37,11 +37,19 @@ class Llm:
             body["reasoning_effort"] = self.reasoning
         return body
 
-    async def text(self, system: str, user: str, max_tokens: int = 800) -> str:
+    async def text(self, system: str, user: str, max_tokens: int = 800,
+                   images: Sequence[bytes] = (), temperature: float = 0.3) -> str:
+        """`images` are JPEGs, for a model that can see."""
+        asked: str | list[dict[str, object]] = user
+        if images:
+            asked = [{"type": "text", "text": user}, *(
+                {"type": "image_url", "image_url": {
+                    "url": "data:image/jpeg;base64," + base64.b64encode(i).decode()}}
+                for i in images)]
         data = await self.gateway.chat(self._request(
             messages=[{"role": "system", "content": system},
-                      {"role": "user", "content": user}],
-            temperature=0.3,
+                      {"role": "user", "content": asked}],
+            temperature=temperature,
             max_tokens=max_tokens,
         ))
         try:
@@ -59,28 +67,21 @@ class Llm:
         return text
 
     async def structured(self, system: str, user: str, schema: type[T],
-                         max_tokens: int = 600, images: Sequence[bytes] = ()) -> T:
-        """Ask for JSON matching `schema`; one retry on invalid output. `images` are JPEGs, for a
-        model that can see."""
+                         max_tokens: int = 600) -> T:
+        """Ask for JSON matching `schema`; one retry on invalid output."""
         last: Exception | None = None
-        content: str | list[dict[str, object]] = user
-        if images:
-            content = [{"type": "text", "text": user}, *(
-                {"type": "image_url", "image_url": {
-                    "url": "data:image/jpeg;base64," + base64.b64encode(i).decode()}}
-                for i in images)]
         for _ in range(2):
             data = await self.gateway.chat(self._request(
                 messages=[{"role": "system", "content": system},
-                          {"role": "user", "content": content}],
+                          {"role": "user", "content": user}],
                 temperature=0,
                 max_tokens=max_tokens,
                 response_format={"type": "json_schema", "json_schema": {
                     "name": schema.__name__, "schema": schema.model_json_schema()}},
             ))
             try:
-                answer = strip_thinking(data["choices"][0]["message"]["content"])  # type: ignore[index]
-                return schema.model_validate(json.loads(_json_part(answer)))
+                content = strip_thinking(data["choices"][0]["message"]["content"])  # type: ignore[index]
+                return schema.model_validate(json.loads(_json_part(content)))
             except (KeyError, IndexError, TypeError, ValueError, ValidationError) as exc:
                 last = exc
         raise LlmError(f"invalid structured output: {last}")

@@ -280,6 +280,9 @@ def picture(kind: str = "JPEG", size: tuple[int, int] = (60, 40), color="red", *
     return out.getvalue()
 
 
+TEXT = "Liebe Eltern, bitte bringt am Freitag einen Kuchen mit."
+
+
 def scan(pages: int = 1) -> bytes:
     out = io.BytesIO()
     first, *rest = [Image.new("RGB", (400, 600), "blue") for _ in range(pages)]
@@ -305,25 +308,30 @@ def seen_pictures(call: dict) -> list[Image.Image]:
     return [Image.open(io.BytesIO(base64.b64decode(u.removeprefix(prefix)))) for u in urls]
 
 
-async def test_a_scanned_pdf_goes_to_the_image_model(fake, see):
+async def test_the_image_model_only_reads_and_the_main_model_decides(fake, see):
     fake.shared_texts[1, "files", 0] = None
     fake.shared_content[1, "files", 0] = scan(10)
-    fake.llm_replies = [LETTER]
+    fake.llm_replies = [*[f"Seite {n}: {TEXT}" for n in range(1, 8)], "NO TEXT", LETTER]
     reply = await see(msg(files=("letter.pdf",)))
     assert "1. ☐ Return the form" in reply and "please check the dates" in reply
     assert "It has 10 pages; I only read the first 8." in reply
-    [call] = fake.llm_calls
-    assert call["model"] == "eyes" and call["response_format"]["type"] == "json_schema"
-    pages = seen_pictures(call)
-    assert len(pages) == 8 and max(pages[0].size) == pictures.MAX_SIDE
+    *reading, deciding = fake.llm_calls
+    assert [c["model"] for c in reading] == ["eyes"] * 8
+    assert all("response_format" not in c for c in reading)
+    [page] = seen_pictures(reading[0])
+    assert max(page.size) == pictures.MAX_SIDE
+    assert deciding["model"] == "test-model"
+    system, user = (m["content"] for m in deciding["messages"])
+    assert "[?]" in system and "<document>\nSeite 1: Liebe Eltern" in user
+    assert "Seite 7" in user and "NO TEXT" not in user
     assert "Saved 2 todos" in await see("yes")
 
 
 async def test_photos_of_one_message_are_one_letter(fake, see):
     fake.shared_content |= {(1, "files", 0): picture(), (1, "files", 1): picture("PNG")}
-    fake.llm_replies = [found(item("todo", "Bring cake", day(2)), title="")]
+    fake.llm_replies = [TEXT, TEXT, found(item("todo", "Bring cake", day(2)), title="")]
     assert "your 2 photos: " in await see(msg(files=("1.jpg", "2.jpg")))
-    assert len(fake.llm_calls) == 1 and len(seen_pictures(fake.llm_calls[0])) == 2
+    assert [c["model"] for c in fake.llm_calls] == ["eyes", "eyes", "test-model"]
     await see("save all")
     assert bullets(fake, TODOS)[-1] == f"- [ ] Bring cake (Photo) due: {day(2)}"
 
@@ -334,7 +342,7 @@ async def test_family_photos_in_the_group_are_left_alone(fake, see, store):
     assert await see(msg(files=("a.jpg",), group=True)) is None
     assert await see(msg("look at this!", ("b.jpg",), group=True, id_=2)) is None
     assert fake.llm_calls == [] and fake.ever_seen == []
-    fake.llm_replies = [LETTER, LETTER]
+    fake.llm_replies = [TEXT, LETTER, TEXT, LETTER]
     assert "1. ☐" in await see(msg("any dates here?", ("c.jpg",), group=True, id_=3))
     assert "1. ☐" in await see(msg("Brain, check the photo", group=True, id_=4))
 
@@ -346,6 +354,13 @@ async def test_holiday_photos_do_not_hide_the_letter(fake, see):
         await see(msg(files=("beach.jpg",), group=True, id_=i))
     fake.llm_replies = [LETTER]
     assert "letter.pdf: " in await see(msg("Brain, check the letter", group=True, id_=12))
+
+
+async def test_a_photo_without_text(fake, see):
+    fake.shared_content[1, "files", 0] = picture()
+    fake.llm_replies = ["NO TEXT"]
+    assert "I see no text in it" in await see(msg(files=("beach.jpg",)))
+    assert len(fake.llm_calls) == 1
 
 
 async def test_without_an_image_model_it_says_so(fake, say):

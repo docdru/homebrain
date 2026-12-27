@@ -68,11 +68,11 @@ llm:
 
 Set the same name in `.env`: `BRAIN_MODEL=provider/model-name`.
 
-To let the brain read photos of letters and scanned PDFs, it needs a model that can see pictures
+To let the brain read photos of letters and scanned PDFs, give it a second model that can see
+pictures. It only copies out their text; `BRAIN_MODEL` does everything else and stays as it is
 (Infomaniak lists `mistralai/Mistral-Small-4-119B-2603` with image input, but
 `google/gemma-4-31B-it` as text only). Put its name in `.env` too:
-`BRAIN_IMAGE_MODEL=provider/image-model`. It can be the same as `BRAIN_MODEL` or a second one used
-only for pictures; either way it must be in the `models` list above, e.g.
+`BRAIN_IMAGE_MODEL=provider/image-model`. It must be in the `models` list above too, e.g.
 `models: [provider/model-name, provider/image-model]`. The provider then sees those pictures.
 Without it, the brain says that it can't read them.
 

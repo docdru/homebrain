@@ -33,8 +33,9 @@ class Settings:
     brief_time: time = time(7, 0)
     brief_cutoff: time = time(12, 0)
     model: str = "qwen3.5:9b"
-    # The model that reads photos and scanned PDFs; it can be the same one. Empty: none can, and
-    # the brain says so. A model that can't see might make something up instead of failing.
+    # The model that copies out the text in photos and scanned PDFs, and is used for nothing else.
+    # Empty: the brain says it can't read pictures. It isn't BRAIN_MODEL by default, because a
+    # model that can't see might make something up instead of failing.
     image_model: str = ""
     # Passed as reasoning_effort: "none" turns thinking off (the default: thinking is too slow
     # on a 16 GB laptop), "" keeps the model's default, or low/medium/high where supported.
