@@ -183,7 +183,7 @@ The brain gets its own Authelia user, like a family member, and the family share
 ### Next
 
 1. **Reminders from documents**: when a summarised letter has a due date, the brief offers a reminder and a family member confirms it with one reply, so untrusted text never adds reminders by itself.
-2. **Eval set** of 20–30 fixture cases, including German letters and injection attempts, and a runner to compare models on the Air.
+2. **Understanding free wording**: one short model call picks what a family member wants from a closed list, from their own words only; code checks and does it. The call and its test (`brain check-understanding`, several hundred invented messages) are built, but the chat does not use them yet. That follows only if the model passes the test.
 3. **Weather** (Open-Meteo, location in private config) and **town pages** (fixed URL list, change detection).
 4. **Changing the shopping list** (add, mark as bought) from Signal, as commands parsed by code, if the family wants it.
 5. **Email**: a separate mailbox for the brain that the family forwards to, treated as untrusted input.

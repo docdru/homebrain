@@ -108,6 +108,31 @@ Each line should start with `ok` (or `skip` for pictures, if you set no image mo
 | model not allowed | the name is missing from `models` in `access.yaml` |
 | gateway not reachable | `docker compose logs gateway` says why it refuses to start |
 
+### Does it understand the family?
+
+`check-understanding` sends the model several hundred invented messages in English and German and
+compares what it makes of them with what was meant. It takes a few minutes and costs a few cents.
+Nothing in the chat uses this yet; the result decides whether it can.
+
+```sh
+docker compose run --rm --no-deps brain brain check-understanding
+```
+
+It ends with `passed` or `not passed`, and lists what went wrong. A third of the messages are kept
+back and only counted.
+
+Your own messages are the better test. Put some in a file under `local/`, which git ignores, one
+per line as `expected | message`. The top of
+[understanding_cases.txt](../brain/src/brain/understanding_cases.txt) explains the form. The model's
+provider sees them, like any chat message.
+
+```sh
+mkdir -p local && nano local/my-messages.txt
+docker compose run --rm --no-deps -T brain brain check-understanding --only-own < local/my-messages.txt
+```
+
+The output then has your messages in it, so don't post it in a public issue.
+
 `docker compose logs gateway` also shows whether your calendars and wikis are reachable from the
 server.
 

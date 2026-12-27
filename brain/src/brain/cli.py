@@ -14,7 +14,7 @@ import httpx
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel
 
-from . import ocr
+from . import ocr, understanding_check
 from .brief import compose, deliver
 from .gateway_client import Gateway
 from .llm import Llm, LlmError
@@ -127,6 +127,39 @@ async def check_model(settings: Settings, gw: Gateway) -> int:
     return 0 if ok else 1
 
 
+async def check_understanding(settings: Settings, gw: Gateway, own: str = "",
+                              only_own: bool = False,
+                              times: int = understanding_check.TIMES) -> int:
+    """Ask the model what the family wants in many invented messages, and compare. `own`: more
+    messages in the same form, from the person who runs it."""
+    llm = Llm(gw, settings.model, settings.reasoning, settings.think_tokens)
+    cases = [] if only_own else understanding_check.built_in()
+    cases += understanding_check.parse(own, own=True)
+    if not cases:
+        print("no messages to test")
+        return 1
+    print(f"model {settings.model}, BRAIN_REASONING={settings.reasoning or '(empty)'}, "
+          f"{len(cases)} messages, {times} times each")
+
+    def progress(done: int, total: int) -> None:
+        if done % 100 == 0:
+            print(f"… {done} of {total}", file=sys.stderr, flush=True)
+
+    results = await understanding_check.run(cases, llm, times, progress)
+    text, passed = understanding_check.report(results)
+    print(text)
+    print("\npassed" if passed else "\nnot passed")
+    return 0 if passed else 1
+
+
+async def _check_understanding(settings: Settings, own: str, only_own: bool) -> int:
+    gw = Gateway(settings.gateway_url)
+    try:
+        return await check_understanding(settings, gw, own, only_own)
+    finally:
+        await gw.close()
+
+
 async def _check_model(settings: Settings) -> int:
     gw = Gateway(settings.gateway_url)
     try:
@@ -146,12 +179,20 @@ def main() -> None:
     b.add_argument("--date", type=date.fromisoformat, default=None)
     sub.add_parser("check-isolation", help="check the brain reaches only the gateway")
     sub.add_parser("check-model", help="ask the models a few test questions, without family data")
+    u = sub.add_parser("check-understanding",
+                       help="test how well the model understands invented messages")
+    u.add_argument("--own", action="store_true",
+                   help="also read your own messages from the standard input")
+    u.add_argument("--only-own", action="store_true", help="read and test only your own messages")
     args = parser.parse_args()
     settings = Settings.from_env()
     if args.cmd == "run":
         asyncio.run(_run(settings))
     elif args.cmd == "brief":
         asyncio.run(_brief(settings, args.date or datetime.now(settings.tz).date(), args.send))
+    elif args.cmd == "check-understanding":
+        own = sys.stdin.read() if args.own or args.only_own else ""
+        sys.exit(asyncio.run(_check_understanding(settings, own, args.only_own)))
     elif args.cmd == "check-model":
         sys.exit(asyncio.run(_check_model(settings)))
     else:
