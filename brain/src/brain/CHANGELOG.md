@@ -5,6 +5,9 @@ questions from them, so write them as the brain speaking to the family: what the
 say, no code or setup details, one line each, no names or other private details. The date is the
 day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
+## 2026-12-27
+- Share a PDF or a link to a web page and ask me to check it for todos and dates. I list what I find; answer "save all", or "save 1 3" for only some, and I note them. "save with reminders" also posts a message the evening before each date.
+
 ## 2026-12-23
 - Write "answer all" in the family group and I answer there without my name, except when you write to each other. "answer by name" turns that off again.
 - 👀 on your message means I am working on it. If that fails, I say so.

@@ -4,8 +4,8 @@ Sending goes to the family group, or privately to one allowlisted family member,
 cap; one answer to each message received is not counted. A received message can also get a 👀
 reaction, and no other. Receiving keeps only messages from allowlisted family members, posted in
 that group or (with direct_messages) sent to the brain 1:1; everything else is dropped. Of
-attached files the brain learns the name; only calendar files are ever fetched, when it asks for
-their dates.
+attached files the brain learns the name; only calendar files and PDFs are ever fetched, when it
+asks for their dates or text.
 """
 
 import asyncio
@@ -24,11 +24,13 @@ from urllib.parse import quote
 
 import httpx
 import websockets
-from homebrain_contracts import InboundMessage, SharedFile
+from homebrain_contracts import InboundMessage, SharedFile, SharedText
 
 from ..audit import AuditLog
 from ..config import SignalConfig, normalize_group_id
 from ..http import client
+from .seafile import MAX_TEXT_CHARS, extract_text
+from .weblink import LinkReader, LinkRefused, find_links, is_readable, page_text
 
 log = logging.getLogger(__name__)
 
@@ -49,7 +51,15 @@ class FileTooLarge(Exception):
     pass
 
 
+class NoText(Exception):
+    """Why a PDF or page has no text to read. The message is for the family."""
+
+
 MAX_FILES = 5
+MAX_PDF_BYTES = 25 * 1024 * 1024
+PDF_SECONDS = 30
+# Fewer letters than this is a scan with a stamp on it, or a page that needs JavaScript.
+MIN_LETTERS = 20
 CALENDAR_NAME = re.compile(r"\.(ics|ical|ifb|icalendar)$", re.IGNORECASE)
 # signal-cli's own name for a stored attachment: one plain file name, never a path.
 ATTACHMENT_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,199}")
@@ -69,8 +79,24 @@ def attachments(data: dict[str, object]) -> list[tuple[str, SharedFile]]:
         # Phones often send .ics as application/octet-stream, so the name counts too.
         kind = str(item.get("contentType") or "").split(";")[0].strip().lower()
         calendar = kind == "text/calendar" or bool(CALENDAR_NAME.search(name or key))
-        out.append((key, SharedFile(name=name or "file", calendar=calendar)))
+        pdf = not calendar and (kind == "application/pdf"
+                                or (name or key).lower().endswith(".pdf"))
+        out.append((key, SharedFile(name=name or "file", calendar=calendar, pdf=pdf)))
     return out[:MAX_FILES]
+
+
+async def pdf_text(data: bytes) -> SharedText:
+    try:
+        text, readable = await asyncio.wait_for(
+            asyncio.to_thread(extract_text, "shared.pdf", data), PDF_SECONDS)
+    except TimeoutError as exc:
+        raise NoText("it takes too long to read") from exc
+    if not readable:
+        raise NoText("it is damaged, protected with a password or not a PDF")
+    if sum(c.isalpha() for c in text) < MIN_LETTERS:
+        raise NoText("there is no text in it, only pictures, so it is probably a scan. "
+                     "I can't read scans yet")
+    return SharedText(text=text[:MAX_TEXT_CHARS], truncated=len(text) > MAX_TEXT_CHARS)
 
 
 SEEN = "👀"
@@ -104,8 +130,10 @@ def internal_group_id(group_id: str) -> str:
 
 class SignalConnector:
     def __init__(self, config: SignalConfig, state_dir: Path, audit: AuditLog,
-                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+                 transport: httpx.AsyncBaseTransport | None = None,
+                 links: LinkReader | None = None) -> None:
         self.config = config
+        self.links = links if config.read_links else None
         self.audit = audit
         self.transport = transport
         self.base = config.url.rstrip("/")
@@ -302,6 +330,8 @@ class SignalConnector:
                              timestamp=int(env.get("timestamp") or time.time() * 1000),
                              in_group=group_id is not None, sender_id=self.sender_id(sender),
                              files=[f for _, f in files],
+                             links=(find_links(text[:4000], self.links.own)
+                                    if self.links else []),
                              to_brain=to_brain, to_members=to_members)
         self._next_id += 1
         self.inbox.append(msg)
@@ -317,11 +347,41 @@ class SignalConnector:
     def messages_after(self, after: int) -> list[InboundMessage]:
         return [m for m in self.inbox if m.id > after]
 
+    def _message(self, message_id: int) -> InboundMessage | None:
+        return next((m for m in self.inbox if m.id == message_id), None)
+
     async def calendar_file(self, message_id: int, index: int, max_bytes: int) -> bytes:
-        """The content of a calendar file in an accepted message. Nothing else can be read."""
-        msg = next((m for m in self.inbox if m.id == message_id), None)
+        """The content of a calendar file in an accepted message."""
+        msg = self._message(message_id)
         if msg is None or not 0 <= index < len(msg.files) or not msg.files[index].calendar:
             raise FileUnavailable("no such calendar file")
+        return await self._attachment(message_id, index, max_bytes)
+
+    async def file_text(self, message_id: int, index: int) -> SharedText:
+        """The text of a PDF in an accepted message."""
+        msg = self._message(message_id)
+        if msg is None or not 0 <= index < len(msg.files) or not msg.files[index].pdf:
+            raise FileUnavailable("no such PDF")
+        return await pdf_text(await self._attachment(message_id, index, MAX_PDF_BYTES))
+
+    async def link_text(self, message_id: int, index: int) -> SharedText:
+        """The text of a web page (or PDF) linked in an accepted message. The brain can't name
+        an address itself."""
+        msg = self._message(message_id)
+        if self.links is None or msg is None or not 0 <= index < len(msg.links):
+            raise FileUnavailable("no such link")
+        data, kind = await self.links.fetch(msg.links[index])
+        if data.startswith(b"%PDF-"):
+            return await pdf_text(data)
+        if not is_readable(kind):
+            raise LinkRefused("it is not a web page or a PDF")
+        title, text = await asyncio.to_thread(page_text, data, kind)
+        if sum(c.isalpha() for c in text) < MIN_LETTERS:
+            raise NoText("the page has no text I can see (it may need a login or a browser)")
+        return SharedText(title=title, text=text[:MAX_TEXT_CHARS],
+                          truncated=len(text) > MAX_TEXT_CHARS)
+
+    async def _attachment(self, message_id: int, index: int, max_bytes: int) -> bytes:
         key = self._attachments[message_id][index]
         data = bytearray()
         async with client(transport=self.transport) as http, http.stream(

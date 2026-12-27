@@ -299,7 +299,7 @@ def test_dates_of_a_shared_calendar_file(api, upstreams, tmp_path):
     msg = api.app_state.signal.accept(with_file("+10000000001"))
     assert msg.text == ""
     [entry] = api.get("/v1/messages/inbox", params={"after": msg.id - 1}).json()["messages"]
-    assert entry["files"] == [{"name": "waste.ics", "calendar": True}]  # no attachment id
+    assert entry["files"] == [{"name": "waste.ics", "calendar": True, "pdf": False}]  # no id
     resp = api.get(f"/v1/messages/{msg.id}/files/0/dates")
     assert resp.status_code == 200
     assert [d["title"] for d in resp.json()["dates"]] == ["Paper"]

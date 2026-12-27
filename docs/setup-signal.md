@@ -105,7 +105,33 @@ dates are forgotten after a day.
 - Repeating dates are saved about 18 months ahead, at most 500 dates per file.
 - Descriptions and guest lists in the file are not kept, only title, time and place.
 
-Other files (photos, PDFs) are not read.
+Photos and other files are not read.
+
+## Todos and dates in PDFs and web pages
+
+Share a PDF (a letter from school, say) or a link to a web page and ask for it: `Brain, check this
+for todos and dates`. You can also share it first and ask later the same day (`Brain, check the PDF
+for deadlines`). In a private chat, sharing it is enough. The brain answers with a numbered list.
+
+| Answer | What is kept |
+|---|---|
+| `save all`, `note them`, or yes | everything |
+| `save 1 3`, `save all but 2` | those numbers |
+| `save todos`, `save dates` | one kind |
+| `save with reminders` | everything, and a message in the group at 18:00 the evening before each date |
+| `discard` | nothing |
+
+- German works too (`alle speichern`, `speichere 1 und 3`, `notiere die Termine`, `verwerfen`).
+- Todos go to `Todos/Family`. One with a due date is posted in the group on that day, like any
+  other. Dates go to a page in `Notes/Dates/`, never into a calendar; the brief shows them.
+- Only the person who asked can answer. An unanswered list is forgotten after a day.
+- The model makes the list, so compare it with the letter before you rely on it. With a hosted
+  model, the provider sees the text of the letter or page.
+- Scanned PDFs (pictures of paper without text) can't be read yet. Of long documents, only the
+  first 20,000 characters are read.
+- Web pages are opened without any login or JavaScript, and only on public addresses. Links to your
+  own network, or to the machine your calendars, files and wiki run on, are refused. To turn web
+  pages off, set `read_links: false` under `signal` in `access.yaml`.
 
 ## Private chats
 

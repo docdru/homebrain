@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 import httpx
 
-from . import chat, people, reminders
+from . import chat, papers, people, reminders
 from .birthdays import Reminders as BirthdayReminders
 from .brief import compose, deliver
 from .dates import prune as prune_dates
@@ -100,6 +100,7 @@ class Runner:
             self.store.set("inbox_after", str(msg.id))
         chat.prune_history(self.store, datetime.now(self.settings.tz))
         prune_dates(self.store, datetime.now(self.settings.tz))
+        papers.prune(self.store, datetime.now(self.settings.tz))
 
     async def run_forever(self) -> None:
         log.info("brain running; brief at %s %s", self.settings.brief_time, self.settings.tz)

@@ -20,6 +20,7 @@ from homebrain_contracts import (
     Inbox,
     OutboundMessage,
     SharedDates,
+    SharedText,
     WikiAppend,
     WikiHit,
     WikiList,
@@ -36,6 +37,7 @@ from .connectors.caldav import CalendarConnector
 from .connectors.contacts import ContactsConnector
 from .connectors.seafile import FilePathRefused, FilesError, SeafileConnector
 from .connectors.signal import SendRefused, SignalConnector
+from .connectors.weblink import LinkReader, LinkRefused
 from .connectors.wiki import PathRefused, WikiConnector, WikiError, WikiLoginError
 
 log = logging.getLogger(__name__)
@@ -58,7 +60,8 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
                             read_only=True)
         for w in config.shared_wikis}
     files = SeafileConnector(config, secrets, transport) if config.files else None
-    signal = (SignalConnector(config.signal, data_dir / "signal", audit, transport)
+    signal = (SignalConnector(config.signal, data_dir / "signal", audit, transport,
+                              LinkReader(config, transport))
               if config.signal else None)
 
     llm_headers = ({"Authorization": f"Bearer {secrets.api_key(config.llm.credential)}"}
@@ -358,6 +361,31 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         audit.record(action, True, id=message_id, count=len(found.dates),
                      unreadable=found.unreadable)
         return found
+
+    async def shared_text(action: str, message_id: int, index: int) -> SharedText:
+        if signal is None:
+            raise deny(action, 404, "no messaging configured")
+        read = signal.file_text if action == "messages.file_text" else signal.link_text
+        try:
+            found = await read(message_id, index)
+        except signal_files.FileUnavailable as exc:
+            raise deny(action, 404, str(exc), id=message_id) from exc
+        except (signal_files.FileTooLarge, signal_files.NoText, LinkRefused) as exc:
+            raise deny(action, 422, str(exc), id=message_id) from exc
+        except httpx.HTTPError as exc:
+            raise upstream_failed(action, exc) from exc
+        audit.record(action, True, id=message_id, chars=len(found.text))
+        return found
+
+    @app.get("/v1/messages/{message_id}/files/{index}/text")
+    async def file_text(message_id: int, index: int) -> SharedText:
+        """The text of a PDF attached to a message in the inbox."""
+        return await shared_text("messages.file_text", message_id, index)
+
+    @app.get("/v1/messages/{message_id}/links/{index}/text")
+    async def link_text(message_id: int, index: int) -> SharedText:
+        """The text of a public web page linked in a message in the inbox."""
+        return await shared_text("messages.link_text", message_id, index)
 
     @app.post("/v1/messages")
     async def send(body: OutboundMessage) -> dict[str, str]:

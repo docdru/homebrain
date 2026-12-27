@@ -118,9 +118,9 @@ async def test_what_cannot_be_read_is_said(fake, say):
 async def test_other_files(fake, say):
     assert await say(msg(files=("photo.jpg",), group=True)) is None
     assert await say(msg("look!", files=("photo.jpg",), group=True)) is None
-    assert await say(msg(files=("letter.pdf",))) == dates.ONLY_CALENDARS
-    assert await say(msg("Brain, read this", files=("letter.pdf",), group=True)
-                     ) == dates.ONLY_CALENDARS
+    assert await say(msg(files=("letter.docx",))) == dates.NOT_READABLE
+    assert await say(msg("Brain, read this", files=("letter.docx",), group=True)
+                     ) == dates.NOT_READABLE
     assert "Added to" in await say(msg("todo: frame it", files=("photo.jpg",), group=True))
     assert fake.llm_calls == []
 

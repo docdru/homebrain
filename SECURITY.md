@@ -4,8 +4,11 @@ Home Brain is built so that a confused or manipulated model can do very little h
 holds no credentials and can reach only the gateway, and the gateway offers a short list of
 typed routes that read family calendars and birthdays and write only to the brain's own wiki,
 its own file library and the family group chat. Of files shared in Signal, only calendar files
-from listed senders are read, by code in the gateway, and nothing from them is kept until the
-sender confirms. With a hosted model, the provider sees the text of every question to the model;
+and PDFs from listed senders are read, by code in the gateway, and nothing from them is kept until
+the person who asked confirms. The gateway also opens web pages, but only ones a listed sender
+linked to, only on public addresses (checked for every redirect), never on the machine that runs
+the family's services, and without any login. Text from PDFs and pages goes to the model in a call
+that can only return a list for the family to confirm. With a hosted model, the provider sees the text of every question to the model;
 its API key stays in the gateway. See PLAN.md, sections 3 and 8.
 
 ## Reporting a problem

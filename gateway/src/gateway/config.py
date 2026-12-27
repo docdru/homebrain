@@ -190,6 +190,9 @@ class SignalConfig(Strict):
     max_per_day: int = Field(default=30, ge=1, le=500)
     # Accept 1:1 messages from the senders above and let the brain answer them privately.
     direct_messages: bool = True
+    # Open web pages these senders link to, when they ask the brain to read one. Only public
+    # websites; never an address in your own network.
+    read_links: bool = True
 
 
 class LlmConfig(Strict):

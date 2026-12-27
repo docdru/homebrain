@@ -74,6 +74,9 @@ signal:
   max_per_day: 30                    # one answer per message you write is not counted
   # Listed senders can also chat with the brain 1:1; it answers them privately.
   direct_messages: true
+  # When someone asks the brain to read a web page they shared, open it. Only public websites,
+  # never your own services or network.
+  read_links: true
 
 llm:
   url: ${OLLAMA_URL}
