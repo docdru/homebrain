@@ -2,7 +2,7 @@
 # Use with COMPOSE_FILE=compose.yaml:compose.gpu.yaml and OLLAMA_URL=http://ollama:11434 in .env.
 services:
   ollama:
-    image: ollama/ollama:0.40.24
+    image: ollama/ollama:0.40.25
     restart: unless-stopped
     volumes:
       - ollama_models:/root/.ollama
