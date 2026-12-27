@@ -8,7 +8,7 @@ all", to other group messages that are not for someone else (see audience.py).
 import json
 import logging
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import httpx
@@ -264,13 +264,12 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
                 named=msg.to_brain == "mention")
     now = datetime.now(settings.tz)
     shared = papers.note(store, msg, now)
-    wants_set = (datelists.request(cmd.text if cmd else msg.text)
-                 if cmd is None or cmd.kind == "question" else None)
-    if wants_set and not await _for_the_brain(cmd, msg, gw, settings, store, now):
-        wants_set = None
-    if wants_set and wants_set.pasted and not msg.files:
+    if ((cmd is None or cmd.kind == "question") and not any(f.calendar for f in msg.files)
+            and await _for_the_brain(cmd, msg, gw, settings, store, now)
+            and (wanted_set := await datelists.request(cmd.text if cmd else msg.text, msg, llm,
+                                                       store, now))):
         await gw.seen(msg.id)
-        return await datelists.offer(wants_set, [], msg, gw, llm, settings, store, now)
+        return await datelists.offer(wanted_set, msg, gw, llm, settings, store, now)
     # "save dates" with the file itself still shows the dates first.
     if (msg.files or shared) and (cmd is None or cmd.kind in {"question", "savedates"}):
         # PDFs, photos and links in the group are often for the others; read them only when
@@ -285,22 +284,13 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
         if calendars or shared:
             await gw.seen(msg.id)
             parts = [await dates.offer(msg, gw, settings, store, now)] if calendars else []
-            if shared and wants_set:
-                parts.append(await datelists.offer(replace(wants_set, pasted=""), shared, msg, gw,
-                                                   llm, settings, store, now))
-            elif shared:
+            if shared:
                 parts.append(await papers.read(shared, cmd.text if cmd else msg.text, msg, gw,
                                                llm, settings, store, now))
             return "\n\n".join(parts)
         if msg.files:
             # Photos in the group are the family's own; only answer when spoken to.
             return dates.NOT_READABLE if cmd or not msg.in_group else None
-    if wants_set:
-        before = datelists.shared_before(wants_set, store, msg, now)
-        if before or wants_set.name:
-            await gw.seen(msg.id)
-            return (await datelists.offer(wants_set, before, msg, gw, llm, settings, store, now)
-                    if before else datelists.explain(settings.name))
     # Nobody said it is for the brain, but the family wants answers anyway.
     overheard = cmd is None and msg.in_group and bool(msg.text) and audience.answers_all(store)
     if overheard:
@@ -488,7 +478,7 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
             done += " Your message is very long; I only got the first part, so the end is missing."
         if dated := datelists.in_note(cmd.text, now.date()):
             try:
-                shown = await datelists.offer(dated, [], msg, gw, llm, settings, store, now)
+                shown = await datelists.offer(dated, msg, gw, llm, settings, store, now)
             except httpx.HTTPError as exc:  # the note is saved, so don't say that it failed
                 log.warning("message %s, dates in a note: %s", msg.id, exc)
             else:

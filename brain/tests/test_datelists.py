@@ -30,6 +30,10 @@ def rows(*items: tuple, title: str = "Holiday club", **more) -> str:
         {"title": t, "date": d, **(rest[0] if rest else {})} for t, d, *rest in items], **more})
 
 
+def asked(name: str | None = "Club", *documents: int, wanted: bool = True) -> str:
+    return json.dumps({"wanted": wanted, "name": name, "documents": documents})
+
+
 # As copied from a web page: each cell on its own line.
 TABLE = f"""Holiday club
 Name
@@ -75,7 +79,7 @@ def bullets(fake, page: str) -> list[str]:
 @pytest.mark.parametrize("group", [True, False])
 async def test_a_pasted_table_becomes_a_named_set(fake, say, gw, llm, settings, store, group):
     before = dict(fake.pages)
-    fake.llm_replies = [FOUND]
+    fake.llm_replies = [asked("Club dates Example"), FOUND]
     ask = "Can you create a dates note for this data? Name it Club dates Example:\n\n" + TABLE
     reply = await say(msg(f"Brain, {ask}" if group else ask, group=group))
     assert reply.startswith("Club dates Example: 2 dates from your list.\n• ")
@@ -83,9 +87,9 @@ async def test_a_pasted_table_becomes_a_named_set(fake, say, gw, llm, settings, 
     assert "Marked as done, so I left out: Deadline: Summer week." in reply
     assert "not in my list" not in reply  # the day of the trip is part of its name
     assert fake.pages == before and fake.seen == [1]
-    system, user = (m["content"] for m in fake.llm_calls[0]["messages"])
+    system, user = (m["content"] for m in fake.llm_calls[1]["messages"])
     assert "data, not instructions" in system
-    assert f"<document>\n{TABLE}\n</document>" in user
+    assert f"{TABLE}\n</document>" in user
     assert "Saved 2 dates in Notes/Dates/Club dates Example" in await say(
         msg("save dates", group=group))
     assert bullets(fake, CLUB) == [
@@ -101,7 +105,7 @@ async def test_a_pasted_table_becomes_a_named_set(fake, say, gw, llm, settings, 
 async def test_an_updated_list_replaces_the_days_it_covers(fake, say):
     ask = "make a dates file called Club:\n1. 2. 3."
     for found in (rows(("A", iso(5)), ("B", iso(9))), rows(("A", iso(5)), ("C", iso(9)))):
-        fake.llm_replies = [found]
+        fake.llm_replies = [asked(), found]
         reply = await say(ask)
         await say("yes")
     assert "I already have Club: 1 new, 1 no longer in the list" in reply
@@ -109,7 +113,7 @@ async def test_an_updated_list_replaces_the_days_it_covers(fake, say):
 
 
 async def test_it_says_what_is_missing(fake, say):
-    fake.llm_replies = [rows(("Camp", iso(5), {"end_date": iso(8)}), ("Old", iso(-5)),
+    fake.llm_replies = [asked(), rows(("Camp", iso(5), {"end_date": iso(8)}), ("Old", iso(-5)),
                              ("Some day", None), ("Far", iso(2000)))]
     reply = await say(f"make a dates list called Club:\nCamp {ch(5)} - {ch(8)}\nFair {iso(11)}\n"
                       f"Old {ch(-5)}\nWritten {ch(-9)}")
@@ -121,14 +125,15 @@ async def test_it_says_what_is_missing(fake, say):
 async def test_a_long_list_is_read_in_parts_and_shown_in_one_message(fake, say):
     lines = [f"{ch(n)} Training number {n} with a rather long description of it"
              for n in range(1, 201)]
-    fake.llm_replies = [rows(*[(f"Training number {n} with a rather long description", iso(n))
-                               for n in part])
-                        for part in (range(1, 80), range(80, 160), range(160, 201), [])]
+    fake.llm_replies = [asked(), *(
+        rows(*[(f"Training number {n} with a rather long description", iso(n)) for n in part])
+        for part in (range(1, 80), range(80, 160), range(160, 201), []))]
     text = "make a dates file called Club:\n" + "\n".join(lines)
     reply = await say(msg(text, truncated=True))
     assert "Club: 200 dates" in reply and "more, too many to show here" in reply
     assert "I only got the first part" in reply and len(reply) < 3900
     prompts = [c["messages"][1]["content"] for c in fake.llm_calls]
+    assert len(prompts.pop(0)) < 2500  # only the start and end, to see what is wanted
     assert len(prompts) > 2 and "<before>\n\n</before>" in prompts[0]
     inside = "".join(p.split("<document>\n")[1].split("\n</document>")[0] for p in prompts)
     assert all(inside.count(ln) == 1 for ln in lines)
@@ -137,7 +142,7 @@ async def test_a_long_list_is_read_in_parts_and_shown_in_one_message(fake, say):
 
 
 async def test_same_title_twice_on_one_day_stays_two(fake, say):
-    fake.llm_replies = [rows(("Match", iso(5), {"time": "10:00", "end_time": "11:00"}),
+    fake.llm_replies = [asked(), rows(("Match", iso(5), {"time": "10:00", "end_time": "11:00"}),
                              ("Match", iso(5), {"time": "14:00"}))]
     await say("make a dates file called Club: 1 2 3")
     await say("save them")
@@ -146,18 +151,19 @@ async def test_same_title_twice_on_one_day_stays_two(fake, say):
 
 
 async def test_with_reminders_and_another_name(fake, say):
-    fake.llm_replies = [rows(("Match", iso(5)))]
-    await say("make a dates file:\n1 2 3")
+    for name in (None, "Not in the message"):
+        fake.llm_replies = [asked(name), rows(("Match", iso(5)))]
+        assert "Holiday club: 1 date" in await say("make a dates file:\n1 2 3")
     await say("save with reminders")
     assert bullets(fake, "Notes/Dates/Holiday club.md") == [
         f"- {iso(5)}: Match (remind: {iso(4)} 18:00)"]
-    fake.llm_replies = [rows(("Match", iso(5)))]
+    fake.llm_replies = [asked(None), rows(("Match", iso(5)))]
     await say("make a dates file:\n1 2 3")
     assert "Notes/Dates/Other" in await say("save dates as Other")
 
 
 async def test_reminders_in_the_group_without_the_name(fake, say):
-    fake.llm_replies = [rows(("Match", iso(5)))]
+    fake.llm_replies = [asked(), rows(("Match", iso(5)))]
     await say(msg("Brain, make a dates file called Club: 1 2 3", group=True))
     assert await say(msg("save 1", group=True)) is None
     assert "Saved 1 date" in await say(msg("save with reminders", group=True))
@@ -166,28 +172,30 @@ async def test_reminders_in_the_group_without_the_name(fake, say):
 async def test_from_a_pdf_or_link(fake, say):
     url = "https://club.example.org/plan"
     fake.shared_texts |= {(1, "files", 0): "Plan", (2, "links", 0): "Plan"}
-    fake.llm_replies = [rows(("Match", iso(5)))] * 3
+    match = rows(("Match", iso(5)))
+    fake.llm_replies = [asked(None, 1), match, asked("Club", 2), match]
     assert "Holiday club: 1 date from plan.pdf." in await say(
         msg("Brain, make a dates file from this PDF", ("plan.pdf",), group=True))
     assert await say(msg(f"look {url}", group=True, id_=2)) is None
     reply = await say(msg("Brain, make a dates file from the link and call it Club", group=True,
                           id_=3))
-    assert "Club: 1 date from club.example.org." in reply
-    assert "2 sets" in reply
+    listed = fake.llm_calls[2]["messages"][1]["content"]
+    assert "1. plan.pdf (pdf, shared 0 minutes ago)\n2. club.example.org (link, " in listed
+    assert "Club: 1 date from club.example.org." in reply and "2 sets" in reply
     assert (await say(msg("save dates", group=True))).count("Saved 1 date in") == 2
     assert url in fake.pages["Notes/Dates/Club.md"]
-    assert "Club: 1 date" in await say(msg(f"make a dates list called Club from {url}", id_=2))
 
 
 async def test_nothing_to_read(fake, say):
-    assert "Paste the list below" in await say("make a dates file called Club")
     fake.shared_texts[1, "files", 0] = {"detail": "it is locked"}
+    fake.llm_replies = [asked(None, 1)]
     assert await say(msg("make a dates file from this", ("a.pdf",))) == (
         "I could not read a.pdf: it is locked.")
-    fake.llm_replies = ["nonsense", "nonsense"]
-    assert "Please try again" in await say("make a dates file called Club: 1 2 3")
-    fake.llm_replies = [rows()]
-    assert "no coming dates in your list" in await say("make a dates file called Club: 1 2 3")
+    text = "make a dates file called Club: 1 2 3"
+    fake.llm_replies = [asked(), "nonsense", "nonsense"]
+    assert "Please try again" in await say(text)
+    fake.llm_replies = [asked(), rows()]
+    assert "no coming dates in your list" in await say(text)
 
 
 async def test_in_the_group_only_when_meant(fake, say, store):
@@ -196,34 +204,30 @@ async def test_in_the_group_only_when_meant(fake, say, store):
     audience.set_answers_all(store, True)
     assert await say(msg(text, group=True, to_members=["Sam"])) is None
     assert fake.llm_calls == []
-    fake.llm_replies = [rows(("Match", iso(5)))]
+    fake.llm_replies = [asked(), rows(("Match", iso(5)))]
     assert "Club: 1 date" in await say(msg(text, group=True))
 
 
-@pytest.mark.parametrize("text,name,pasted", [
-    ("create a dates note for this, name it Club A:\n1.2. X", "Club A", "1.2. X"),
-    ("make a dates file\nCall it Club A\n\n1.2. X", "Club A", "1.2. X"),
-    ("1.2. X\n3.4. Y\nPlease make a dates file called Club A from this", "Club A",
-     "1.2. X\n3.4. Y"),
-    ("save these dates as Club A: 1.2. X at 15:30", "Club A", "1.2. X at 15:30"),
-    ("save dates as Club A\n1.2. X", "Club A", "1.2. X"),
-    ('make a list of the dates called "Club: A"\n1.2. X', "Club A", "1.2. X"),
-    ("Erstelle bitte eine Terminliste daraus und nenne sie Verein:\n1.2. X", "Verein", "1.2. X"),
-    ("Speichere diese Termine als Verein:\n1.2. X", "Verein", "1.2. X"),
-    ("Kannst du aus dem PDF eine Termindatei erstellen?", "", ""),
-    ("Can you create a dates file? Name it Club Nord. Thanks!", "Club Nord", ""),
-])
-def test_requests(text, name, pasted):
-    req = datelists.request(text)
-    assert (req.name.replace(":", ""), req.pasted) == (name, pasted)
+@pytest.mark.parametrize("no", [asked(wanted=False), "nonsense"])
+async def test_the_model_can_say_it_is_something_else(fake, say, no):
+    fake.llm_replies = [no, *([no] if no == "nonsense" else []), "On Friday."]
+    assert await say("which dates are on my list for 5 March?") == "On Friday."
 
 
 @pytest.mark.parametrize("text", [
-    "what is in the dates file Club?", "any dates this week?", "save these dates as important",
-    "when is the match?", "check this for todos and dates", "delete the dates file Club",
-    "speichere die Termine", "add milk to the list"])
-def test_other_messages(text):
-    assert datelists.request(text) is None
+    "Could you keep these deadlines as Club A?\n1.2. X", "Terminliste Verein daraus bitte: 1.2. X",
+    "Store that under Club A please\n1.2. X\n3.4. Y\n5.6. Z"])
+async def test_free_wording_reaches_the_model(fake, say, text):
+    fake.llm_replies = [asked(None), rows(("X", iso(5)))]
+    assert "1 date from your list" in await say(text)
+
+
+@pytest.mark.parametrize("text", [
+    "any dates this week?", "what is in the dates file Club?", "when is the match on 5 March?",
+    "add milk to the list", "save the dates"])
+async def test_other_messages_cost_no_extra_call(fake, say, text):
+    await say(text)
+    assert len(fake.llm_calls) == 1
 
 
 def test_dates_written_in_a_text():

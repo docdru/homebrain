@@ -170,7 +170,7 @@ def _seen_key(msg: InboundMessage) -> str:
     return SEEN_PREFIX + ("group" if msg.in_group else msg.sender_id or msg.sender)
 
 
-def _seen(store: Store, msg: InboundMessage, now: datetime) -> list[Shared]:
+def shared_lately(store: Store, msg: InboundMessage, now: datetime) -> list[Shared]:
     cutoff = (now - timedelta(hours=KEEP_HOURS)).timestamp()
     found = [Shared.model_validate(s) for s in json.loads(store.get(_seen_key(msg), "[]") or "[]")]
     return [s for s in found if s.t >= cutoff]
@@ -181,7 +181,7 @@ def note(store: Store, msg: InboundMessage, now: datetime) -> list[Shared]:
     new = _shared_in(msg, now)
     if new:
         # Of each kind, so holiday photos don't push out the letter.
-        found = [*_seen(store, msg, now), *new]
+        found = [*shared_lately(store, msg, now), *new]
         kept = [s for i, s in enumerate(found)
                 if sum(o.kind == s.kind for o in found[i:]) <= MAX_SEEN]
         store.set(_seen_key(msg), json.dumps([s.model_dump() for s in kept]))
@@ -244,7 +244,7 @@ def meant(text: str, store: Store, msg: InboundMessage, now: datetime) -> list[S
     placed = as_optional(text) is not None
     if not (placed or _LOOK.search(text)) or re.search(r"wiki", text, re.IGNORECASE):
         return []
-    seen = _seen(store, msg, now)
+    seen = shared_lately(store, msg, now)
     if _PHOTO.search(text):
         fitting = [s for s in seen if s.photos]
     elif _PDF.search(_BRIEF.sub("", text)):
