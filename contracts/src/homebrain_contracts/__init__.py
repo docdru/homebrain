@@ -117,6 +117,8 @@ class SharedFile(BaseModel):
     calendar: bool = False
     # A PDF, whose text the gateway can read.
     pdf: bool = False
+    # A photo or other picture.
+    image: bool = False
 
 
 class SharedText(BaseModel):
@@ -127,6 +129,8 @@ class SharedText(BaseModel):
     text: str
     # Only the first part was read.
     truncated: bool = False
+    # A PDF made of pictures, without text. The brain can ask for the file itself.
+    scan: bool = False
 
 
 class SharedDate(BaseModel):

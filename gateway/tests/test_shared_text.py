@@ -101,7 +101,9 @@ def test_text_of_a_shared_pdf(make, web, tmp_path):
     assert [f.pdf for f in msg.files] == [True, True, True, False]
     url = f"/v1/messages/{msg.id}/files"
     assert api.get(f"{url}/0/text").json()["text"].strip() == LETTER
-    assert "probably a scan" in api.get(f"{url}/1/text").json()["detail"]
+    assert api.get(f"{url}/1/text").json() == {
+        "title": "", "text": "", "truncated": False, "scan": True}
+    assert api.get(f"{url}/1/content").content == pdf("")
     assert "not a PDF" in api.get(f"{url}/2/text").json()["detail"]
     before = len(web.requests)
     assert api.get(f"{url}/3/text").status_code == 404  # never fetched
@@ -109,6 +111,35 @@ def test_text_of_a_shared_pdf(make, web, tmp_path):
     assert api.get("/v1/messages/1/files/0/text").status_code == 404
     assert len(web.requests) == before
     assert "parents" not in (tmp_path / "data" / "audit" / "audit.jsonl").read_text()
+
+
+def test_pictures_are_handed_over_unopened(make, web):
+    api = make()
+    jpeg = b"\xff\xd8\xff\xe0 not really a photo"
+    web.attachments |= {"a": jpeg, "b": b"GIF89a", "c.docx": b"PK", "d.ics": b"x"}
+    msg = api.signal.accept(message("", ("a", "image/jpeg", None), ("b", "image/gif", "b.gif"),
+                                    ("c.docx", "application/msword", "c.docx"),
+                                    ("d.ics", "text/calendar", "d.ics")))
+    assert [f.image for f in msg.files] == [True, True, False, False]
+    url = f"/v1/messages/{msg.id}/files"
+    assert api.get(f"{url}/0/content").content == jpeg
+    assert "JPEG, PNG and WebP" in api.get(f"{url}/1/content").json()["detail"]
+    before = len(web.requests)
+    assert [api.get(f"{url}/{i}/content").status_code for i in (2, 3, 9)] == [404] * 3
+    assert api.get(f"{url}/0/text").status_code == 404
+    assert len(web.requests) == before
+
+
+def test_a_linked_scan(make, web):
+    api = make()
+    web.pages |= {"school.example.org/a": httpx.Response(200, content=pdf("")),
+                  "school.example.org/b": html("<p>A page that is long enough to read</p>")}
+    msg = api.signal.accept(message("https://school.example.org/a https://school.example.org/b"))
+    url = f"/v1/messages/{msg.id}/links"
+    assert api.get(f"{url}/0/text").json()["scan"] is True
+    assert api.get(f"{url}/0/content").content == pdf("")
+    assert api.get(f"{url}/1/content").status_code == 422  # web pages only as text
+    assert api.get(f"{url}/2/content").status_code == 404
 
 
 def test_text_of_a_linked_page(make, web):

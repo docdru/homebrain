@@ -1,6 +1,8 @@
 """A small client for the model, through the gateway's OpenAI-compatible route."""
 
+import base64
 import json
+from collections.abc import Sequence
 from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -22,6 +24,11 @@ class Llm:
         self.reasoning = reasoning
         # Ollama counts thinking against max_tokens, so a thinking model gets extra room.
         self.think_tokens = 0 if reasoning == "none" else think_tokens
+
+    def with_model(self, model: str) -> "Llm":
+        other = Llm(self.gateway, model, self.reasoning)
+        other.think_tokens = self.think_tokens
+        return other
 
     def _request(self, max_tokens: int, **fields: object) -> dict[str, object]:
         body: dict[str, object] = {"model": self.model, **fields,
@@ -52,21 +59,28 @@ class Llm:
         return text
 
     async def structured(self, system: str, user: str, schema: type[T],
-                         max_tokens: int = 600) -> T:
-        """Ask for JSON matching `schema`; one retry on invalid output."""
+                         max_tokens: int = 600, images: Sequence[bytes] = ()) -> T:
+        """Ask for JSON matching `schema`; one retry on invalid output. `images` are JPEGs, for a
+        model that can see."""
         last: Exception | None = None
+        content: str | list[dict[str, object]] = user
+        if images:
+            content = [{"type": "text", "text": user}, *(
+                {"type": "image_url", "image_url": {
+                    "url": "data:image/jpeg;base64," + base64.b64encode(i).decode()}}
+                for i in images)]
         for _ in range(2):
             data = await self.gateway.chat(self._request(
                 messages=[{"role": "system", "content": system},
-                          {"role": "user", "content": user}],
+                          {"role": "user", "content": content}],
                 temperature=0,
                 max_tokens=max_tokens,
                 response_format={"type": "json_schema", "json_schema": {
                     "name": schema.__name__, "schema": schema.model_json_schema()}},
             ))
             try:
-                content = strip_thinking(data["choices"][0]["message"]["content"])  # type: ignore[index]
-                return schema.model_validate(json.loads(_json_part(content)))
+                answer = strip_thinking(data["choices"][0]["message"]["content"])  # type: ignore[index]
+                return schema.model_validate(json.loads(_json_part(answer)))
             except (KeyError, IndexError, TypeError, ValueError, ValidationError) as exc:
                 last = exc
         raise LlmError(f"invalid structured output: {last}")

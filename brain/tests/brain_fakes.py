@@ -29,7 +29,9 @@ class FakeGateway:
     # (message id, file index) -> what the gateway read, or why it could not.
     shared_dates: dict[tuple[int, int], dict | str] = field(default_factory=dict)
     # (message id, "files" or "links", index) -> the text, or a dict with a "detail" of why not.
-    shared_texts: dict[tuple[int, str, int], str | dict] = field(default_factory=dict)
+    # A None text is a scan.
+    shared_texts: dict[tuple[int, str, int], str | dict | None] = field(default_factory=dict)
+    shared_content: dict[tuple[int, str, int], bytes] = field(default_factory=dict)
     shared_pages: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -105,12 +107,19 @@ class FakeGateway:
             return httpx.Response(422, json={"detail": found})
         if path.startswith("/v1/messages/") and path.endswith("/text"):
             _, _, _, message, kind, index, _ = path.split("/")
-            text = self.shared_texts.get((int(message), kind, int(index)))
-            if text is None:
+            key = (int(message), kind, int(index))
+            if key not in self.shared_texts:
                 return httpx.Response(404)
+            text = self.shared_texts[key]
+            if text is None:
+                return httpx.Response(200, json={"text": "", "scan": True})
             if isinstance(text, dict):
                 return httpx.Response(422, json=text)
             return httpx.Response(200, json={"text": text})
+        if path.startswith("/v1/messages/") and path.endswith("/content"):
+            _, _, _, message, kind, index, _ = path.split("/")
+            data = self.shared_content.get((int(message), kind, int(index)))
+            return httpx.Response(404) if data is None else httpx.Response(200, content=data)
         if path.startswith("/v1/messages/") and path.endswith("/seen"):
             message = int(path.split("/")[3])
             if method == "PUT":

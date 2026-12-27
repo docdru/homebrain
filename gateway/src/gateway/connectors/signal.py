@@ -4,8 +4,8 @@ Sending goes to the family group, or privately to one allowlisted family member,
 cap; one answer to each message received is not counted. A received message can also get a 👀
 reaction, and no other. Receiving keeps only messages from allowlisted family members, posted in
 that group or (with direct_messages) sent to the brain 1:1; everything else is dropped. Of
-attached files the brain learns the name; only calendar files and PDFs are ever fetched, when it
-asks for their dates or text.
+attached files the brain learns the name; only calendar files, PDFs and pictures are ever fetched,
+when it asks for one.
 """
 
 import asyncio
@@ -55,8 +55,8 @@ class NoText(Exception):
     """Why a PDF or page has no text to read. The message is for the family."""
 
 
-MAX_FILES = 5
-MAX_PDF_BYTES = 25 * 1024 * 1024
+MAX_FILES = 10
+MAX_DOCUMENT_BYTES = 25 * 1024 * 1024
 PDF_SECONDS = 30
 # Fewer letters than this is a scan with a stamp on it, or a page that needs JavaScript.
 MIN_LETTERS = 20
@@ -81,8 +81,15 @@ def attachments(data: dict[str, object]) -> list[tuple[str, SharedFile]]:
         calendar = kind == "text/calendar" or bool(CALENDAR_NAME.search(name or key))
         pdf = not calendar and (kind == "application/pdf"
                                 or (name or key).lower().endswith(".pdf"))
-        out.append((key, SharedFile(name=name or "file", calendar=calendar, pdf=pdf)))
+        image = not calendar and not pdf and kind.startswith("image/")
+        out.append((key, SharedFile(name=name or "file", calendar=calendar, pdf=pdf,
+                                    image=image)))
     return out[:MAX_FILES]
+
+
+def is_picture(data: bytes) -> bool:
+    return data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")) or (
+        data[:4] == b"RIFF" and data[8:12] == b"WEBP")
 
 
 async def pdf_text(data: bytes) -> SharedText:
@@ -94,8 +101,7 @@ async def pdf_text(data: bytes) -> SharedText:
     if not readable:
         raise NoText("it is damaged, protected with a password or not a PDF")
     if sum(c.isalpha() for c in text) < MIN_LETTERS:
-        raise NoText("there is no text in it, only pictures, so it is probably a scan. "
-                     "I can't read scans yet")
+        return SharedText(text="", scan=True)
     return SharedText(text=text[:MAX_TEXT_CHARS], truncated=len(text) > MAX_TEXT_CHARS)
 
 
@@ -362,15 +368,37 @@ class SignalConnector:
         msg = self._message(message_id)
         if msg is None or not 0 <= index < len(msg.files) or not msg.files[index].pdf:
             raise FileUnavailable("no such PDF")
-        return await pdf_text(await self._attachment(message_id, index, MAX_PDF_BYTES))
+        return await pdf_text(await self._attachment(message_id, index, MAX_DOCUMENT_BYTES))
 
-    async def link_text(self, message_id: int, index: int) -> SharedText:
-        """The text of a web page (or PDF) linked in an accepted message. The brain can't name
-        an address itself."""
+    async def file_content(self, message_id: int, index: int) -> bytes:
+        """A picture or PDF in an accepted message, as it is. The gateway doesn't open it: that
+        is for the brain, which has no secrets to lose."""
+        msg = self._message(message_id)
+        if msg is None or not 0 <= index < len(msg.files) or not (
+                msg.files[index].pdf or msg.files[index].image):
+            raise FileUnavailable("no such picture or PDF")
+        data = await self._attachment(message_id, index, MAX_DOCUMENT_BYTES)
+        if not is_picture(data) and not data.startswith(b"%PDF-"):
+            raise NoText("I can only open JPEG, PNG and WebP pictures")
+        return data
+
+    async def link_content(self, message_id: int, index: int) -> bytes:
+        """A PDF linked in an accepted message, as it is."""
+        data, _ = await self._linked(message_id, index)
+        if not data.startswith(b"%PDF-"):
+            raise LinkRefused("it is not a PDF")
+        return data
+
+    async def _linked(self, message_id: int, index: int) -> tuple[bytes, str]:
+        """What a link in an accepted message leads to. The brain can't name an address itself."""
         msg = self._message(message_id)
         if self.links is None or msg is None or not 0 <= index < len(msg.links):
             raise FileUnavailable("no such link")
-        data, kind = await self.links.fetch(msg.links[index])
+        return await self.links.fetch(msg.links[index])
+
+    async def link_text(self, message_id: int, index: int) -> SharedText:
+        """The text of a web page (or PDF) linked in an accepted message."""
+        data, kind = await self._linked(message_id, index)
         if data.startswith(b"%PDF-"):
             return await pdf_text(data)
         if not is_readable(kind):

@@ -20,6 +20,22 @@ async def test_check_model_fails_on_a_wrong_answer(gw, fake, settings, capsys):
     assert "wrong date" in capsys.readouterr().out
 
 
+async def test_check_model_tries_pictures(gw, fake, settings, capsys):
+    note = '{"title": "Elternabend", "date": "2027-01-14"}'
+    seeing = replace(settings, image_model="eyes")
+    fake.llm_replies = ["A spirit.", note, '{"title": "Zahnarzt", "date": "2028-06-23"}']
+    assert await check_model(seeing, gw) == 0
+    assert fake.llm_calls[2]["model"] == "eyes"
+    assert len(fake.llm_calls[2]["messages"][1]["content"]) == 3
+    assert "2028" not in str(fake.llm_calls[2]["messages"][0])
+    fake.llm_replies = ["A spirit.", note, note]  # made up, because it can't see
+    assert await check_model(seeing, gw) == 1
+    assert "Can this model see pictures?" in capsys.readouterr().out
+    fake.llm_replies = ["A spirit.", note]
+    assert await check_model(settings, gw) == 0
+    assert "skip  pictures" in capsys.readouterr().out
+
+
 async def test_check_model_shows_why_the_gateway_refused(settings, capsys):
     gw = Gateway("http://gateway", transport=httpx.MockTransport(
         lambda _: httpx.Response(502, json={"detail": "llm.chat: … HTTP 401"})))

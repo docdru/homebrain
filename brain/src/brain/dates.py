@@ -40,7 +40,7 @@ MAX_PAGES = 50
 MAX_TITLES_SHOWN = 12
 MAX_LISTED = 20
 MAX_POSTED_AT_ONCE = 20
-NOT_READABLE = "I can only read calendar files (.ics) and PDFs so far, not photos or other files."
+NOT_READABLE = "I can only read calendar files (.ics), PDFs and photos, not other files."
 
 _D = r"\d{4}-\d{2}-\d{2}"
 _T = r"\d{1,2}:\d{2}"

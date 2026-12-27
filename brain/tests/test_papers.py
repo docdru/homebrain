@@ -1,11 +1,17 @@
+import base64
+import io
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
+from brain.gateway_client import Gateway
 from homebrain_contracts import InboundMessage
+from PIL import Image
 
-from brain import audience, chat, dates, papers
+from brain import audience, chat, dates, papers, pictures
 
 TZ = ZoneInfo("Europe/Berlin")
 NOW = datetime.now(TZ)
@@ -39,7 +45,8 @@ def msg(text: str = "", files: tuple[str, ...] = (), group: bool = False, id_: i
     return InboundMessage(
         id=id_, sender=sender, text=text, timestamp=int(NOW.timestamp() * 1000), in_group=group,
         sender_id=f"s-{sender.lower()}", links=[w for w in text.split() if w.startswith("http")],
-        files=[{"name": f, "pdf": f.endswith(".pdf"), "calendar": f.endswith(".ics")}
+        files=[{"name": f, "pdf": f.endswith(".pdf"), "calendar": f.endswith(".ics"),
+                "image": f.endswith(".jpg")}
                for f in files], **more)
 
 
@@ -262,3 +269,128 @@ async def test_ordinary_questions_after_sharing(fake, say, text):
 async def test_ways_to_ask_for_it(say, text, letter):
     await say(msg(files=("letter.pdf",), group=True))
     assert "1. ☐" in await say(msg(f"Brain, {text}", group=True))
+
+
+# --- photos and scans ---------------------------------------------------------------------
+
+
+def picture(kind: str = "JPEG", size: tuple[int, int] = (60, 40), color="red", **more) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGBA" if kind == "PNG" else "RGB", size, color).save(out, kind, **more)
+    return out.getvalue()
+
+
+def scan(pages: int = 1) -> bytes:
+    out = io.BytesIO()
+    first, *rest = [Image.new("RGB", (400, 600), "blue") for _ in range(pages)]
+    first.save(out, "PDF", save_all=True, append_images=rest)
+    return out.getvalue()
+
+
+@pytest.fixture
+def see(gw, llm, settings, store):
+    """Like say, with a model for pictures."""
+    async def _see(m: InboundMessage | str) -> str | None:
+        return await chat.handle(msg(m) if isinstance(m, str) else m, gw, llm,
+                                 replace(settings, image_model="eyes"), store)
+    return _see
+
+
+def seen_pictures(call: dict) -> list[Image.Image]:
+    parts = call["messages"][1]["content"]
+    assert parts[0]["type"] == "text"
+    prefix = "data:image/jpeg;base64,"
+    urls = [p["image_url"]["url"] for p in parts[1:]]
+    assert all(u.startswith(prefix) for u in urls)
+    return [Image.open(io.BytesIO(base64.b64decode(u.removeprefix(prefix)))) for u in urls]
+
+
+async def test_a_scanned_pdf_goes_to_the_image_model(fake, see):
+    fake.shared_texts[1, "files", 0] = None
+    fake.shared_content[1, "files", 0] = scan(10)
+    fake.llm_replies = [LETTER]
+    reply = await see(msg(files=("letter.pdf",)))
+    assert "1. ☐ Return the form" in reply and "please check the dates" in reply
+    assert "It has 10 pages; I only read the first 8." in reply
+    [call] = fake.llm_calls
+    assert call["model"] == "eyes" and call["response_format"]["type"] == "json_schema"
+    pages = seen_pictures(call)
+    assert len(pages) == 8 and max(pages[0].size) == pictures.MAX_SIDE
+    assert "Saved 2 todos" in await see("yes")
+
+
+async def test_photos_of_one_message_are_one_letter(fake, see):
+    fake.shared_content |= {(1, "files", 0): picture(), (1, "files", 1): picture("PNG")}
+    fake.llm_replies = [found(item("todo", "Bring cake", day(2)), title="")]
+    assert "your 2 photos: " in await see(msg(files=("1.jpg", "2.jpg")))
+    assert len(fake.llm_calls) == 1 and len(seen_pictures(fake.llm_calls[0])) == 2
+    await see("save all")
+    assert bullets(fake, TODOS)[-1] == f"- [ ] Bring cake (Photo) due: {day(2)}"
+
+
+async def test_family_photos_in_the_group_are_left_alone(fake, see, store):
+    audience.set_answers_all(store, True)
+    fake.shared_content[3, "files", 0] = picture()
+    assert await see(msg(files=("a.jpg",), group=True)) is None
+    assert await see(msg("look at this!", ("b.jpg",), group=True, id_=2)) is None
+    assert fake.llm_calls == [] and fake.ever_seen == []
+    fake.llm_replies = [LETTER, LETTER]
+    assert "1. ☐" in await see(msg("any dates here?", ("c.jpg",), group=True, id_=3))
+    assert "1. ☐" in await see(msg("Brain, check the photo", group=True, id_=4))
+
+
+async def test_holiday_photos_do_not_hide_the_letter(fake, see):
+    fake.shared_texts[1, "files", 0] = "Liebe Eltern"
+    await see(msg(files=("letter.pdf",), group=True))
+    for i in range(2, 12):
+        await see(msg(files=("beach.jpg",), group=True, id_=i))
+    fake.llm_replies = [LETTER]
+    assert "letter.pdf: " in await see(msg("Brain, check the letter", group=True, id_=12))
+
+
+async def test_without_an_image_model_it_says_so(fake, say):
+    fake.shared_texts[1, "files", 0] = None
+    reply = await say(msg(files=("letter.pdf", "photo.jpg")))
+    assert reply.count("no model that can see pictures is set up") == 2
+    assert fake.llm_calls == []
+
+
+async def test_a_refusing_image_model_and_damaged_files(fake, see, llm, settings, store):
+    fake.shared_texts[1, "files", 1] = None
+    fake.shared_content |= {(1, "files", 0): b"\xff\xd8\xffbroken",
+                            (1, "files", 1): b"%PDF-1.4 broken", (2, "files", 0): picture()}
+    reply = await see(msg(files=("photo.jpg", "letter.pdf")))
+    assert "the picture is damaged" in reply and "the PDF is damaged" in reply
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        return (httpx.Response(403, json={"detail": "model not allowed"})
+                if "llm" in request.url.path else fake.handler(request))
+
+    gw = Gateway("http://gateway", transport=httpx.MockTransport(refuse))
+    llm.gateway = gw
+    reply = await chat.handle(msg(files=("photo.jpg",), id_=2), gw, llm,
+                              replace(settings, image_model="eyes"), store)
+    assert "the model I use for pictures refused it" in reply
+    await gw.close()
+
+
+def test_pictures_are_redrawn_without_metadata():
+    exif = Image.Exif()
+    exif[0x0112] = 6  # turned by the camera
+    exif[0x010F] = "SecretCam"
+    data = picture(size=(4000, 2000), exif=exif, comment=b"SecretPlace")
+    assert b"Secret" in data
+    out = pictures.photo(data)
+    image = Image.open(io.BytesIO(out))
+    assert b"Secret" not in out and not image.getexif()
+    assert image.size == (pictures.MAX_SIDE // 2, pictures.MAX_SIDE)  # upright, and smaller
+    clear = Image.open(io.BytesIO(pictures.photo(picture("PNG", color=(0, 0, 0, 0)))))
+    assert clear.getpixel((5, 5)) == (255, 255, 255)
+    with pytest.raises(pictures.BadPicture):
+        pictures.photo(picture("GIF"))
+
+
+def test_huge_pictures_are_refused(monkeypatch):
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    with pytest.raises(pictures.BadPicture):
+        pictures.photo(picture(size=(100, 100)))

@@ -105,11 +105,11 @@ dates are forgotten after a day.
 - Repeating dates are saved about 18 months ahead, at most 500 dates per file.
 - Descriptions and guest lists in the file are not kept, only title, time and place.
 
-Photos and other files are not read.
+Other files, such as Word documents, are not read.
 
-## Todos and dates in PDFs and web pages
+## Todos and dates in PDFs, photos and web pages
 
-Share a PDF (a letter from school, say) or a link to a web page and ask for it: `Brain, check this
+Share a PDF (a letter from school, say), a photo of a letter or a link to a web page and ask for it: `Brain, check this
 for todos and dates`. You can also share it first and ask later the same day (`Brain, check the PDF
 for deadlines`). In a private chat, sharing it is enough. The brain answers with a numbered list.
 
@@ -127,8 +127,11 @@ for deadlines`). In a private chat, sharing it is enough. The brain answers with
 - Only the person who asked can answer. An unanswered list is forgotten after a day.
 - The model makes the list, so compare it with the letter before you rely on it. With a hosted
   model, the provider sees the text of the letter or page.
-- Scanned PDFs (pictures of paper without text) can't be read yet. Of long documents, only the
-  first 20,000 characters are read.
+- Photos and scanned PDFs (pictures of paper, without text) need a model that can see pictures:
+  set `BRAIN_IMAGE_MODEL` (see [setup-server.md](setup-server.md)). Several photos in one message
+  are read as the pages of one letter. JPEG, PNG and WebP work.
+- Photos in the group are never read, or sent to the model, unless someone asks for it.
+- Of long documents, only the first 20,000 characters are read, or the first 8 pages of a scan.
 - Web pages are opened without any login or JavaScript, and only on public addresses. Links to your
   own network, or to the machine your calendars, files and wiki run on, are refused. To turn web
   pages off, set `read_links: false` under `signal` in `access.yaml`.

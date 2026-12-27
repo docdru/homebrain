@@ -118,15 +118,20 @@ class Gateway:
     async def file_dates(self, message_id: int, index: int) -> SharedDates:
         """The dates in a calendar file attached to a message."""
         return SharedDates.model_validate(
-            await self._shared(f"/v1/messages/{message_id}/files/{index}/dates"))
+            (await self._shared(f"/v1/messages/{message_id}/files/{index}/dates")).json())
 
     async def shared_text(self, message_id: int, index: int, link: bool = False) -> SharedText:
         """The text of a PDF attached to a message, or of a web page linked in it."""
         kind = "links" if link else "files"
         return SharedText.model_validate(
-            await self._shared(f"/v1/messages/{message_id}/{kind}/{index}/text"))
+            (await self._shared(f"/v1/messages/{message_id}/{kind}/{index}/text")).json())
 
-    async def _shared(self, route: str) -> dict[str, object]:
+    async def shared_content(self, message_id: int, index: int, link: bool = False) -> bytes:
+        """A picture or PDF attached to a message, or a PDF linked in it."""
+        kind = "links" if link else "files"
+        return (await self._shared(f"/v1/messages/{message_id}/{kind}/{index}/content")).content
+
+    async def _shared(self, route: str) -> httpx.Response:
         # Reading a slow website or a long PDF takes the gateway up to about a minute.
         resp = await self.http.get(route, timeout=90)
         if resp.status_code == 422:
@@ -134,7 +139,7 @@ class Gateway:
         if resp.status_code in {404, 502}:
             raise FileUnreadable("I could not fetch it, please share it again")
         resp.raise_for_status()
-        return resp.json()
+        return resp
 
     async def send(self, text: str, to: str | None = None,
                    in_reply_to: int | None = None) -> None:

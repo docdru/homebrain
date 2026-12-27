@@ -1,12 +1,15 @@
-"""Todos and dates in PDFs and web pages the family shares in Signal, e.g. a letter from school.
+"""Todos and dates in PDFs, photos and web pages the family shares in Signal, e.g. a letter from
+school.
 
-The gateway turns the file or page into text. The model lists what is in it, in a call that can
+The gateway turns the file or page into text; photos and scanned PDFs go to a model that can see,
+as pictures (see pictures.py). The model lists what is in it, in a call that can
 do nothing else, and code checks the list. The brain shows it with numbers and writes nothing
 until the person who asked says so. Then todos go to the family's todo page (one with a due date
 is posted in the group on that day, like any other) and dates to a page under Notes/Dates/
 (see dates.py).
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -15,10 +18,11 @@ from datetime import date, datetime, time, timedelta
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
+import httpx
 from homebrain_contracts import InboundMessage
 from pydantic import BaseModel, Field
 
-from . import audience, dates
+from . import audience, dates, pictures
 from . import todos as todo_mod
 from .gateway_client import FileUnreadable, Gateway
 from .llm import Llm, LlmError
@@ -31,6 +35,7 @@ OFFER_PREFIX = "papers-offer:"
 SEEN_PREFIX = "papers-seen:"
 KEEP_HOURS = 24
 MAX_SEEN = 5
+PICTURE_SECONDS = 60
 # "check this" without saying what means something shared just now.
 THIS_MINUTES = 15
 # Documents read for one message, and items listed for all of them. That fits in one answer.
@@ -39,6 +44,8 @@ MAX_ITEMS = 20
 MAX_AHEAD = timedelta(days=2 * 366)
 # "save with reminders" posts a date in the group at this time the day before.
 REMIND_AT = time(18, 0)
+
+NO_IMAGE_MODEL = "it is a picture, and no model that can see pictures is set up for me yet"
 
 SYSTEM = """You read one document or web page for a family's assistant and list what the family
 has to do and which dates matter to them. It is often a letter from a school, in German or
@@ -59,6 +66,12 @@ items: one entry for each thing, the most important first:
 - end_date: YYYY-MM-DD, the last day if it lasts several days, else null.
 - time, end_time: HH:MM in 24 hours, or null.
 Leave out dates that are only mentioned, such as when the letter was written, and advertising."""
+
+
+PICTURES = """
+The document is in the pictures, its pages in order. Read only what you can clearly see: leave out
+an entry whose text or date is hard to read, and say so in the summary. A photo that is not a
+document or notice has no items."""
 
 
 class FoundItem(BaseModel):
@@ -113,13 +126,19 @@ class Paper(BaseModel):
 
 
 class Shared(BaseModel):
-    """A PDF or link someone posted, so that "check the PDF" can follow later."""
+    """A PDF, link or photos someone posted, so that "check the PDF" can follow later."""
 
     t: float
     id: int
     index: int
     name: str
     link: bool
+    # The photos of one message, which are the pages of one letter. Empty for the others.
+    photos: list[int] = Field(default_factory=list)
+
+    @property
+    def kind(self) -> str:
+        return "link" if self.link else "photo" if self.photos else "pdf"
 
 
 # --- what was shared ------------------------------------------------------------------------
@@ -127,7 +146,11 @@ class Shared(BaseModel):
 
 def _shared_in(msg: InboundMessage, now: datetime) -> list[Shared]:
     t = now.timestamp()
-    return ([Shared(t=t, id=msg.id, index=i, name=f.name, link=False)
+    photos = [i for i, f in enumerate(msg.files) if f.image]
+    album = [Shared(t=t, id=msg.id, index=photos[0], link=False, photos=photos,
+                    name="your photo" if len(photos) == 1 else f"your {len(photos)} photos")
+             ] if photos else []
+    return (album + [Shared(t=t, id=msg.id, index=i, name=f.name, link=False)
              for i, f in enumerate(msg.files) if f.pdf]
             + [Shared(t=t, id=msg.id, index=i, name=urlsplit(url).hostname or "the page",
                       link=True) for i, url in enumerate(msg.links)])
@@ -148,7 +171,10 @@ def note(store: Store, msg: InboundMessage, now: datetime) -> list[Shared]:
     """Remember the PDFs and links of a message; returns them."""
     new = _shared_in(msg, now)
     if new:
-        kept = [*_seen(store, msg, now), *new][-MAX_SEEN:]
+        # Of each kind, so holiday photos don't push out the letter.
+        found = [*_seen(store, msg, now), *new]
+        kept = [s for i, s in enumerate(found)
+                if sum(o.kind == s.kind for o in found[i:]) <= MAX_SEEN]
         store.set(_seen_key(msg), json.dumps([s.model_dump() for s in kept]))
     return new
 
@@ -157,9 +183,14 @@ _LOOK = re.compile(
     r"\b(?:check|look|read|scan|find|search|extract|summari[sz]e|list|note|any|todos?|tasks?|"
     r"dates?|deadlines?|reminders?|prüf\w*|check\w*|schau\w*|lies|lese|such\w*|find\w*|guck\w*|"
     r"notier\w*|gibt|aufgaben?|termine?|fristen?|erinnerung\w*)\b", re.IGNORECASE)
+# What to look for: needed for a photo that nobody said is for the brain ("look at this!").
+_WHAT = re.compile(r"\b(?:todos?|tasks?|dates?|deadlines?|reminders?|aufgaben?|termine?|fristen?|"
+                   r"erinnerung\w*)\b", re.IGNORECASE)
+_PHOTO = re.compile(r"\b(?:photos?|pictures?|images?|screenshots?|fotos?|bild(?:er)?)\b",
+                    re.IGNORECASE)
 _PDF = re.compile(
     r"\b(?:pdfs?|documents?|dokumente?|attachments?|anhang|files?|datei(?:en)?|letters?|"
-    r"\w*briefe?|schreiben|newsletter|flyer)\b", re.IGNORECASE)
+    r"\w*briefe?|schreiben|newsletter|flyer|notice|poster|aushang|zettel)\b", re.IGNORECASE)
 # "brief" alone is the morning brief, unless German says "der Brief".
 _BRIEF = re.compile(r"\b(?<!der )(?<!den )(?<!dem )(?<!im )(?<!diesen )(?<!diesem )briefe?\b",
                     re.IGNORECASE)
@@ -172,9 +203,10 @@ _THIS = re.compile(r"\b(?:this|it|that|das|dies|es|ihn)\b"
                    r"mal\b|bitte\b|durch\b|an\b))", re.IGNORECASE)
 
 
-def asks(text: str) -> bool:
-    """True if a message that comes with a PDF or link wants it read."""
-    return bool(_LOOK.search(text))
+def asks(text: str, shared: list[Shared]) -> bool:
+    """True if a message that comes with these wants them read."""
+    only_photos = all(s.photos for s in shared)
+    return bool((_WHAT if only_photos else _LOOK).search(text))
 
 
 def meant(text: str, store: Store, msg: InboundMessage, now: datetime) -> list[Shared]:
@@ -182,8 +214,13 @@ def meant(text: str, store: Store, msg: InboundMessage, now: datetime) -> list[S
     if not _LOOK.search(text) or re.search(r"wiki", text, re.IGNORECASE):
         return []
     seen = _seen(store, msg, now)
-    if _PDF.search(_BRIEF.sub("", text)):
-        fitting = [s for s in seen if not s.link]
+    if _PHOTO.search(text):
+        fitting = [s for s in seen if s.photos]
+    elif _PDF.search(_BRIEF.sub("", text)):
+        # A letter can be a photo too, but most photos are not letters.
+        fitting = [s for s in seen if s.kind == "pdf"]
+        if not fitting and not re.search(r"\bpdfs?\b", text, re.IGNORECASE):
+            fitting = [s for s in seen if s.photos]
     elif _LINK.search(text):
         fitting = [s for s in seen if s.link]
     elif _VERB.search(text) and _THIS.search(text):
@@ -294,9 +331,65 @@ def prune(store: Store, now: datetime) -> None:
                 store.set(key, json.dumps(kept))
 
 
+@dataclass
+class _Document:
+    title: str = ""
+    text: str = ""
+    pages: list[bytes] = field(default_factory=list)
+    note: str = ""
+
+
+async def _open(s: Shared, gw: Gateway, settings: Settings) -> _Document:
+    """The text, or the pages as pictures. Raises FileUnreadable."""
+    if not s.photos:
+        doc = await gw.shared_text(s.id, s.index, link=s.link)
+        if not doc.scan:
+            return _Document(doc.title, doc.text,
+                             note="It is long; I only read the first part." if doc.truncated
+                             else "")
+    if not settings.image_model:
+        raise FileUnreadable(NO_IMAGE_MODEL)
+    try:
+        async with asyncio.timeout(PICTURE_SECONDS):
+            if s.photos:
+                total = len(s.photos)
+                pages = [await asyncio.to_thread(pictures.photo,
+                                                 await gw.shared_content(s.id, i))
+                         for i in s.photos[:pictures.MAX_PAGES]]
+            else:
+                data = await gw.shared_content(s.id, s.index, link=s.link)
+                pages, total = await asyncio.to_thread(pictures.pdf_pages, data)
+    except pictures.BadPicture as exc:
+        raise FileUnreadable(str(exc)) from exc
+    except TimeoutError as exc:
+        raise FileUnreadable("it takes too long to open") from exc
+    if not pages:
+        raise FileUnreadable("it has no pages")
+    return _Document(pages=pages, note=f"It has {total} pages; I only read the first {len(pages)}."
+                     if total > len(pages) else "")
+
+
+async def _ask(doc: _Document, name: str, request: str, llm: Llm, settings: Settings,
+               now: datetime) -> Found:
+    system = SYSTEM.format(today=now.strftime("%A %Y-%m-%d"))
+    user = (f"The family member wrote: {todo_mod.one_line(request) or '(nothing)'}\n\n"
+            f"Name: {doc.title or name}\n\n")
+    if not doc.pages:
+        return await llm.structured(system, f"{user}<document>\n{doc.text}\n</document>", Found,
+                                    max_tokens=2500)
+    try:
+        return await llm.with_model(settings.image_model).structured(
+            system + PICTURES, f"{user}Pages: {len(doc.pages)}", Found, max_tokens=2500,
+            images=doc.pages)
+    except httpx.HTTPStatusError as exc:
+        # E.g. the model is not in access.yaml, or can't see. "brain check-model" tells which.
+        log.warning("image model: %s", exc.response.text[:200])
+        raise FileUnreadable("the model I use for pictures refused it") from exc
+
+
 async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gateway, llm: Llm,
                settings: Settings, store: Store, now: datetime) -> str:
-    """Show the todos and dates in these PDFs and pages, and ask which to keep."""
+    """Show the todos and dates in these documents, and ask which to keep."""
     papers = pending(store, msg, now)
     before = sum(len(p.items) for p in papers)
     parts: list[str] = []
@@ -307,22 +400,17 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
         shared = shared[:MAX_READ]
     for s in shared:
         try:
-            doc = await gw.shared_text(s.id, s.index, link=s.link)
+            doc = await _open(s, gw, settings)
+            found = await _ask(doc, s.name, request, llm, settings, now)
         except FileUnreadable as exc:
             parts.append(f"I could not read {s.name}: {exc}.")
             continue
-        try:
-            found = await llm.structured(
-                SYSTEM.format(today=now.strftime("%A %Y-%m-%d")),
-                f"The family member wrote: {todo_mod.one_line(request) or '(nothing)'}\n\n"
-                f"Name: {doc.title or s.name}\n\n<document>\n{doc.text}\n</document>",
-                Found, max_tokens=2500)
         except LlmError as exc:
             log.warning("message %s, shared text: %s", s.id, exc)
             parts.append(f"I opened {s.name}, but could not make a list of what is in it. "
                          "Please try again.")
             continue
-        source = f"{s.id}/{'link' if s.link else 'file'}/{s.index}"
+        source = f"{s.id}/{s.kind}/{s.index}"
         # Reading the same thing again replaces its list. Other numbers stay as they were shown.
         papers = [p for p in papers if p.source != source]
         first = max((i.n for p in papers for i in p.items), default=0) + 1
@@ -332,15 +420,17 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
         lines += [i.shown for i in items] or ["I found no todos or coming dates in it."]
         if left_out:
             lines.append(f"Left out: {', '.join(left_out)}.")
-        if doc.truncated:
-            lines.append("It is long; I only read the first part.")
+        if doc.note:
+            lines.append(doc.note)
+        if doc.pages and items:
+            lines.append("I read this from a picture, so please check the dates.")
         parts.append("\n".join(lines))
         if items:
             found_any = True
-            stem = "" if s.link else PurePosixPath(s.name).stem
+            stem = PurePosixPath(s.name).stem if s.kind == "pdf" else ""
             papers.append(Paper(t=now.timestamp(), source=source, items=items,
                                 title=_title(found.title, 60) or _title(doc.title or stem, 60)
-                                or s.name))
+                                or ("Photo" if s.photos else s.name)))
     _set(store, _key(msg), papers)
     if found_any:
         total = sum(len(p.items) for p in papers)
