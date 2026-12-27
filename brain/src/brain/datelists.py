@@ -63,6 +63,8 @@ items: one entry for each date:
   the text and the weekday. null if it is unclear.
 - end_date: YYYY-MM-DD, the last day if it lasts several days, else null.
 - time, end_time: HH:MM in 24 hours, or null.
+- deadline: true if this date is the last day to register or apply for something they can choose
+  to take part in (course, camp, holiday care), else false.
 - done: true if the text marks it as already done, registered or cancelled, else false.
 Something that repeats is one entry for each day, if the text gives the first and last day.
 Leave out the day the text itself was written, and buttons or menus such as "Edit"."""
@@ -78,6 +80,7 @@ class Row(BaseModel):
     end_date: str | None = None
     time: str | None = None
     end_time: str | None = None
+    deadline: bool = False
     done: bool = False
 
 
@@ -297,7 +300,9 @@ def _check(rows: list[Row], today: date) -> tuple[list[dates.Saved], list[str]]:
             at = None
         if not at or (until and until <= at and last == day):
             until = None
-        saved = dates.Saved(day, title, last, at, until)
+        if r.deadline:  # the last day counts
+            day, until = last, None
+        saved = dates.Saved(day, title, last, at, until, sign=dates.OPEN if r.deadline else "")
         if saved.line not in out and len(out) >= MAX_DATES:
             more += 1
             continue
@@ -326,7 +331,7 @@ def _shown(found: list[dates.Saved]) -> list[str]:
         when = dates.fmt(d.day) + (f" to {dates.fmt(d.last)}" if d.last > d.day else "")
         if d.at:
             when += f" {d.at:%H:%M}" + (f"–{d.until:%H:%M}" if d.until else "")
-        line = f"• {when}: {d.title}"
+        line = f"• {when}: {d.sign}{' ' if d.sign else ''}{d.title}"
         size += len(line) + 1
         if size > MAX_SHOWN_CHARS:
             return [*out, f"• … and {len(found) - i} more, too many to show here. Once saved, all "
@@ -401,6 +406,10 @@ async def offer(req: Request, msg: InboundMessage, gw: Gateway, llm: Llm, settin
     label = " and ".join(t.label for t in read)
     if not good:
         return "\n".join([f"I found no coming dates in {label}.", *left])
+    if any(d.sign == dates.OPEN for d in good):
+        left.append(f"{dates.OPEN} is the last day to register for something. I only mention it in "
+                    f"the brief, {' and '.join(map(str, dates.MENTION_DAYS))} days before. Once "
+                    'it is saved, "want" and its name puts it on the todo list.')
     if any(t.from_picture for t in read):
         left.append("I read this from a picture, so please check the dates.")
     name = req.name or title or "Dates"

@@ -181,7 +181,7 @@ def render(facts: Facts, tz: ZoneInfo, days: int = 2) -> str:
     """The facts as plain text: the model's input and the wiki page's record."""
     lines: list[str] = []
     by_day = events_by_day(facts.events, tz)
-    saved = dates_mod.all_dates([s for s in facts.date_sets if not s.quiet])
+    saved = dates_mod.for_brief(facts.date_sets)
     for i in range(days):
         d = facts.day + timedelta(days=i)
         label = "Today" if i == 0 else ("Tomorrow" if i == 1 else d.strftime("%A"))
@@ -203,6 +203,11 @@ def render(facts: Facts, tz: ZoneInfo, days: int = 2) -> str:
             assert r.due
             when = r.due.strftime("%a %d %b") + (f" {r.at.strftime('%H:%M')}" if r.at else "")
             lines.append(f"- {when}: {r.text}")
+    if closing := dates_mod.closing(facts.date_sets, facts.day):
+        lines.append("")
+        lines.append('Open registration deadlines (offers nobody has said yes to; "want" and the '
+                     "name puts one on the todo list):")
+        lines.extend(f"- {c}" for c in closing)
     lines.append("")
     lines.append(f"Open todos ({len(facts.open_todos)}):")
     lines.extend(f"- {t.text}" for t in facts.open_todos[:15])

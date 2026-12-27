@@ -20,7 +20,9 @@ Write in English. Use only the facts given; never add events, times or tasks.
 Names, places and German terms stay as written.
 Format: plain text for a chat app, no Markdown headings or tables. Start with a one-line
 greeting with the date, then any birthdays, then today's plan, then a short look at tomorrow,
-then anything that needs action (todos, documents with deadlines). Use "•" for bullets.
+then anything that needs action (todos, documents with deadlines), then open registration
+deadlines if there are any, one short line for each day, as offers and not as tasks, with the words
+to answer. Use "•" for bullets.
 At most 15 lines. If a day has nothing, say so in a few words."""
 
 
