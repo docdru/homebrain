@@ -90,7 +90,9 @@ Share an `.ics` file from your phone to the family group or to the private chat 
 (Share, then Signal, or attach it as a file in Signal). The brain answers with what is in it.
 Reply `save dates` (`termine speichern`) to keep the dates, `save dates as Waste 2027` to choose
 the name, or `discard dates`. In a private chat, a plain "yes" or "no" works too. Unanswered
-dates are forgotten after a day.
+dates are forgotten after a day. `add dates to Waste 2027` puts them into a set you already have
+without removing any there, and `merge dates Swimming into School dates` puts two saved sets
+together: the brain shows the result and asks first. `undo` takes either back for half an hour.
 
 - The dates go to a page in `Notes/Dates/` in the brain's wiki, never into a calendar. They are
   for the whole family, also when you share the file in a private chat.

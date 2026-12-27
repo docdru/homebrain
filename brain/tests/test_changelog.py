@@ -53,7 +53,10 @@ async def test_the_list_needs_no_model(fake, gw, llm, settings, store):
     assert changes[0].text in reply and changes[-1].text not in reply
     assert f"{len(changes) - changelog.LISTED} older" in reply
     reply = await chat.handle(msg("changelog all"), gw, llm, settings, store)
-    assert all(c.text in reply for c in changes) and "… and" not in reply
+    # All of them, or as many as fit in one message, and then it says how many are missing.
+    shown = [c for c in changes if c.text in reply]
+    assert len(shown) > changelog.LISTED and shown == changes[:len(shown)]
+    assert (f"… and {len(changes) - len(shown)} older" in reply) == (len(shown) < len(changes))
     assert fake.llm_calls == []
 
 

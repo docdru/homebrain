@@ -1,5 +1,6 @@
 """The brain's only connection to the world."""
 
+import hashlib
 import logging
 from datetime import datetime
 
@@ -28,6 +29,10 @@ log = logging.getLogger(__name__)
 
 class FileUnreadable(Exception):
     """A shared file the gateway could not read. The message is for the family."""
+
+
+class PageChanged(Exception):
+    """Someone edited the wiki page since the brain read it, so nothing was written."""
 
 
 class Gateway:
@@ -108,9 +113,15 @@ class Gateway:
         return WikiList.model_validate((await self._get("/v1/wiki/list", prefix=prefix)).json()
                                        ).paths
 
-    async def wiki_write(self, path: str, content: str, message: str) -> None:
-        resp = await self.http.put(f"/v1/wiki/pages/{path}",
-                                   json={"content": content, "message": message})
+    async def wiki_write(self, path: str, content: str, message: str,
+                         replaces: str | None = None) -> None:
+        """`replaces`: the page's text this is a change to; PageChanged if it is different now."""
+        body = {"content": content, "message": message}
+        if replaces is not None:
+            body["replaces"] = hashlib.sha256(replaces.encode()).hexdigest()
+        resp = await self.http.put(f"/v1/wiki/pages/{path}", json=body)
+        if resp.status_code == 409:
+            raise PageChanged(path)
         resp.raise_for_status()
 
     async def wiki_append(self, path: str, text: str, message: str) -> None:

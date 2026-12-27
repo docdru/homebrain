@@ -42,7 +42,13 @@ from .connectors.seafile import FilePathRefused, FilesError, SeafileConnector
 from .connectors.shopping import ShoppingConnector, ShoppingError, ShoppingLoginError
 from .connectors.signal import SendRefused, SignalConnector
 from .connectors.weblink import LinkReader, LinkRefused
-from .connectors.wiki import PathRefused, WikiConnector, WikiError, WikiLoginError
+from .connectors.wiki import (
+    PageChanged,
+    PathRefused,
+    WikiConnector,
+    WikiError,
+    WikiLoginError,
+)
 
 log = logging.getLogger(__name__)
 
@@ -251,9 +257,11 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
     async def wiki_write(path: str, body: WikiPageWrite) -> WikiPage:
         w = need_wiki("wiki.write")
         try:
-            rel = await w.write(path, body.content, body.message)
+            rel = await w.write(path, body.content, body.message, body.replaces)
         except PathRefused as exc:
             raise deny("wiki.write", 403, str(exc), path=path) from exc
+        except PageChanged as exc:
+            raise deny("wiki.write", 409, "the page has changed", path=path) from exc
         except WikiError as exc:
             raise upstream_failed("wiki.write", exc) from exc
         audit.record("wiki.write", True, path=rel)

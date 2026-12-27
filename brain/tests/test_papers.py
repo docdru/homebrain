@@ -338,6 +338,7 @@ async def test_everything_is_forgotten_after_a_day(say, store, letter):
     ("save everything except the dates", {"dates": False}),
     ("save 2 with a reminder tomorrow", None),
     ("save 2 with reminders", {"only": {2}, "remind": True}),
+    ("save 1-3 and 5", {"only": {1, 2, 3, 5}}), ("speichere 2 bis 4", {"only": {2, 3, 4}}),
 ])
 def test_choices(text, want):
     c = papers.choice(text)

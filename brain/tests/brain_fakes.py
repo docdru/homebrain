@@ -1,5 +1,6 @@
 """An in-memory gateway for brain tests."""
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 
@@ -18,6 +19,8 @@ class FakeGateway:
     seen: list[int] = field(default_factory=list)
     ever_seen: list[int] = field(default_factory=list)
     answered: list[int | None] = field(default_factory=list)
+    # Pages the wiki fails to write.
+    broken_pages: set[str] = field(default_factory=set)
     sent: list[str] = field(default_factory=list)
     sent_private: list[tuple[str, str]] = field(default_factory=list)
     llm_replies: list[str] = field(default_factory=list)
@@ -101,6 +104,11 @@ class FakeGateway:
         if path.startswith("/v1/wiki/pages/"):
             page = path.removeprefix("/v1/wiki/pages/")
             if method == "PUT":
+                if (was := body.get("replaces")) and was != hashlib.sha256(
+                        self.pages.get(page, "").encode()).hexdigest():
+                    return httpx.Response(409)
+                if page in self.broken_pages:
+                    return httpx.Response(502, json={"detail": "wiki.write failed"})
                 self.pages[page] = body["content"]
                 return httpx.Response(200, json={"path": page, "content": body["content"]})
             if page not in self.pages:

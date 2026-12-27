@@ -6,6 +6,9 @@ say, no code or setup details, one line each, no names or other private details.
 day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
 ## 2026-12-27
+- "merge dates Swimming into School dates" puts two sets of saved dates together. I show you what comes out and ask first.
+- "add dates to School dates", or "save dates as School dates", adds the dates I just showed you to a set I have, without removing any there. "undo" takes back such a change for half an hour.
+- "save 1-3" now saves 1, 2 and 3. Commands with a dash instead of a colon, like "todo - buy milk", only work in the group if you say my name.
 - Ask me to keep a list of dates under its own name: in your own words, for example "make a dates file called Swimming club:" with the list below it in the same message, or "make a dates file from this PDF" (or photo, or link). I show the dates first; "save dates" keeps them as a set, like a calendar file, and "save with reminders" also posts a message the evening before each one.
 - When you ask me to note or save something in words I don't act on, I tell you what to write instead of saying I can't.
 - "note: …" now keeps long notes whole, with their line breaks. If the note is a list of dates, I also show the dates, and "save dates" keeps them as a set.

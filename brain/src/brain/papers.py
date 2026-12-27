@@ -525,12 +525,20 @@ _FILL = set("please bitte them it these those down the of for us me in your wiki
             "nein".split())
 
 
+# "save 1-3"
+_RANGE = re.compile(r"\b(\d{1,3})\s*(?:-|–|bis|to)\s*(\d{1,3})\b", re.IGNORECASE)
+
+
 def choice(text: str) -> Choice | None:
-    """Reads "save 1 and 3", "please note them", "speichere die Termine", "save all but 2",
-    "yes" or "discard". Any word it doesn't know makes it something else."""
+    """Reads "save 1 and 3", "save 1-3", "please note them", "speichere die Termine", "save all
+    but 2", "yes" or "discard". Any word it doesn't know makes it something else."""
     word = text.lower().strip().rstrip("!. ")
     if word in dates.YES | dates.NO:
         return Choice(save=word in dates.YES, plain=True)
+    ranges = [(int(m[1]), int(m[2])) for m in _RANGE.finditer(text)]
+    if any(not a <= b < a + 100 for a, b in ranges):
+        return None
+    text = _RANGE.sub(lambda m: " ".join(map(str, range(int(m[1]), int(m[2]) + 1))), text)
     words = re.findall(r"\w+", text.lower())
     kinds = set(words)
     places = _IMPORTANT | _OPTIONAL

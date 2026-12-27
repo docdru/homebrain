@@ -130,6 +130,9 @@ class WikiPage(BaseModel):
 class WikiPageWrite(BaseModel):
     content: str
     message: str | None = Field(default=None, max_length=200)
+    # SHA-256 (hex) of the page as the brain last read it. If the page is different by now, or
+    # gone, nothing is written and the answer is 409.
+    replaces: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class WikiAppend(BaseModel):

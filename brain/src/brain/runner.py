@@ -6,12 +6,12 @@ from datetime import datetime, timedelta
 
 import httpx
 
-from . import chat, papers, people, reminders
+from . import changes, chat, papers, people, reminders
 from .birthdays import Reminders as BirthdayReminders
 from .brief import compose, deliver
 from .dates import prune as prune_dates
 from .dates import send_due as send_due_dates
-from .gateway_client import Gateway
+from .gateway_client import Gateway, PageChanged
 from .llm import Llm
 from .settings import Settings
 from .store import Store
@@ -32,6 +32,8 @@ def brief_due(now: datetime, settings: Settings, last: str | None) -> str | None
 def failure_reply(exc: Exception) -> str:
     """What to tell the family when a message fails. The gateway says only the kind of failure;
     the reason is in its log."""
+    if isinstance(exc, PageChanged):
+        return "Someone edited that wiki page just now, so I changed nothing. Please try again."
     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 502:
         try:
             detail = str(exc.response.json().get("detail", ""))
@@ -101,6 +103,7 @@ class Runner:
         chat.prune_history(self.store, datetime.now(self.settings.tz))
         prune_dates(self.store, datetime.now(self.settings.tz))
         papers.prune(self.store, datetime.now(self.settings.tz))
+        changes.prune(self.store, datetime.now(self.settings.tz))
 
     async def run_forever(self) -> None:
         log.info("brain running; brief at %s %s", self.settings.brief_time, self.settings.tz)
