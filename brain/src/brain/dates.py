@@ -485,7 +485,7 @@ async def merge(sets_said: str, msg: InboundMessage, gw: Gateway, settings: Sett
                 "I don't know these sets. ") + _known(sets)
     text, change = merging(*pair, msg, now)
     if change:
-        changes.ask(store, msg, change)
+        return changes.ask(store, msg, change, text, settings.people)
     return text
 
 
@@ -1017,10 +1017,10 @@ async def want(what: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
                         '"undo" takes it back.']))
     if len(found) == 1:
         return await changes.carry_out(change, msg, gw, store, now)
-    changes.ask(store, msg, change)
-    return "\n".join([f"That fits {len(found)}:", *shown,
-                      'Put all of them on the todo list? Answer "yes" or "no", or name one more '
-                      "exactly."])
+    return changes.ask(store, msg, change, "\n".join([
+        f"That fits {len(found)}:", *shown,
+        'Put all of them on the todo list? Answer "yes" or "no", or name one more exactly.',
+    ]), settings.people)
 
 
 # --- using the dates ----------------------------------------------------------------------

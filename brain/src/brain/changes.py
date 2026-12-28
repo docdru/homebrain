@@ -67,24 +67,26 @@ def quote(text: str, limit: int = 300) -> str:
 
 # One Signal message holds 4000 characters.
 MAX_REPLY = 4000
+# Of a question: what is left is enough for the other parts of the reply, shortened.
+MAX_QUESTION = 2800
+TOO_LONG = ("That is too much to show in one message, so I changed nothing. Please name fewer at a "
+            "time, or change it in the wiki.")
 
 
 def fit(parts: Sequence[str], people: dict[str, str], question: str | None = None) -> str:
     """One message out of these. What was done is written by now, so a reply that is too long must
     not fail: the longest parts lose lines from their middle, and keep how they start and end.
     Measured as it is sent, with names (`people`) in place of logins. A `question` comes last
-    and is cut only when nothing else is left to cut: a "yes" answers all of it."""
+    and is never cut, because a "yes" answers all of it; `ask` limits how long it can be."""
     rows = [p.split("\n") for p in [*parts, question] if p]
-    others = rows[:-1] if question else rows
+    whole = [rows.pop()] if question else []
     cut = "… (too long for one message)"
 
     def size(part: list[str]) -> int:
         return len(to_display("\n".join(part), people)) + 2
 
-    while sum(map(size, rows)) > MAX_REPLY:
-        longest = max(others, key=size, default=rows[-1])
-        if size(longest) < 200:
-            longest = max(rows, key=size)
+    while rows and sum(map(size, [*rows, *whole])) > MAX_REPLY:
+        longest = max(rows, key=size)
         if len(longest) > 3:
             at = len(longest) - 2
             if longest[at] == cut:
@@ -93,8 +95,11 @@ def fit(parts: Sequence[str], people: dict[str, str], question: str | None = Non
                 longest[at] = cut
         else:
             i = max(range(len(longest)), key=lambda i: len(to_display(longest[i], people)))
-            longest[i] = longest[i][:len(longest[i]) * 2 // 3] + " …"
-    return "\n\n".join("\n".join(part) for part in rows)
+            if len(longest[i]) < 10:  # only names are left, so cutting it gains nothing
+                rows.remove(longest)
+            else:
+                longest[i] = longest[i][:len(longest[i]) * 2 // 3] + " …"
+    return "\n\n".join("\n".join(part) for part in [*rows, *whole])
 
 
 def with_line(before: str, line: str) -> str:
@@ -114,11 +119,18 @@ def _get(store: Store, key: str, now: datetime, minutes: int) -> Change | None:
     return change if change and now.timestamp() - change.t <= minutes * 60 else None
 
 
-def ask(store: Store, msg: InboundMessage, change: Change, follows: bool = False) -> None:
-    """`follows`: something else from this message is saved already."""
+def ask(store: Store, msg: InboundMessage, change: Change, question: str, people: dict[str, str],
+        follows: bool = False) -> str:
+    """Wait for a "yes" to this question, and return it. If the family could not see all of it in
+    one message, nothing waits and TOO_LONG is returned. `follows`: something else from this
+    message is saved already."""
+    if len(to_display(question, people)) > MAX_QUESTION:
+        drop(store, msg)  # nor may a "yes" mean an older question
+        return TOO_LONG
     if follows and (done := _done(store, msg)):
         change = change.model_copy(update={"follows": done.t})
     store.set(ASKED_PREFIX + _chat(msg), change.model_dump_json())
+    return question
 
 
 def asked(store: Store, msg: InboundMessage, now: datetime) -> Change | None:

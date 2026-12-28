@@ -519,3 +519,40 @@ async def test_a_long_text_is_shown_in_full(fake, say, change, page, row, fields
     assert "too much to show" in await change("the boat plan", "boat plan", **fields)
     await say("yes")
     assert fake.pages == before
+
+
+async def test_a_question_that_names_make_too_long_is_not_asked(fake, gw, llm,  # noqa: F811
+                                                                 settings, store):
+    settings = replace(settings, people={"A" * 80: "a"})
+    fake.pages[INBOX] += f"- 2026-12-03 10:00 · Sam: boat {'@a with some words ' * 30}the end\n"
+    # What an older question asked must not happen on this "yes" either.
+    fake.pages[TODOS] += "- [ ] boat one\n- [ ] boat two\n"
+    before = dict(fake.pages)
+
+    async def said(text: str) -> str:
+        return await chat.handle(msg(text), gw, llm, settings, store) or ""
+    assert "all of them?" in await said("done boat")
+
+    def pick(user: str) -> str:
+        rows = user.split("<list>\n")[1].split("\n</list>")[0].split("\n")
+        return json.dumps({"op": "remove", "numbers": [
+            next(int(r.split(".")[0]) for r in rows if "note: boat" in r)]})
+    fake.understood = [wants(("change_entry", "delete the boat note"))]
+    fake.llm_replies = [pick]
+    assert changes.TOO_LONG in await said("delete the boat note")
+    await said("yes")
+    assert fake.pages == before
+    # The same for the short commands that ask.
+    fake.pages[TODOS] += f"- [ ] boat {'@a ' * 40}\n"
+    before = dict(fake.pages)
+    assert await said("done boat") == changes.TOO_LONG
+    await said("yes")
+    assert fake.pages == before
+
+
+@pytest.mark.parametrize("parts", [["@a " * 500] * 4, ["@a\n" * 900, "x" * 9000], ["@a"] * 40])
+def test_a_question_is_never_cut(parts):
+    crew = {"A" * 80: "a"}
+    question = "• old text\n" * 240 + changes.SHALL_I
+    fitted = changes.fit(parts, crew, question)
+    assert fitted.endswith(question) and len(people.to_display(fitted, crew)) <= 4000

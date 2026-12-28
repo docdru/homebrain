@@ -376,21 +376,25 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
         return await _overheard(cmd, msg, gw, llm, settings, store, now)
     await gw.seen(msg.id)
     if cmd.kind == "question" and (shared or not chatty):
-        reply = await _wished(cmd, shared, msg, gw, llm, settings, store, now)
+        parts, question = await _wished(cmd, shared, msg, gw, llm, settings, store, now)
     else:
-        reply = await _answer(cmd, msg, gw, llm, settings, store, now)
+        parts, question = [await _answer(cmd, msg, gw, llm, settings, store, now) or ""], None
+    reply = changes.fit(parts, settings.people, question)
     if reply and cmd.kind == "question":
         # For follow-ups; short commands need no context.
         remember(store, msg, reply, now)
     if any(f.calendar for f in msg.files):  # a command with a calendar file attached: do both
-        reply = f"{reply}\n\n{await dates.offer(msg, gw, settings, store, now)}"
-    return reply
+        parts.append(await dates.offer(msg, gw, settings, store, now))
+        reply = changes.fit(parts, settings.people, question)
+    return reply or None
 
 
 async def _wished(cmd: Command, shared: list[papers.Shared], msg: InboundMessage, gw: Gateway,
-                  llm: Llm, settings: Settings, store: Store, now: datetime) -> str | None:
+                  llm: Llm, settings: Settings, store: Store, now: datetime
+                  ) -> tuple[list[str], str | None]:
     """Something said to the brain that is no short command: a question, requests, or both.
-    `shared`: the documents that came with the message."""
+    `shared`: the documents that came with the message. Returns the parts of the reply, and the
+    question that waits for a "yes"."""
     earlier = [t["text"] for t in recent(store, msg, now) if t["who"] == msg.sender]
     where = await wishes.situation(msg, earlier, gw, settings, store, now)
     try:
@@ -398,11 +402,11 @@ async def _wished(cmd: Command, shared: list[papers.Shared], msg: InboundMessage
     except LlmError:  # what the model wrote can hold family data, so it isn't logged
         log.warning("message %s: the model gave no usable answer to what is wanted", msg.id)
         if shared:  # shown, not saved, so that is safe
-            return await papers.read(shared, cmd.text, msg, gw, llm, settings, store, now)
-        return wishes.NOT_UNDERSTOOD
+            return [await papers.read(shared, cmd.text, msg, gw, llm, settings, store, now)], None
+        return [wishes.NOT_UNDERSTOOD], None
 
     if shared and not got.actions:  # "for you", with a letter
-        return await papers.read(shared, cmd.text, msg, gw, llm, settings, store, now)
+        return [await papers.read(shared, cmd.text, msg, gw, llm, settings, store, now)], None
 
     async def run(kind: str, text: str) -> str | None:
         return await _answer(Command(kind, text), msg, gw, llm, settings, store, now)
@@ -419,7 +423,7 @@ async def _wished(cmd: Command, shared: list[papers.Shared], msg: InboundMessage
                 raise
             log.warning("message %s, the question in it: %s", msg.id, type(exc).__name__)
             parts.append("I could not answer your question just now. Please ask it again.")
-    return changes.fit(parts, settings.people, out.question)
+    return parts, out.question
 
 
 def _answered_change(cmd: Command | None, msg: InboundMessage, store: Store, now: datetime

@@ -28,7 +28,6 @@ MAX_NOTES = 30
 # So all of them fit into the question.
 MAX_CHANGED = 12
 MAX_TEXT = 120
-MAX_SHOWN = 2500  # characters: what a "yes" changes must be seen in full
 # A date can still be corrected for a while after it has passed.
 PAST = timedelta(days=14)
 MAX_AHEAD = timedelta(days=2 * 366)
@@ -435,9 +434,6 @@ async def change(words: str, msg: InboundMessage, gw: Gateway, llm: Llm, setting
         return str(exc), None, False
     if not pages:
         return "\n".join(notes) or WHICH, None, False
-    if sum(map(len, shown)) > MAX_SHOWN:
-        return ("That is too much to show in one message, so I changed nothing. Please name fewer "
-                "at a time, or change it in the wiki."), None, False
     ask, done = _SAY[c.op]
     # New values and removing are always shown first: the model can misread them.
     sure = (c.op != "remove" and not (c.date or c.time or c.title) and len(chosen) == 1

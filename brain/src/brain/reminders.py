@@ -215,10 +215,10 @@ async def tick(text: str, addressed: bool, msg: InboundMessage, gw: Gateway, set
         done="\n".join([f"{said}:", *shown, '"undo" takes it back.']))
     if len(found) == 1:
         return await changes.carry_out(change, msg, gw, store, now)
-    changes.ask(store, msg, change)
-    return "\n".join([f"That fits {len(found)}:", *shown,
-                      f'{"Cancel" if drop else "Tick off"} all of them? Answer "yes" or "no", or '
-                      "name one more exactly."])
+    return changes.ask(store, msg, change, "\n".join([
+        f"That fits {len(found)}:", *shown,
+        f'{"Cancel" if drop else "Tick off"} all of them? Answer "yes" or "no", or name one more '
+        "exactly."]), settings.people)
 
 
 async def cancelling_said(words: str, gw: Gateway, llm: Llm, settings: Settings, store: Store,
