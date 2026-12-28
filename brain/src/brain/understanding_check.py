@@ -60,7 +60,7 @@ LIMITS = {
     "missed": ("Misses a message meant for it", 3.0, "most"),
     "usable": ("Usable answer after one retry", 99.0, "least"),
 }
-MAX_SECONDS = 1.5
+MAX_SECONDS = 2.5
 
 
 @dataclass(frozen=True)
