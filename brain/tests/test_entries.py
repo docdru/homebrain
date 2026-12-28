@@ -502,3 +502,20 @@ async def test_long_names_do_not_make_a_reply_too_long(fake, gw, settings, store
     assert len(sent) <= 4000 and sent.startswith("Start\n" + "A" * 80) and sent.endswith("End")
     assert len(people.to_display(changes.fit([text, "ok"], settings.people),
                                  settings.people)) <= 4000
+
+
+@pytest.mark.parametrize(("page", "row"), [
+    (INBOX, "- 2026-12-03 10:00 · Sam: {}\n"), (CONVENTIONS, "- {} (Sam, 2026-12-03)\n")])
+@pytest.mark.parametrize("fields", [{"op": "remove"}, {"title": "a boat"}])
+async def test_a_long_text_is_shown_in_full(fake, say, change, page, row, fields):  # noqa: F811
+    text = "boat plan " + "with many words " * 35 + "and its end"
+    fake.pages[page] += row.format(text)
+    reply = await change("the boat plan", "boat plan", **fields)
+    assert text in reply and "Shall I?" in reply
+    assert "and its end" not in fake.llm_calls[-1]["messages"][-1]["content"]
+    # Too long to show in full: nothing is asked, so a "yes" does nothing.
+    fake.pages[page] = row.format(text * 5)
+    before = dict(fake.pages)
+    assert "too much to show" in await change("the boat plan", "boat plan", **fields)
+    await say("yes")
+    assert fake.pages == before

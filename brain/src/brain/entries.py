@@ -311,7 +311,8 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
     todos: list[str] = []
     to_important: list[tuple[dates.Saved, list[str]]] = []
     for e in chosen:
-        plain = e.text.split("\n")[0]
+        # In full, also where the model saw only the start of it.
+        plain = f"{e.kind}: {e.names}" if e.kind in {"note", "fact"} else e.text
         if c.op == "remove":
             gone: list[str] = []  # the notes below it, from every page it is on
             for page, i in e.rows:
