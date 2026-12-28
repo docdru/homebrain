@@ -1,4 +1,4 @@
-"""What a family member wants, in their own words. Not used in the chat yet.
+"""What a family member wants, in their own words. wishes.py then does it.
 
 One short model call reads the message and picks from a closed list of things the brain can do.
 It sees only what family members wrote and facts from code ("a list of 5 entries is waiting"),
@@ -192,6 +192,11 @@ Examples, for the group with a list waiting unless it says otherwise:
 "I'll fetch the cake later" (not clear)
 {{"for_me": false, "actions": [], "about": []}}"""
 
+def is_long(text: str) -> bool:
+    """Then the model gives only the start of long words, see LONG."""
+    return len(text) > 2 * AROUND_CHARS
+
+
 LONG = """
 The message is long, so its middle is left out. If words would be long, copy only its first ten
 words; code takes the text from there to the end."""
@@ -201,11 +206,12 @@ async def understand(text: str, where: Situation, llm: Llm) -> Understood:
     """Raises LlmError if there is no usable answer in time."""
     system = SYSTEM.format(name=where.name)
     shown = text
-    if len(text) > 2 * AROUND_CHARS:
+    if is_long(text):
         shown = f"{text[:AROUND_CHARS]}\n…\n{text[-AROUND_CHARS:]}"
         system += LONG
     got = await _ask(system, f"{where.lines()}\n\n<message>\n{shown}\n</message>", Understood, llm,
-                     max_tokens=400)
+                     # Words are copied out, so a longer message needs a longer answer.
+                     max_tokens=max(400, len(shown) // 2))
     if where.private or where.addressed:  # code knows that better
         got = got.model_copy(update={"for_me": True})
     return _possible(got, where) if got.for_me else Understood(for_me=False)
@@ -298,9 +304,12 @@ days_before, at: when to remind them (at: HH:MM). On the day itself: days_before
 name: the name of a set the dates should go to, exactly as they write it."""
 
 
-async def list_reply(words: str, titles: Sequence[str], llm: Llm) -> ListReply:
-    got = await _ask(REPLY, _numbered(titles, words), ListReply, llm, max_tokens=250)
-    return got if _exist(got.numbers, titles) else ListReply(decision="unclear")
+async def list_reply(words: str, titles: Sequence[str], llm: Llm,
+                     numbers: Sequence[int] = ()) -> ListReply:
+    """`numbers`: the ones the family sees, if they are not 1, 2, 3."""
+    numbers = numbers or range(1, len(titles) + 1)
+    got = await _ask(REPLY, _numbered(titles, words, numbers), ListReply, llm, max_tokens=250)
+    return got if set(got.numbers) <= set(numbers) else ListReply(decision="unclear")
 
 
 class EntryChange(BaseModel):
@@ -358,9 +367,10 @@ async def which(words: str, names: Sequence[str], llm: Llm) -> list[int]:
     return got.numbers if _exist(got.numbers, names) else []
 
 
-def _numbered(entries: Sequence[str], words: str) -> str:
+def _numbered(entries: Sequence[str], words: str, numbers: Sequence[int] = ()) -> str:
     rows = "\n".join(f"{n}. {' '.join(re.sub(r'[<>]', ' ', e).split())}"
-                     for n, e in enumerate(entries, 1))
+                     for n, e in zip(numbers or range(1, len(entries) + 1), entries,
+                                     strict=True))
     return f"<list>\n{rows}\n</list>\n\nThey wrote: {words}"
 
 

@@ -33,6 +33,11 @@ GROUP = Situation(name="Brain", sender="Alex", members=("Alex", "Sam"), addresse
 CASES = built_in()
 
 
+@pytest.fixture(autouse=True)
+def only_the_scripted_replies(fake):
+    fake.understood = None
+
+
 def reply(**fields) -> str:
     return json.dumps(fields)
 

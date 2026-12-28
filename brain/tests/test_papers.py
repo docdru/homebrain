@@ -81,7 +81,8 @@ async def test_listed_first_and_saved_only_after_a_yes(fake, say, letter, group)
     assert fake.pages == before and fake.seen == [1]
     assert await say(msg("save all", group=True, sender="Sam")) is None  # not Sam's list
     reply = await say(msg("Brain, please note them", group=group))
-    assert reply == f"Saved 2 todos in Todos/Family and 2 dates in {IMPORTANT[:-3]}."
+    assert reply == (f"Saved 2 todos in Todos/Family and 2 dates in {IMPORTANT[:-3]}. "
+                     '"undo" takes it back.')
     assert bullets(fake, TODOS)[-2:] == [
         f"- [ ] Return the form (School letter camp) due: {day(10)}",
         "- [ ] Label the clothes (School letter camp)"]
@@ -150,7 +151,7 @@ async def test_ideas_have_their_own_page_and_stay_out_of_the_brief(fake, say, ne
     assert "School fair" in (text := render(facts, TZ)) and "Medieval" not in text
     fake.llm_calls.clear()
     fake.llm_replies = ["The medieval fair, maybe."]
-    await say("what could we do next weekend?")
+    await say(msg("what could we do next weekend?", id_=2))
     prompt = fake.llm_calls[0]["messages"][1]["content"]
     assert f"Medieval fair ({URL}) [Optional] (optional, only an idea): " in (
         prompt.split("Coming dates")[1])
@@ -462,7 +463,7 @@ def test_other_words_are_not_a_choice(text):
 async def test_ordinary_questions_after_sharing(fake, say, text):
     await say(msg(f"look {URL}", ("letter.pdf",), group=True))
     fake.llm_replies = ["An answer."]
-    assert await say(msg(f"Brain, {text}", group=True)) == "An answer."
+    assert await say(msg(f"Brain, {text}", group=True, id_=9)) == "An answer."
 
 
 @pytest.mark.parametrize("text", [

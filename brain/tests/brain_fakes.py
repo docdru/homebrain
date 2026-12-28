@@ -2,9 +2,28 @@
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import httpx
+
+from brain import datelists, papers
+
+
+def understanding(user: str) -> str:
+    """Stands in for the model where a test doesn't say what it understands: a document that is
+    there gets read if the message sounds like it, and anything else is a question."""
+    message = user.split("<message>\n", 1)[1].rsplit("\n</message>", 1)[0]
+    do = "answer"
+    if datelists._maybe(message):
+        do = "make_dates_set"
+    elif "with this message" in user or (
+            "Shared in this chat" in user and "wiki" not in message
+            and (papers._LOOK.search(message) or papers.as_optional(message) is not None)
+            and any(p.search(papers._BRIEF.sub("", message)) for p in (
+                papers._PHOTO, papers._PDF, papers._LINK, papers._THIS))):
+        do = "read_document"
+    return json.dumps({"for_me": True, "actions": [{"do": do, "words": ""}], "about": []})
 
 
 @dataclass
@@ -23,9 +42,13 @@ class FakeGateway:
     broken_pages: set[str] = field(default_factory=set)
     sent: list[str] = field(default_factory=list)
     sent_private: list[tuple[str, str]] = field(default_factory=list)
-    llm_replies: list[str] = field(default_factory=list)
+    llm_replies: list[str | Callable[[str], str]] = field(default_factory=list)
     llm_calls: list[dict] = field(default_factory=list)
     llm_fails: bool = False
+    # What the understanding step says, one after the other; then `understanding` does. None:
+    # that step uses llm_replies like the others.
+    understood: list[str] | None = field(default_factory=list)
+    understand_calls: list[dict] = field(default_factory=list)
     # None: no contacts configured. Private ones belong to the person with sender_id "s-alex".
     birthdays: list[dict] | None = None
     birthdays_fail: bool = False
@@ -164,9 +187,17 @@ class FakeGateway:
                 self.sent.append(body["text"])
             return httpx.Response(200, json={"status": "sent"})
         if path == "/v1/llm/chat/completions":
+            if self.understood is not None and not self.llm_fails and str(
+                    body["messages"][0]["content"]).startswith("You are the first step of"):
+                self.understand_calls.append(body)
+                reply = self.understood.pop(0) if self.understood else (
+                    understanding(body["messages"][1]["content"]))
+                return httpx.Response(200, json={"choices": [{"message": {"content": reply}}]})
             self.llm_calls.append(body)
             if self.llm_fails:
                 return httpx.Response(502)
             reply = self.llm_replies.pop(0) if self.llm_replies else "ok"
+            if callable(reply):  # one that depends on what the model was shown
+                reply = reply(body["messages"][1]["content"])
             return httpx.Response(200, json={"choices": [{"message": {"content": reply}}]})
         return httpx.Response(404)

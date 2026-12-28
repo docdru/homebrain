@@ -22,33 +22,22 @@ def test_the_file_is_well_formed():
 
 @pytest.mark.parametrize("text,rest", [
     ("changelog", ""), ("Change log?", ""), ("Änderungsprotokoll", ""), ("changelog all", "all"),
-    ("Brain, what are your new features?", ""), ("Brain, show me your changelog", ""),
-    ("Brain, what’s new with you?", ""), ("Brain, what changed in your last update?", ""),
-    ("Brain, what can you do now that you couldn't before?", ""),
-    ("Brain, was sind deine neuen Funktionen?", ""), ("Brain, was ist neu bei dir?", ""),
-    ("Brain, welche neuen Funktionen hast du?", ""), ("Brain, was kannst du Neues?", ""),
-    ("Brain, was kannst du jetzt, was du vorher nicht konntest?", ""),
+    ("Brain, changelog", ""),
 ])
-def test_clear_wording_opens_the_list(text, rest):
+def test_the_command_opens_the_list(text, rest):
     assert chat.parse(text, "Brain") == chat.Command("changelog", rest)
 
 
-@pytest.mark.parametrize("text", ["what changed?", "What’s new?", "what has changed recently?",
-                                  "was ist neu?", "Was gibt's Neues?", "was hat sich geändert?"])
-async def test_vague_wording_asks_what_is_meant(fake, gw, llm, settings, store, text):
-    assert chat.parse(text, "Brain") is None  # ordinary chat in the group
-    reply = await chat.handle(msg(f"Brain, {text}"), gw, llm, settings, store)
-    assert reply == changelog.WHICH_CHANGES and fake.llm_calls == []
-
-
 @pytest.mark.parametrize("text", ["what changed in the garden wiki?", "Änderungen",
+                                  "what's new?", "was ist neu bei dir?",
                                   "what's new in the calendar?", "what are the new todos?"])
 def test_other_questions_are_left_alone(text):
     assert chat.parse(f"Brain, {text}", "Brain") == chat.Command("question", text)
 
 
-async def test_the_list_needs_no_model(fake, gw, llm, settings, store):
+async def test_the_list_in_free_words_and_as_a_command(fake, gw, llm, settings, store):
     changes = changelog.load()
+    fake.understood = ['{"for_me": true, "actions": [{"do": "show_new_features"}]}']
     reply = await chat.handle(msg("Brain, what are your new features?"), gw, llm, settings, store)
     assert changes[0].text in reply and changes[-1].text not in reply
     assert f"{len(changes) - changelog.LISTED} older" in reply

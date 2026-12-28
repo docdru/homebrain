@@ -9,8 +9,8 @@ A todo is different: it can be done any day up to its last one. So an open todo 
 posted a week before and the evening before (TODO_REMIND_DAYS), and at its own time if it has one.
 If it is still open after its last day, the brain asks once whether it is done.
 
-Code decides that a reminder is created (the family wrote "remind: …"); the model only reads the
-date, time and title out of that one message, and code checks what it returns.
+The model only reads the date, time and title out of the family member's own message, and code
+checks what it returns.
 """
 
 import hashlib
@@ -29,6 +29,7 @@ from .gateway_client import Gateway
 from .llm import Llm, LlmError
 from .settings import Settings
 from .store import Store
+from .understand import which
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +44,9 @@ MAX_OVERDUE = timedelta(days=7)
 OVERDUE_FROM = "overdue_from"
 EXAMPLE = '"remind: Friday 9:00 order the gift"'
 
+# "remind me of that": the brain's own answers never become a reminder, so it asks.
+_VAGUE = {"that", "this", "it", "das", "dies", "es", "daran", "dran", "darum", "reminder",
+          "erinnerung"}
 EXTRACT_SYSTEM = """You read one reminder request from a family chat and return its parts.
 Today is {today}. The family's time zone is {tz}.
 The request may be English or German. Resolve relative dates ("Friday", "morgen",
@@ -105,7 +109,8 @@ async def extract(text: str, llm: Llm, now: datetime) -> ReminderFields:
         text, ReminderFields, max_tokens=200)
 
 
-async def create(text: str, sender: str, gw: Gateway, llm: Llm, settings: Settings) -> str:
+async def create(text: str, msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
+                 store: Store) -> str:
     now = datetime.now(settings.tz)
     try:
         fields = await extract(text, llm, now)
@@ -115,8 +120,10 @@ async def create(text: str, sender: str, gw: Gateway, llm: Llm, settings: Settin
         planned = check(fields, now, settings.people)
     except ReminderRejected as exc:
         return f"{exc} Try e.g. {EXAMPLE}."
-    await gw.wiki_append(settings.reminders_page, to_line(planned, sender),
-                         f"Reminder from {sender}")
+    if planned.title.casefold().strip(" .!") in _VAGUE:
+        return f"What should I remind you of? Please say it in the same message, e.g. {EXAMPLE}."
+    await changes.add(settings.reminders_page, to_line(planned, msg.sender),
+                      f"Reminder from {msg.sender}", msg, gw, store, now)
     at = planned.at or settings.reminder_time
     return (f"Reminder set: {planned.title}, {describe(planned.day, at)}. I'll post it in the "
             f"family group then. It is in {settings.reminders_page.removesuffix('.md')}.")
@@ -137,11 +144,15 @@ def due_at(item: todo_mod.Todo, settings: Settings) -> datetime:
     return datetime.combine(item.due, item.at or settings.reminder_time, settings.tz)
 
 
-async def upcoming(gw: Gateway, settings: Settings, store: Store) -> str:
+async def _coming(gw: Gateway, settings: Settings) -> list[todo_mod.Todo]:
     today = datetime.now(settings.tz).date()
-    items = sorted((i for i in await all_items(gw, settings)
-                    if not i.done and i.due and i.due >= today),
-                   key=lambda i: due_at(i, settings))[:20]
+    return sorted((i for i in await all_items(gw, settings)
+                   if not i.done and i.due and i.due >= today),
+                  key=lambda i: due_at(i, settings))[:20]
+
+
+async def upcoming(gw: Gateway, settings: Settings, store: Store) -> str:
+    items = await _coming(gw, settings)
     store.set(LIST_KEY, json.dumps([[i.page, i.line, i.text] for i in items]))
     if not items:
         return "No reminders coming up."
@@ -157,6 +168,14 @@ IS_DONE = re.compile(r"^(?P<what>.+?)\s+(?:(?:is|are|ist|sind)\s+)?(?:done|erled
                      re.IGNORECASE)
 _FILL = set("the a an and is are it that this der die das den und ist sind mit with".split())
 MAX_TICKED = 12
+
+
+def _crossed(page: str, before: str, items: list[todo_mod.Todo], drop: bool) -> changes.Page:
+    """The page with these items ticked off or cancelled."""
+    lines = {i.line for i in items}
+    return changes.Page(page=page, before=before, after="\n".join(
+        ln.replace("[ ]", "[x]", 1) + (" → cancelled" if drop else "") if ln in lines else ln
+        for ln in before.split("\n")))
 
 
 async def tick(text: str, addressed: bool, msg: InboundMessage, gw: Gateway, settings: Settings,
@@ -184,11 +203,7 @@ async def tick(text: str, addressed: bool, msg: InboundMessage, gw: Gateway, set
     for page, before in texts.items():
         if not (fits := [i for i in found if i.page == page]):
             continue
-        lines = {i.line for i in fits}
-        after = "\n".join(
-            ln.replace("[ ]", "[x]", 1) + (" → cancelled" if drop else "") if ln in lines else ln
-            for ln in before.split("\n"))
-        pages.append(changes.Page(page=page, before=before, after=after))
+        pages.append(_crossed(page, before, fits, drop))
     if not found:
         return None
     if len(found) > MAX_TICKED:
@@ -200,26 +215,56 @@ async def tick(text: str, addressed: bool, msg: InboundMessage, gw: Gateway, set
         done="\n".join([f"{said}:", *shown, '"undo" takes it back.']))
     if len(found) == 1:
         return await changes.carry_out(change, msg, gw, store, now)
-    changes.ask(store, msg, change)
-    return "\n".join([f"That fits {len(found)}:", *shown,
-                      f'{"Cancel" if drop else "Tick off"} all of them? Answer "yes" or "no", or '
-                      "name one more exactly."])
+    return changes.ask(store, msg, change, "\n".join([
+        f"That fits {len(found)}:", *shown,
+        f'{"Cancel" if drop else "Tick off"} all of them? Answer "yes" or "no", or name one more '
+        "exactly."]), settings.people)
 
 
-async def cancel(number: int, gw: Gateway, store: Store) -> str:
+async def cancelling_said(words: str, gw: Gateway, llm: Llm, settings: Settings, store: Store,
+                          now: datetime) -> tuple[str, changes.Change | None]:
+    """Cancelling reminders in free wording: what to say, and the change to ask about."""
+    items = await _coming(gw, settings)
+    if not items:
+        return "No reminders coming up.", None
+    names = [f"{describe(i.due, i.at)}: {i.text}" for i in items]  # type: ignore[arg-type]
+    numbers = list(dict.fromkeys(await which(words, names, llm)))
+    if not numbers:
+        return ("I'm not sure which one you mean. " + await upcoming(gw, settings, store)), None
+    found = [items[n - 1] for n in numbers]
+    if theirs := next((i for i in found if shared_todos.is_shared(i.page)), None):
+        return _only_read(theirs.text, theirs.page), None
+    pages: list[changes.Page] = []
+    for page in dict.fromkeys(i.page for i in found):
+        before = await gw.wiki_page(page) or ""
+        pages.append(_crossed(page, before, [i for i in found if i.page == page], drop=True))
+    shown = [f"• {names[n - 1]}" for n in numbers]
+    return "\n".join(["I would cancel:", *shown, changes.SHALL_I]), changes.Change(
+        t=now.timestamp(), pages=pages, message=f"Cancel reminder: {found[0].text}"[:100],
+        done="\n".join(["Cancelled:", *shown, '"undo" takes it back.']))
+
+
+def _only_read(title: str, page: str) -> str:
+    return (f'"{title}" is in {page.removesuffix(".md")}, which I can only read; tick it off '
+            "there.")
+
+
+async def cancel(number: int, msg: InboundMessage, gw: Gateway, store: Store, now: datetime
+                 ) -> str:
     listed = json.loads(store.get(LIST_KEY, "[]") or "[]")
     if not 1 <= number <= len(listed):
         return 'Send "reminders" first, then cancel one by its number.'
     page, line, title = listed[number - 1]
     if shared_todos.is_shared(page):
-        where = page.removesuffix(".md")
-        return f'"{title}" is in {where}, which I can only read; tick it off there.'
+        return _only_read(title, page)
     content = await gw.wiki_page(page) or ""
     lines = content.split("\n")
     if line not in lines:
         return f'"{title}" has changed or is gone; edit it in the wiki.'
     lines[lines.index(line)] = line.replace("[ ]", "[x]", 1) + " → cancelled"
-    await gw.wiki_write(page, "\n".join(lines), f"Cancel reminder: {title}")
+    after = "\n".join(lines)
+    await gw.wiki_write(page, after, f"Cancel reminder: {title}", replaces=content)
+    changes.record(store, msg, [changes.Page(page=page, before=content, after=after)], now)
     del listed[number - 1]
     store.set(LIST_KEY, json.dumps(listed))
     return f"Cancelled: {title}."

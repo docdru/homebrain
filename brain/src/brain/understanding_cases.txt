@@ -474,3 +474,29 @@ unclear | move it to Tuesday
 5 | konzerte
 4 | Kims Schwimmtermine
 none | the football one
+
+= changes
+# A set gets another name.
+: 1. Optional
+: 2. Swimming
+: 3. School dates
+change 2 title=Swimming 2027 | rename the set Swimming to Swimming 2027
+change 2 title=Schwimmen 2027 | nenn die Schwimmtermine bitte um in Schwimmen 2027
+change 3 title=School Kim | call the School dates "School Kim" from now on
+
+= which
+# Which document.
+: 1. menu.pdf (pdf), shared 50 minutes ago
+: 2. your photo (photo), shared 30 minutes ago
+: 3. skicamp-letter.pdf (pdf), shared 20 minutes ago
+3 | what does the one about the ski camp say
+1 | was steht im Speiseplan
+2 | check what I photographed
+
+= which
+# When to answer in the group.
+: 1. answer every message in the group, always, also without the name
+: 2. answer only by name, when spoken to
+2 | from now on only answer when we say your name
+1 | antworte bitte immer, auch ohne deinen Namen
+2 | sag nur noch was, wenn wir dich ansprechen

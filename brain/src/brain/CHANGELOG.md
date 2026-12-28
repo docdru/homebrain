@@ -5,6 +5,15 @@ questions from them, so write them as the brain speaking to the family: what the
 say, no code or setup details, one line each, no names or other private details. The date is the
 day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
+## 2026-12-28
+- Tell me what you want in your own words: "write down that the ladder is at Sam's", "put milk on the list and remind us on Friday to buy a tree". I save it at once and show you what I saved. The short forms like "note: …" still work.
+- In your own words, you can also cancel a reminder, merge or remove sets of saved dates, teach me a fact, or tell me when to answer in the group. I show what would change and ask first.
+- Answer my lists as you like: "ja gerne", "only the dentist", "the concert is just a maybe", "keep them all and remind us a week before". No more typing numbers, though they still work.
+- Tell me what to change in what I saved: "the ski camp is on the 14th, not the 12th", "make the ski camp deadline important and remind us", "milk money is done", "move the dentist reminder to 9", "rename Swimming to Swimming 2027". New dates, times and names, and removing something, I show first.
+- With a letter, photo or link, I now tell a request from a question about it: "note that the letter is from school" writes a note instead of reading the letter again.
+- "undo" now also takes back a note, a todo, a reminder, a fact, a cancelled reminder or a removed set of dates, for half an hour.
+- If I can't do something, like changing the shopping list or writing to someone, I say so plainly.
+
 ## 2026-12-27
 - When my language model gets too many requests at once, I wait a few seconds and ask it again. If that doesn't help, I tell you to try again in a minute.
 - Registration deadlines are a kind of their own now, marked ⏳, and no longer todos: "want 1 2" after my list, or later "want ski camp", puts the ones you want on the todo list. The others I only mention in the brief, 14 and 3 days before.

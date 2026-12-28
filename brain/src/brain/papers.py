@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from pathlib import PurePosixPath
@@ -28,6 +29,7 @@ from .gateway_client import FileUnreadable, Gateway
 from .llm import Llm, LlmError
 from .settings import Settings
 from .store import Store
+from .understand import which
 
 log = logging.getLogger(__name__)
 
@@ -203,6 +205,13 @@ def note(store: Store, msg: InboundMessage, now: datetime) -> list[Shared]:
                 if sum(o.kind == s.kind for o in found[i:]) <= MAX_SEEN]
         store.set(_seen_key(msg), json.dumps([s.model_dump() for s in kept]))
     return new
+
+
+def forget_links(store: Store, msg: InboundMessage, now: datetime) -> None:
+    """The links of this message lead to a wiki page, which a question can use as it is."""
+    store.set(_seen_key(msg), json.dumps([
+        s.model_dump() for s in shared_lately(store, msg, now)
+        if not (s.link and s.id == msg.id)]))
 
 
 _LOOK = re.compile(
@@ -574,6 +583,9 @@ class Choice:
     only: frozenset[int] = field(default_factory=frozenset)
     without: frozenset[int] = field(default_factory=frozenset)
     remind: bool = False
+    # When, if they say it: so many days before, at HH:MM.
+    days_before: int | None = None
+    at: str | None = None
     # Todos with a due date are kept as dates.
     as_dates: bool = False
     # They, and the dates, are deadlines for something the family can choose.
@@ -734,6 +746,54 @@ def discard(msg: InboundMessage, store: Store) -> str:
     return "OK, I didn't save them."
 
 
+def leave_out(numbers: Sequence[int], msg: InboundMessage, store: Store, now: datetime) -> str:
+    papers = [p.model_copy(update={"items": [i for i in p.items if i.n not in numbers]})
+              for p in pending(store, msg, now)]
+    _set(store, _key(msg), papers)
+    left = sum(len(p.items) for p in papers)
+    return (f"OK, I left out {', '.join(map(str, sorted(numbers)))}. {left} more in the list; "
+            f'"save all" keeps {"it" if left == 1 else "them"}.')
+
+
+async def pick(words: str, msg: InboundMessage, llm: Llm, store: Store, now: datetime
+               ) -> list[Shared] | str:
+    """The document they mean, or a question. The understanding step said that they mean one."""
+    seen = shared_lately(store, msg, now)
+    if here := [s for s in seen if s.id == msg.id]:
+        return here
+    photo, letter = _PHOTO.search(words), _PDF.search(_BRIEF.sub("", words))
+    if photo:
+        seen = [s for s in seen if s.photos] or seen
+    elif letter:  # a letter can be a photo too, but most photos are not letters
+        seen = [s for s in seen if s.kind == "pdf"] or [s for s in seen if s.photos] or seen
+    elif _LINK.search(words):
+        seen = [s for s in seen if s.link] or seen
+    if not seen:
+        return "Which document? Please share it with me again."
+
+    def ago(s: Shared) -> int:
+        return round((now.timestamp() - s.t) / 60)
+
+    # The things of one message belong together.
+    groups = list({s.id: [o for o in seen if o.id == s.id] for s in seen}.values())
+    names = [f"{' and '.join(f'{s.name} ({s.kind})' for s in g)}, shared {ago(g[0])} minutes ago"
+             for g in groups]
+    if len(groups) == 1:
+        found = groups[0]
+        # A family picture in the group isn't sent to the model by mistake.
+        if (msg.in_group and all(s.photos for s in found) and not (photo or letter)
+                and not msg.to_members and ago(found[0]) > THIS_MINUTES):
+            return f"Do you mean {names[0]}? Then please ask again and say \"the photo\"."
+        return found
+    # "What does this say?" and "check the letter", right after sharing it.
+    if ago(groups[-1][0]) <= THIS_MINUTES and (_THIS.search(words) or photo or letter):
+        return groups[-1]
+    numbers = await which(words, names, llm)
+    if len(set(numbers)) == 1:
+        return groups[numbers[0] - 1]
+    return "Which one do you mean?\n" + "\n".join(f"• {n}" for n in names)
+
+
 # What may follow a date in the wiki: no brackets, or an "@" that GitQuire takes for a mention.
 PLAIN_URL = re.compile(r"https?://[\w./?=&%+~#:;,-]{1,200}", re.IGNORECASE)
 
@@ -745,10 +805,9 @@ def _origin(paper: Paper) -> str:
     return dates.clean(paper.title).strip("() ")
 
 
-def _saved(item: Item, paper: Paper, now: datetime, remind: bool, own: bool) -> dates.Saved:
+def _saved(item: Item, paper: Paper, reminders: tuple[datetime, ...], own: bool) -> dates.Saved:
     """`own`: in the document's own set, whose name says already where the date is from."""
     assert item.day and item.last
-    reminders = dates.evening_before(item.day, now) if remind else ()
     title = item.title
     if not own or paper.url:
         title += f" ({_origin(paper)})"
@@ -805,7 +864,7 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
     page = settings.todo_pages[0]
     added = known = 0
     where: list[str] = []
-    changed: list[changes.Page | None] = []
+    changed: list[changes.Page] = []
     for index in range(len(papers)):
         paper = papers[index]
         chosen = [placed(i) for i in paper.items if wanted(i)]
@@ -822,7 +881,8 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
                 changed.append(changes.Page(page=page, before=text, after=after))
             elif lines:
                 await gw.wiki_append(page, "\n".join(lines), f"Todos from {msg.sender}")
-                changed.append(None)
+                changed.append(changes.Page(page=page, before=text,
+                                            after=changes.with_line(text, "\n".join(lines))))
             added += len(lines)
             known += len(tasks) - len(lines)
             # Step by step, so a failure later doesn't write these again.
@@ -835,8 +895,10 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
                 groups.setdefault(name or own_set or shared, []).append(i)
         for target, days in sorted(groups.items()):
             # Reminders for something the family can choose only if it was named.
-            new = [_saved(i, paper, now, c.remind and (
-                not (i.optional or i.deadline) or i.n in c.only), bool(own_set)) for i in days]
+            new = [_saved(i, paper, dates.remind_at(i.day, now, settings, c.days_before, c.at)
+                          if i.day and c.remind and (not (i.optional or i.deadline)
+                                                     or i.n in c.only) else (),
+                          bool(own_set)) for i in days]
             if target == dates.OPTIONAL:  # the whole page is
                 new = [replace(d, sign="") for d in new]
             title, change = await dates.add(target, new, msg.sender, gw, settings, now.date(),
@@ -853,9 +915,8 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
     if added:
         done.append(f"{dates.count(added, 'todo', 'todos')} in {page.removesuffix('.md')}")
     out = f"Saved {' and '.join(done + where)}." if done or where else ""
-    pages = [c for c in changed if c]
-    if pages and len(pages) == len(changed):  # all of it can be taken back
-        changes.record(store, msg, dates.joined(pages), now)
+    if changed:
+        changes.record(store, msg, changes.joined(changed), now)
         out += ' "undo" takes it back.'
     if ideas := sum(c.want and i.optional and i.n in c.only for i in items):
         out += (" The optional one is" if ideas == 1 else " The optional ones are") + (
