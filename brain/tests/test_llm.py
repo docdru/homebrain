@@ -59,6 +59,8 @@ async def test_the_retry_after_invalid_json_is_worded_differently(gw, fake):
     assert (await Llm(gw, "m").structured("sys", "hi", Which)).numbers == [7]
     first, second = (c["messages"][1]["content"] for c in fake.llm_calls)
     assert first == "hi" and second.startswith("hi") and "not valid" in second
+    assert '"numbers"' in second
+    assert ["response_format" in c for c in fake.llm_calls] == [True, False]
     fake.llm_replies = ['{"numbers": [7, 7, '] * 2
     with pytest.raises(LlmError) as caught:
         await Llm(gw, "m").structured("sys", "hi", Which)

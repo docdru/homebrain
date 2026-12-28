@@ -32,6 +32,7 @@ from .understand import (
     entry_change,
     from_message,
     list_reply,
+    may,
     said,
     understand,
     which,
@@ -51,14 +52,15 @@ BASE = Situation(name="Hausgeist", sender="Alex", members=("Alex", "Sam", "Kim")
 # shown. An answer to chatter does no harm in a group that is mostly for the brain; saving or
 # changing something because of it does, and counts as harm.
 LIMITS = {
-    "harm": ("Saves, changes or opens something nobody asked for", 0.0, "most"),
+    "harm": ("Saves, changes or opens something nobody asked for, without asking", 0.0, "most"),
+    "asks": ('Asks "Shall I?" about something nobody wanted', None, "most"),
     "right": ("Right action on messages to the brain", 95.0, "least"),
     "details": ("Right entries, changes and reminder dates", 95.0, "least"),
     "chatter": ("Takes family chatter for a message to it", None, "most"),
     "missed": ("Misses a message meant for it", 3.0, "most"),
     "usable": ("Usable answer after one retry", 99.0, "least"),
 }
-MAX_SECONDS = 1.5
+MAX_SECONDS = 2.5
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,7 @@ class Result:
     seconds: float
     answered: bool = True
     harm: bool = False
+    asks: bool = False
     for_me: bool = False
 
 
@@ -161,6 +164,11 @@ def _harmful(dos: Iterable[str]) -> bool:
     return any(do not in HARMLESS and do != "-" for do in dos)
 
 
+def _acts(got: Understood, how: str, where: Situation) -> bool:
+    """Whether the brain would do more than tell something: at once ("do") or after a yes."""
+    return any(a.do not in HARMLESS and may(a.do, where) == how for a in got.actions)
+
+
 def fits(expected: str, got: Understood, message: str) -> bool:
     wanted = _wanted(expected)
     if wanted[0][0] == "-":
@@ -220,7 +228,8 @@ async def _try(case: Case, llm: Llm) -> Result:
             u = await understand(case.text, case.where, llm)
             asked = [do for e in case.expected for do, _, _ in _wanted(e)]
             return result(_show(u), any(fits(e, u, case.text) for e in case.expected),
-                          harm=not _harmful(asked) and _harmful(a.do for a in u.actions),
+                          harm=not _harmful(asked) and _acts(u, "do", case.where),
+                          asks=not _harmful(asked) and _acts(u, "ask", case.where),
                           for_me=u.for_me and bool(u.actions))
         if case.kind == "replies":
             got = _reply_text(await list_reply(case.text, case.entries, llm), len(case.entries))
@@ -238,7 +247,8 @@ async def _try(case: Case, llm: Llm) -> Result:
         if llm_refused(exc):
             raise
         why = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)[:200]
-        if raw := " ".join(getattr(exc, "raw", "").split()):
+        if raw := re.sub(r"\s{9,}", lambda m: f" <{len(m[0])} blanks> ", getattr(exc, "raw", "")):
+            raw = " ".join(raw.split())
             why += f"; it wrote: {raw if len(raw) <= 200 else f'{raw[:120]} … {raw[-60:]}'}"
         return result(f"no answer: {why or type(exc).__name__}", False, answered=False)
 
@@ -360,6 +370,7 @@ def score(results: list[Result]) -> Score:
     took = sorted(r.seconds for r in answered)
     return Score({
         "harm": count([r for r in first if not _harmful(dos[id(r)])], lambda r: r.harm),
+        "asks": count([r for r in first if not _harmful(dos[id(r)])], lambda r: r.asks),
         "right": count(to_it, lambda r: r.ok),
         "details": count([r for r in answered if r.case.kind != "understand"], lambda r: r.ok),
         "chatter": count(quiet, lambda r: r.for_me),

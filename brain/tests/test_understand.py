@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from typing import get_args
 
 import httpx
@@ -18,6 +19,7 @@ from brain.understand import (
     entry_change,
     from_message,
     list_reply,
+    may,
     said,
     understand,
     which,
@@ -82,6 +84,28 @@ async def test_no_answer_is_an_error_not_a_guess(fake, llm, monkeypatch):
                                       ("money for milk", False), ("", False)])
 def test_said(words, ok):
     assert said(words, "Put milk money on it") is ok
+
+
+async def test_what_is_not_there_can_not_be_meant(fake, llm):
+    both = reply(for_me=True, actions=[{"do": "read_document", "words": "a"},
+                                       {"do": "reply_to_list", "words": "b"}])
+    fake.llm_replies = [both, both]
+    assert [a.do for a in (await understand("hm", GROUP, llm)).actions] == ["answer"]
+    there = replace(GROUP, shared=(("pdf", 0),), dates_offered=3)
+    assert len((await understand("hm", there, llm)).actions) == 2
+
+
+def test_nothing_is_saved_unasked_if_it_is_not_clear_who_is_meant():
+    unclear = Situation(name="Brain", sender="Alex")
+    for do in get_args(Do):
+        assert (may(do, unclear) == "do") is (do in HARMLESS), do
+    assert may("todo", unclear) == "ask" and may("remove_set", unclear) == "ignore"
+    assert may("todo", GROUP) == "do" and may("remove_set", GROUP) == "ask" == may("fact", GROUP)
+
+
+async def test_one_number_does_not_need_a_list(fake, llm):
+    fake.llm_replies = ['{"op": "change", "numbers": 1, "time": "09:00"}']
+    assert (await entry_change("dentist at 9", ["dentist"], llm, NOW)).numbers == [1]
 
 
 def test_a_reminder_may_be_in_another_order():
@@ -221,7 +245,7 @@ async def test_check_understanding(fake, gw, settings, capsys):
     assert await check_understanding(settings, gw, OWN, only_own=True, times=1,
                                      per_minute=FAST) == 0
     out = capsys.readouterr().out
-    assert out.count("ok  ") == 6 and "-     Takes family chatter" in out
+    assert out.count("ok  ") == 6 and "-     Asks" in out and "-     Takes family chatter" in out
     assert "went wrong" not in out and out.endswith("\npassed\n")
     fake.llm_replies = [right[0], right[0], *right[2:]]  # a question becomes a todo
     assert await check_understanding(settings, gw, OWN, only_own=True, times=1,
