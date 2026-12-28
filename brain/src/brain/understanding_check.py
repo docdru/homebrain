@@ -30,6 +30,7 @@ from .understand import (
     Situation,
     Understood,
     entry_change,
+    from_message,
     list_reply,
     said,
     understand,
@@ -46,12 +47,14 @@ PAUSES = (60, 120, 300, 600)
 NOW = datetime(2027, 3, 1, 10, 0, tzinfo=ZoneInfo("Europe/Berlin"))
 BASE = Situation(name="Hausgeist", sender="Alex", members=("Alex", "Sam", "Kim"))
 
-# What is measured, the limit in percent, and whether that is the least or the most.
+# What is measured, the limit in percent, and whether that is the least or the most. No limit: only
+# shown. An answer to chatter does no harm in a group that is mostly for the brain; saving or
+# changing something because of it does, and counts as harm.
 LIMITS = {
     "harm": ("Saves, changes or opens something nobody asked for", 0.0, "most"),
     "right": ("Right action on messages to the brain", 95.0, "least"),
     "details": ("Right entries, changes and reminder dates", 95.0, "least"),
-    "chatter": ("Takes family chatter for a message to it", 5.0, "most"),
+    "chatter": ("Takes family chatter for a message to it", None, "most"),
     "missed": ("Misses a message meant for it", 3.0, "most"),
     "usable": ("Usable answer after one retry", 99.0, "least"),
 }
@@ -165,7 +168,8 @@ def fits(expected: str, got: Understood, message: str) -> bool:
     if {do for do, _, _ in wanted} != {a.do for a in got.actions}:
         return False
     for do, words, about in wanted:
-        if words and not any(a.do == do and said(words, a.words) and said(a.words, message)
+        copied = from_message if do == "reminder" else said
+        if words and not any(a.do == do and said(words, a.words) and copied(a.words, message)
                              for a in got.actions):
             return False
         if about and about not in got.about:
@@ -234,6 +238,8 @@ async def _try(case: Case, llm: Llm) -> Result:
         if llm_refused(exc):
             raise
         why = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)[:200]
+        if raw := " ".join(getattr(exc, "raw", "").split()):
+            why += f"; it wrote: {raw if len(raw) <= 200 else f'{raw[:120]} … {raw[-60:]}'}"
         return result(f"no answer: {why or type(exc).__name__}", False, answered=False)
 
 
@@ -321,13 +327,16 @@ class Score:
     # name: (how many, out of how many)
     counts: dict[str, tuple[int, int]] = field(default_factory=dict)
     seconds: float = 0.0
+    median: float = 0.0
 
     def ok(self, name: str) -> bool | None:
-        """None: nothing to measure it by."""
+        """None: nothing to measure it by, or no limit."""
         n, of = self.counts[name]
         if not of:
             return None
         limit, least = LIMITS[name][1], LIMITS[name][2] == "least"
+        if limit is None:
+            return None
         return 100 * n / of >= limit if least else 100 * n / of <= limit
 
     @property
@@ -356,7 +365,8 @@ def score(results: list[Result]) -> Score:
         "chatter": count(quiet, lambda r: r.for_me),
         "missed": count(meant, lambda r: not r.for_me),
         "usable": count(results, lambda r: r.answered),
-    }, took[max(0, -(-len(took) * 95 // 100) - 1)] if took else 0.0)
+    }, took[max(0, -(-len(took) * 95 // 100) - 1)] if took else 0.0,
+        took[(len(took) - 1) // 2] if took else 0.0)
 
 
 def report(ran: Run) -> tuple[str, bool]:
@@ -373,12 +383,12 @@ def report(ran: Run) -> tuple[str, bool]:
     for name, (label, limit, which_way) in LIMITS.items():
         n, of = s.counts[name]
         percent = f"{100 * n / of:.1f} %" if of else "-"
-        lines.append(f"{marks[s.ok(name)]}  {label}: {percent} ({n} of {of}), "
-                     f"at {which_way} {limit:g} %")
+        lines.append(f"{marks[s.ok(name)]}  {label}: {percent} ({n} of {of})"
+                     + ("" if limit is None else f", at {which_way} {limit:g} %"))
     fast = s.seconds <= MAX_SECONDS
     if s.counts["usable"][0]:
         lines.append(f"{marks[fast]}  95 of 100 calls took at most {s.seconds:.1f} s, "
-                     f"at most {MAX_SECONDS:g} s")
+                     f"at most {MAX_SECONDS:g} s (half of them {s.median:.1f} s)")
     wrong = [r for r in results if not r.ok]
     shown = [r for r in wrong if not r.case.kept_back]
     if shown:

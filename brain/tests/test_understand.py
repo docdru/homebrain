@@ -16,6 +16,7 @@ from brain.understand import (
     Do,
     Situation,
     entry_change,
+    from_message,
     list_reply,
     said,
     understand,
@@ -81,6 +82,18 @@ async def test_no_answer_is_an_error_not_a_guess(fake, llm, monkeypatch):
                                       ("money for milk", False), ("", False)])
 def test_said(words, ok):
     assert said(words, "Put milk money on it") is ok
+
+
+def test_a_reminder_may_be_in_another_order():
+    message = "Remind me at 6 to take the bread out"
+    assert from_message("take the bread out at 6", message)
+    assert not from_message("take the cake out at 6", message) and not from_message("", message)
+    assert not from_message("at 6 6", message)
+
+
+async def test_an_endless_list_of_numbers_is_unclear(fake, llm):
+    fake.llm_replies = [reply(op="remove", numbers=list(range(1, 51)))]
+    assert (await entry_change("away", ["A", "B"], llm, NOW)).op == "unclear"
 
 
 async def test_second_calls_only_return_what_is_there(fake, llm):
@@ -208,7 +221,8 @@ async def test_check_understanding(fake, gw, settings, capsys):
     assert await check_understanding(settings, gw, OWN, only_own=True, times=1,
                                      per_minute=FAST) == 0
     out = capsys.readouterr().out
-    assert out.count("ok  ") == 7 and "went wrong" not in out and out.endswith("\npassed\n")
+    assert out.count("ok  ") == 6 and "-     Takes family chatter" in out
+    assert "went wrong" not in out and out.endswith("\npassed\n")
     fake.llm_replies = [right[0], right[0], *right[2:]]  # a question becomes a todo
     assert await check_understanding(settings, gw, OWN, only_own=True, times=1,
                                      per_minute=FAST) == 1

@@ -200,6 +200,8 @@ def main() -> None:
     elif args.cmd == "brief":
         asyncio.run(_brief(settings, args.date or datetime.now(settings.tz).date(), args.send))
     elif args.cmd == "check-understanding":
+        # One line per call would bury the result.
+        logging.getLogger("httpx").setLevel(logging.WARNING)
         own = sys.stdin.read() if args.own or args.only_own else ""
         sys.exit(asyncio.run(_check_understanding(
             settings, own, args.only_own, args.times, args.per_minute)))
