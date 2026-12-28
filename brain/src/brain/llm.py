@@ -29,7 +29,7 @@ class LlmError(Exception):
 
 
 AGAIN = ("\n\nYour last answer to this was not valid or never ended. Reply with only the JSON "
-         "object, as short as possible, and end it.")
+         "object, as short as possible, and end it. It must fit this JSON schema:\n")
 
 
 class Llm:
@@ -98,18 +98,23 @@ class Llm:
 
     async def structured(self, system: str, user: str, schema: type[T],
                          max_tokens: int = 600) -> T:
-        """Ask for JSON matching `schema`; one retry on invalid output. The retry is worded
-        differently, because at temperature 0 the same question gets the same answer."""
+        """Ask for JSON matching `schema`; one retry on invalid output.
+
+        A provider that holds the model to the schema can drive it into endless blanks, where the
+        model wants to write something that the schema forbids. At temperature 0 it would do that
+        again, so the retry only shows the schema, and the check here decides."""
+        form = schema.model_json_schema()
+        held: dict[str, object] = {"response_format": {"type": "json_schema", "json_schema": {
+            "name": schema.__name__, "schema": form}}}
         last: Exception | None = None
         content = ""
-        for again in ("", AGAIN):
+        for again, fields in (("", held), (AGAIN + json.dumps(form), {})):
             data = await self._chat(self._request(
                 messages=[{"role": "system", "content": system},
                           {"role": "user", "content": user + again}],
                 temperature=0,
                 max_tokens=max_tokens,
-                response_format={"type": "json_schema", "json_schema": {
-                    "name": schema.__name__, "schema": schema.model_json_schema()}},
+                **fields,
             ))
             try:
                 content = strip_thinking(data["choices"][0]["message"]["content"])  # type: ignore[index]
