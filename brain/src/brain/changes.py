@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from . import audience
 from .gateway_client import Gateway, PageChanged
+from .people import to_display
 from .store import Store
 
 ASKED_PREFIX = "change-asked:"
@@ -64,21 +65,26 @@ def quote(text: str, limit: int = 300) -> str:
     return f"“{text}”"
 
 
-# One Signal message holds 4000 characters, and logins still become full names.
-MAX_REPLY = 3600
+# One Signal message holds 4000 characters.
+MAX_REPLY = 4000
 
 
-def fit(parts: Sequence[str]) -> str:
+def fit(parts: Sequence[str], people: dict[str, str], question: str | None = None) -> str:
     """One message out of these. What was done is written by now, so a reply that is too long must
-    not fail: the longest parts lose lines from their middle, and keep how they start and end."""
-    rows = [p.split("\n") for p in parts if p]
+    not fail: the longest parts lose lines from their middle, and keep how they start and end.
+    Measured as it is sent, with names (`people`) in place of logins. A `question` comes last
+    and is cut only when nothing else is left to cut: a "yes" answers all of it."""
+    rows = [p.split("\n") for p in [*parts, question] if p]
+    others = rows[:-1] if question else rows
     cut = "… (too long for one message)"
 
     def size(part: list[str]) -> int:
-        return sum(len(r) + 1 for r in part) + 1
+        return len(to_display("\n".join(part), people)) + 2
 
     while sum(map(size, rows)) > MAX_REPLY:
-        longest = max(rows, key=size)
+        longest = max(others, key=size, default=rows[-1])
+        if size(longest) < 200:
+            longest = max(rows, key=size)
         if len(longest) > 3:
             at = len(longest) - 2
             if longest[at] == cut:
@@ -86,7 +92,7 @@ def fit(parts: Sequence[str]) -> str:
             else:
                 longest[at] = cut
         else:
-            i = max(range(len(longest)), key=lambda i: len(longest[i]))
+            i = max(range(len(longest)), key=lambda i: len(to_display(longest[i], people)))
             longest[i] = longest[i][:len(longest[i]) * 2 // 3] + " …"
     return "\n\n".join("\n".join(part) for part in rows)
 

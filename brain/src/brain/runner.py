@@ -94,6 +94,8 @@ class Runner:
             try:
                 reply = await chat.handle(msg, self.gw, self.llm, self.settings, self.store)
                 if reply:
+                    # The work is done by now, so no reply may be too long to send.
+                    reply = changes.fit([reply], self.settings.people)
                     await self.gw.send(people.to_display(reply, self.settings.people), to=to,
                                        in_reply_to=msg.id)
             except Exception as exc:  # noqa: BLE001 - one bad message must not stop the loop

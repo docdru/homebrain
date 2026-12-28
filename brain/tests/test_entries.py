@@ -1,15 +1,17 @@
 """Documents, answers to a list, and changes to saved entries in free wording."""
 
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
 from brain.dates import parse_page
+from brain.runner import Runner
 from test_dates import TODAY, day, ics, msg, say  # noqa: F401 - say is a fixture
 from test_papers import msg as doc
 from test_wishes import CONVENTIONS, INBOX, REMINDERS, TODOS, wants
 
-from brain import audience, changelog, changes, dates, entries
+from brain import audience, changelog, changes, chat, dates, entries, people
 
 SCHOOL, OPTIONAL = "Notes/Dates/School dates.md", "Notes/Dates/Optional.md"
 IMPORTANT = "Notes/Dates/Important.md"
@@ -431,7 +433,11 @@ async def test_a_long_reply_fits_one_message(fake, say, monkeypatch):  # noqa: F
     reply = await say("note the ladder, and show me what's new and the todos")
     assert len(reply) <= 4000 and "Note: “the ladder”" in reply and "undo" in reply
     assert "too long for one message" in reply and "Open todos:" in reply
-    assert len(changes.fit(["y" * 9000, "short", "Shall I?"])) <= 4000
+    assert len(changes.fit(["y" * 9000, "short", "Shall I?"], {})) <= 4000
+    # A question stays whole, because a "yes" answers all of it.
+    question = "• x\n" * 600 + "Shall I?"
+    fitted = changes.fit(["a\n" * 1500, "b\n" * 1500], {}, question)
+    assert len(fitted) <= 4000 and fitted.endswith(question)
 
 
 @pytest.mark.parametrize("numbers", [{}, {"numbers": [1, 2, 3]}])
@@ -451,3 +457,48 @@ async def test_deadlines_of_a_set_when_all_is_important(fake, say, gw, settings,
     page = fake.pages["Notes/Dates/Club.md"]
     assert "☑ Registration" in page and f"- {day(9)}: Fair" in page
     assert "Registration (Club)" in fake.pages[TODOS]
+
+
+async def test_the_notes_of_every_page_are_shown_before_removing(fake, say, change):  # noqa: F811
+    club = "Notes/Dates/Club.md"
+    fake.pages[OPTIONAL] += "  Note on A.\n  On both.\n"
+    fake.pages[club] = (f"---\ntype: dates\n---\n\n# Club\n\n- {day(30)}: Spring concert\n"
+                        "  Note on B.\n  On both.\n")
+    before = dict(fake.pages)
+    reply = await change("take the concert out", "concert", op="remove")
+    assert "Note on A." in reply and "Note on B." in reply and reply.count("On both.") == 1
+    await say("yes")
+    assert "Note on" not in fake.pages[OPTIONAL] + fake.pages[club]
+    await say("undo")
+    assert fake.pages == before
+
+
+async def test_lines_below_a_note_are_shown_before_it_changes(fake, change):  # noqa: F811
+    reply = await change("the plan note should say: new plan", "note: plan", title="new plan")
+    assert "second line" in reply and "Shall I?" in reply
+
+
+async def test_what_is_too_long_to_show_is_not_changed(fake, say, change):  # noqa: F811
+    fake.pages[OPTIONAL] += "".join(f"  {'long ' * 30}{i}\n" for i in range(30))
+    before = dict(fake.pages)
+    assert "too much to show" in await change("take the concert out", "concert", op="remove")
+    await say("yes")
+    assert fake.pages == before
+
+
+async def test_long_names_do_not_make_a_reply_too_long(fake, gw, settings, store,  # noqa: F811
+                                                       monkeypatch):
+    settings = replace(settings, people={"A" * 80: "a"})
+    fake.inbox = [{"id": 1, "sender": "Sam", "text": "hello", "timestamp": 0, "in_group": False,
+                   "sender_id": "s-sam"}]
+    text = "\n".join(["Start", *["@a " + "x" * 340] * 10, "End"])
+    assert len(text) < 4000 < len(people.to_display(text, settings.people))
+
+    async def handle(*args) -> str:
+        return text
+    monkeypatch.setattr(chat, "handle", handle)
+    await Runner(settings, gw, store).tick_chat()
+    [(_, sent)] = fake.sent_private
+    assert len(sent) <= 4000 and sent.startswith("Start\n" + "A" * 80) and sent.endswith("End")
+    assert len(people.to_display(changes.fit([text, "ok"], settings.people),
+                                 settings.people)) <= 4000

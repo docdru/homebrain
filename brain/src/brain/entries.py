@@ -28,6 +28,7 @@ MAX_NOTES = 30
 # So all of them fit into the question.
 MAX_CHANGED = 12
 MAX_TEXT = 120
+MAX_SHOWN = 2500  # characters: what a "yes" changes must be seen in full
 # A date can still be corrected for a while after it has passed.
 PAST = timedelta(days=14)
 MAX_AHEAD = timedelta(days=2 * 366)
@@ -312,14 +313,13 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
     for e in chosen:
         plain = e.text.split("\n")[0]
         if c.op == "remove":
+            gone: list[str] = []  # the notes below it, from every page it is on
             for page, i in e.rows:
                 if e.todo:
                     pages.of(page)[i] = f"{e.todo.line.replace('[ ]', '[x]', 1)} → cancelled"
-                    shown.append(f"• {plain}")
                 else:
-                    below = pages.remove(page, i)[1:]
-                    if page == e.rows[0][0]:
-                        shown += [f"• {plain}", *(f"  {b.strip()}" for b in below)]
+                    gone += [f"  {b.strip()}" for b in pages.remove(page, i)[1:]]
+            shown += [f"• {plain}", *dict.fromkeys(gone)]
             if e.saved and e.saved.sign == dates.TAKEN:
                 notes.append("It is on the todo list too, and stays there.")
         elif c.op == "done":
@@ -371,9 +371,9 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
             row = pages.of(page)[i] or ""
             start, _, end = _content(row, e.kind)
             new_text = people.to_wiki(todo_mod.one_line(c.title), settings.people)
-            pages.remove(page, i)
+            gone = [f"  {b.strip()}" for b in pages.remove(page, i)[1:]]
             pages.of(page)[i] = f"{start}{new_text}{end}"
-            shown.append(f"• {plain} → {new_text}")
+            shown += [f"• {plain}", *gone, f"→ {new_text}"] if gone else [f"• {plain} → {new_text}"]
     if todos:
         page = settings.todo_pages[0]
         text = pages.text(page)
@@ -434,6 +434,9 @@ async def change(words: str, msg: InboundMessage, gw: Gateway, llm: Llm, setting
         return str(exc), None, False
     if not pages:
         return "\n".join(notes) or WHICH, None, False
+    if sum(map(len, shown)) > MAX_SHOWN:
+        return ("That is too much to show in one message, so I changed nothing. Please name fewer "
+                "at a time, or change it in the wiki."), None, False
     ask, done = _SAY[c.op]
     # New values and removing are always shown first: the model can misread them.
     sure = (c.op != "remove" and not (c.date or c.time or c.title) and len(chosen) == 1
