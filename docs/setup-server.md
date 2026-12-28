@@ -123,7 +123,8 @@ docker compose run --rm --no-deps brain brain check-understanding --times 1
 docker compose run --rm --no-deps brain brain check-understanding
 ```
 
-It ends with `passed` or `not passed`, and lists what went wrong. A third of the messages are kept
+It ends with `passed` or `not passed`, and lists what went wrong. The line about family chatter
+has no limit: an unneeded answer does no harm if the group is mostly for the brain. A third of the messages are kept
 back and only counted.
 
 Your own messages are the better test. Put some in a file under `local/`, which git ignores, one

@@ -21,7 +21,15 @@ MAX_WAIT = 10
 
 
 class LlmError(Exception):
-    pass
+    """`raw` is what the model wrote. It can hold family data, so it never goes to a log."""
+
+    def __init__(self, message: str, raw: str = "") -> None:
+        super().__init__(message)
+        self.raw = raw
+
+
+AGAIN = ("\n\nYour last answer to this was not valid or never ended. Reply with only the JSON "
+         "object, as short as possible, and end it.")
 
 
 class Llm:
@@ -90,12 +98,14 @@ class Llm:
 
     async def structured(self, system: str, user: str, schema: type[T],
                          max_tokens: int = 600) -> T:
-        """Ask for JSON matching `schema`; one retry on invalid output."""
+        """Ask for JSON matching `schema`; one retry on invalid output. The retry is worded
+        differently, because at temperature 0 the same question gets the same answer."""
         last: Exception | None = None
-        for _ in range(2):
+        content = ""
+        for again in ("", AGAIN):
             data = await self._chat(self._request(
                 messages=[{"role": "system", "content": system},
-                          {"role": "user", "content": user}],
+                          {"role": "user", "content": user + again}],
                 temperature=0,
                 max_tokens=max_tokens,
                 response_format={"type": "json_schema", "json_schema": {
@@ -106,7 +116,7 @@ class Llm:
                 return schema.model_validate(json.loads(_json_part(content)))
             except (KeyError, IndexError, TypeError, ValueError, ValidationError) as exc:
                 last = exc
-        raise LlmError(f"invalid structured output: {last}")
+        raise LlmError(f"invalid structured output: {last}", raw=content)
 
 
 def strip_thinking(text: str) -> str:

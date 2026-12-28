@@ -3,6 +3,7 @@ import pytest
 from brain.gateway_client import Gateway
 from brain.llm import Llm, LlmError
 from brain.runner import failure_reply
+from brain.understand import Which
 
 
 async def test_thinking_gets_extra_tokens_by_default(gw, fake):
@@ -51,3 +52,14 @@ async def test_waits_shortly_when_refused_for_too_many_calls(monkeypatch, wait, 
         assert "try again in a minute" in failure_reply(caught.value)
     assert len(seen) == calls and slept == [2, 5][:calls - 1]
     await gw.close()
+
+
+async def test_the_retry_after_invalid_json_is_worded_differently(gw, fake):
+    fake.llm_replies = ['{"numbers": [7, 7, ', '{"numbers": [7]}']
+    assert (await Llm(gw, "m").structured("sys", "hi", Which)).numbers == [7]
+    first, second = (c["messages"][1]["content"] for c in fake.llm_calls)
+    assert first == "hi" and second.startswith("hi") and "not valid" in second
+    fake.llm_replies = ['{"numbers": [7, 7, '] * 2
+    with pytest.raises(LlmError) as caught:
+        await Llm(gw, "m").structured("sys", "hi", Which)
+    assert caught.value.raw == '{"numbers": [7, 7, ' and "7, 7" not in str(caught.value)

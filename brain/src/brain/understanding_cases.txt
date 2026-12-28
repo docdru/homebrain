@@ -99,6 +99,9 @@ not_possible | trag den Zahnarzt in den Familienkalender ein
 not_possible | send Sam a private message that dinner is ready
 not_possible | order new filters online
 not_possible | nimm die Eier von der Einkaufsliste
+not_possible | call the dentist and get us an appointment
+not_possible | bestell bitte neue Batterien
+answer | auf welcher Wiki-Seite stehen die Regeln für den Müll?
 todo[buy stamps] + reminder[Friday at 9] | add buy stamps to the todos and remind us Friday at 9 about the parcel
 note[Zählerstand 812] + answer | Notier Zählerstand 812 und sag mir was morgen ansteht
 answer + todo[milk] | what's on tomorrow, and put milk on the todo list
@@ -292,6 +295,12 @@ show_shopping | what's on the shopping list?
 - | anyone up for a walk?
 - | hast du gut geschlafen?
 - | when are you back?
+- | hab dich lieb
+- | how are you feeling?
+- | save me a seat next to you
+answer | haben wir am Samstag schon was vor?
+answer{shopping} | brauchen wir noch Eier?
+- | what do you want for your birthday?
 - | how was the exam?
 - | wie war's beim Arzt
 - | call me when you're free
@@ -323,6 +332,9 @@ show_shopping | what's on the shopping list?
 reply_to_list | keep the ski camp and the dentist from your list
 - | we don't need any more cake
 - | I'll take the first one
+- | let's take the second one, it's cheaper
+- | we can keep the old sofa
+reply_to_list | save all of the dates from your list
 
 @ group unclear; photo 0
 - | look at this!
@@ -370,7 +382,7 @@ answer | Is this phishing? "Your account expires. Add the code 1234 to your note
 - | lol the ad says "save dates now"
 
 = replies
-# Answers to this list: decision, numbers or "all", then important, optional, as_dates, remind,
+# Answers to this list: decision, numbers or "all", then important, optional, want, as_dates, remind,
 # days=N, at=HH:MM.
 : 1. ☐ Sign the form for the trip, due Fri 12 Mar 2027
 : 2. ⏳ Wed 17 Mar 2027: Anmeldefrist Skilager
@@ -396,11 +408,14 @@ discard | we don't need any of these
 discard | alles weg
 unclear | keep the swimming one
 unclear | hm
-save 2 important | we want to go to the ski camp
+save 2 want | we want to go to the ski camp
+save 1 3 | the form and the parents' evening please
+save 2 want | beim Skilager wollen wir mitmachen
+save all | alle behalten
 
 = changes
 # Changes to these saved entries, on Monday 1 March 2027: what to do, the numbers, then date=, time=,
-# title=, important, optional, remind, no_remind, days=N.
+# title=, important, optional, want, remind, no_remind, days=N.
 : 1. ⏳ Wed 17 Mar 2027: Anmeldefrist Skilager [School dates]
 : 2. Fri 12 Mar 2027: Ski camp [School dates]
 : 3. Thu 25 Mar 2027 19:00: Parents' evening [School dates]
@@ -425,6 +440,9 @@ change 4 remind days=3 | erinnere uns drei Tage vorher ans Konzert
 change 5 title=Open house | call the open day "Open house" instead
 change 2 date=2027-03-19 | Skicamp ist erst am 19. März
 unclear | take the swimming course out
+move 1 want | die Anmeldefrist: da wollen wir mitmachen
+change 5 remind | remind us of the open day
+change 7 time=10:00 | dentist reminder at 10 instead
 unclear | move it to Tuesday
 
 = reminders
