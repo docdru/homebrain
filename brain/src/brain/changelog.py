@@ -12,7 +12,7 @@ from itertools import groupby
 
 LISTED = 8
 MAX_REPLY = 3800  # one Signal message holds 4000 characters
-MAX_IN_PROMPT = 40
+MAX_IN_PROMPT = 80
 
 _FEATURES = r"(?:features?|functions?|abilities|skills)"
 _NEUE = r"neue[nrs]?"

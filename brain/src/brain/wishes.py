@@ -15,7 +15,18 @@ from datetime import datetime
 
 from homebrain_contracts import InboundMessage
 
-from . import audience, changes, conventions, datelists, dates, papers, people, reminders
+from . import (
+    audience,
+    changes,
+    conventions,
+    datelists,
+    dates,
+    entries,
+    listreplies,
+    papers,
+    people,
+    reminders,
+)
 from . import todos as todo_mod
 from .gateway_client import Gateway
 from .llm import Llm
@@ -43,15 +54,6 @@ NOT_UNDERSTOOD = ("I could not work out what you want just now. Please try again
 NOT_POSSIBLE = ("I can't do that. I can change only what I keep myself: notes, todos, reminders, "
                 "facts and saved dates. I can't change a calendar, the shopping list or your own "
                 "wikis, and I can't write to others, call, book or buy anything.")
-# Not in free wording yet.
-ENTRIES = ("I can't change a single entry that way yet. \"done <name>\" ticks off a todo, "
-           '"drop <name>" cancels it, and "want <name>" puts a registration deadline on the todo '
-           "list. Everything else you can change on its page in my wiki.")
-RENAME = "I can't rename a set of dates yet. You can do that on its page in my wiki."
-LIST_REPLY = ("I'm not sure which ones you mean. Please answer my list with \"save all\", "
-              '"save 1 3", "save all with reminders" or "discard".')
-DATES_REPLY = ('Please answer with "save dates", "save dates as <name>", "save with reminders" '
-               'or "discard dates".')
 # "Write that down": the brain can't use its own answers, so it asks.
 _VAGUE = set("that this it these those them das dies diese es the die den der ihn sie bitte please "
              "all alles".split())
@@ -111,7 +113,7 @@ async def situation(msg: InboundMessage, earlier: list[str], gw: Gateway, settin
         list_entries=sum(len(p.items) for p in papers.pending(store, msg, now)),
         dates_offered=sum(len(o.lines) for o in dates.offers(store, msg, now)),
         asked=changes.asked(store, msg, now) is not None,
-        shared=[(s.kind, int((now.timestamp() - s.t) // 60))
+        shared=[(s.kind, 0 if s.id == msg.id else max(1, int((now.timestamp() - s.t) // 60)))
                 for s in papers.shared_lately(store, msg, now)],
         earlier=earlier,
         heard=audience.recent(store, now) if msg.in_group else ())
@@ -148,29 +150,35 @@ async def carry_out(got: Understood, text: str, where: Situation, msg: InboundMe
         how = may(a.do, where)
         if how == "ignore":
             continue
-        if a.do in {"answer", "read_document"}:  # documents: only in the usual words so far
+        if a.do == "answer":
             out.answer = True
-        elif how == "ask":
+        elif a.do == "change_entry" or (how == "ask" and not (
+                a.do == "merge_sets" and (where.list_entries or where.dates_offered))):
             to_ask.append(a)
         else:
             try:
-                await _do(a, text, len(actions) == 1, where, msg, run, out, saved, to_ask, store,
-                          now)
+                await _do(a, text, len(actions) == 1, msg, run, out, saved, to_ask, gw, llm,
+                          settings, store, now)
             except Exception as exc:
                 if not out.done:
                     raise
                 log.warning("message %s, one of several requests: %s", msg.id, type(exc).__name__)
                 out.done.append("The rest did not work. Please ask me for it again.")
                 break
-    if saved:
+    if saved and not any('"undo"' in d for d in out.done):
         out.done.append('"undo" takes it back.')
     for a in to_ask:
         if out.question:
             more.append(a)
             continue
         try:
-            shown, change = await _worked_out(a, text, len(actions) == 1, msg, where, gw, llm,
-                                              settings, store, now)
+            shown, change, sure = await _worked_out(a, text, len(actions) == 1, msg, gw, llm,
+                                                    settings, store, now)
+            if change and sure:
+                before = list(saved)
+                changes.forget(store, msg)
+                shown, change = await changes.carry_out(change, msg, gw, store, now), None
+                _keep_undo(before, saved, msg, store, now)
         except Exception as exc:
             if not out.done:
                 raise
@@ -190,10 +198,46 @@ async def carry_out(got: Understood, text: str, where: Situation, msg: InboundMe
     return out
 
 
-async def _do(a: Action, text: str, alone: bool, where: Situation, msg: InboundMessage,
+def _keep_undo(before: list[changes.Page], saved: list[changes.Page], msg: InboundMessage,
+               store: Store, now: datetime) -> None:
+    """One "undo" for everything in this message."""
+    saved[:] = changes.joined([*before, *changes.last(store, msg, now)])
+    if saved:
+        changes.record(store, msg, saved, now)
+
+
+def _all_of_it(a: Action, text: str, alone: bool) -> str:
+    """The words for a second call. The whole message, if it is only about this."""
+    return text if (alone and not is_long(text)) or not a.words.strip() else a.words
+
+
+async def _add_waiting(words: str, msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
+                       store: Store, now: datetime) -> str | None:
+    """ "Merge this with School dates", about dates the brain just showed. None if they mean two
+    saved sets."""
+    sets = [s for s in await dates.load(gw, settings) if s.dates]
+    found = await which(words, [s.name for s in sets], llm) if sets else []
+    if len(found) > 1:
+        return None
+    if not found:
+        have = f"I have: {', '.join(s.name for s in sets)}." if sets else "I have none yet."
+        return f"Which set should I add them to? {have}"
+    name = sets[found[0] - 1].name
+    out = []
+    if papers.pending(store, msg, now):
+        out.append(await papers.save(papers.Choice(save=True, todos=False), msg, gw, settings,
+                                     store, now, name=name))
+    if dates.offers(store, msg, now):
+        before = changes.last(store, msg, now) if out else []
+        out.append(await dates.save(name, msg, gw, settings, store, now, add_only=True))
+        changes.record(store, msg, changes.joined([*before, *changes.last(store, msg, now)]), now)
+    return "\n".join(out)
+
+
+async def _do(a: Action, text: str, alone: bool, msg: InboundMessage,
               run: Callable[[str, str], Awaitable[str | None]], out: Outcome,
-              saved: list[changes.Page], to_ask: list[Action], store: Store, now: datetime
-              ) -> None:
+              saved: list[changes.Page], to_ask: list[Action], gw: Gateway, llm: Llm,
+              settings: Settings, store: Store, now: datetime) -> None:
     if a.do in SHOWS:
         reply = await run(SHOWS[a.do], "")
         if reply and reply not in out.done:
@@ -214,10 +258,7 @@ async def _do(a: Action, text: str, alone: bool, where: Situation, msg: InboundM
             try:
                 reply = await run(SAVES[a.do], words)
             finally:
-                # One "undo" for everything in this message.
-                saved[:] = changes.joined([*before, *changes.last(store, msg, now)])
-                if saved:
-                    changes.record(store, msg, saved, now)
+                _keep_undo(before, saved, msg, store, now)
             if a.do != "reminder":  # that reply already says what and when
                 reply = f"{a.do.capitalize()}: {changes.quote(words)}\n{reply}"
             out.done.append(reply or "")
@@ -225,31 +266,62 @@ async def _do(a: Action, text: str, alone: bool, where: Situation, msg: InboundM
         out.done.append(await run("undo", "") or "")
         saved.clear()
     elif a.do == "reply_to_list":
-        out.done.append(LIST_REPLY if where.list_entries else DATES_REPLY)
+        before = list(saved)
+        changes.forget(store, msg)
+        try:
+            out.done.append(await listreplies.answer(_all_of_it(a, text, alone), text, msg, gw,
+                                                     llm, settings, store, now))
+        finally:
+            _keep_undo(before, saved, msg, store, now)
+    elif a.do == "merge_sets":
+        before = list(saved)
+        changes.forget(store, msg)
+        try:
+            reply = await _add_waiting(_all_of_it(a, text, alone), msg, gw, llm, settings, store,
+                                       now)
+        finally:
+            _keep_undo(before, saved, msg, store, now)
+        if reply:
+            out.done.append(reply)
+        else:
+            to_ask.append(a)
+    elif a.do == "read_document":
+        found = await papers.pick(_all_of_it(a, text, alone), msg, llm, store, now)
+        out.done.append(found if isinstance(found, str) else await papers.read(
+            found, text, msg, gw, llm, settings, store, now))
     elif a.do == "make_dates_set":
-        out.done.append(datelists.explain(where.name))
-    elif a.do == "change_entry":
-        out.done.append(ENTRIES)
+        wanted = await datelists.request(text, msg, llm, store, now, sure=True)
+        if wanted:
+            out.done.append(await datelists.offer(wanted, msg, gw, llm, settings, store, now))
+        else:  # the closer look says that it is something else
+            out.answer = True
     else:
         out.done.append(NOT_POSSIBLE)
 
 
-async def _worked_out(a: Action, text: str, alone: bool, msg: InboundMessage, where: Situation,
-                      gw: Gateway, llm: Llm, settings: Settings, store: Store, now: datetime
-                      ) -> tuple[str, changes.Change | None]:
-    """What to say about something that needs a yes, and the change if there is one."""
+async def _worked_out(a: Action, text: str, alone: bool, msg: InboundMessage, gw: Gateway,
+                      llm: Llm, settings: Settings, store: Store, now: datetime
+                      ) -> tuple[str, changes.Change | None, bool]:
+    """What to say, the change if there is one, and whether it needs no yes after all."""
+    if a.do == "change_entry":
+        return await entries.change(_all_of_it(a, text, alone), msg, gw, llm, settings, now)
+    return *await _to_ask(a, text, alone, msg, gw, llm, settings, store, now), False
+
+
+async def _to_ask(a: Action, text: str, alone: bool, msg: InboundMessage, gw: Gateway, llm: Llm,
+                  settings: Settings, store: Store, now: datetime
+                  ) -> tuple[str, changes.Change | None]:
     words = a.words.strip() or text
     if a.do == "cancel_reminder":
         return await reminders.cancelling_said(words, gw, llm, settings, store, now)
     if a.do == "merge_sets":
-        return await dates.merging_said(words, bool(where.dates_offered or where.list_entries),
-                                        msg, gw, llm, settings, now)
+        return await dates.merging_said(words, msg, gw, llm, settings, now)
     if a.do == "remove_set":
         return await dates.removing_said(words, msg, gw, llm, settings, now)
     if a.do == "switch_answering":
         return await _switching(words, msg, llm, settings, store, now)
     if a.do == "rename_set":
-        return RENAME, None
+        return await dates.renaming_said(_all_of_it(a, text, alone), msg, gw, llm, settings, now)
     if a.do == "reminder":
         return ("I'm not sure about the reminder. Please say it again, e.g. "
                 f"{reminders.EXAMPLE}."), None

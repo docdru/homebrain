@@ -188,8 +188,7 @@ async def test_a_question_is_answered_from_the_whole_message(fake, say):  # noqa
 
 async def test_what_he_cannot_do_and_lists(fake, say):  # noqa: F811
     before = dict(fake.pages)
-    for do, words in (("not_possible", "I can't do that"), ("change_entry", "single entry"),
-                      ("rename_set", "can't rename"), ("make_dates_set", "Which dates?"),
+    for do, words in (("not_possible", "I can't do that"), ("rename_set", "no saved dates yet"),
                       ("show_todos", "Open todos:\n• Buy stamps")):
         fake.understood = [wants((do, ""))]
         assert words in await say("hm, please")

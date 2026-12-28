@@ -134,11 +134,12 @@ def _maybe(text: str) -> bool:
     return bool(_DATES.search(text) and _KEEP.search(text))
 
 
-async def request(text: str, msg: InboundMessage, llm: Llm, store: Store,
-                  now: datetime) -> Request | None:
+async def request(text: str, msg: InboundMessage, llm: Llm, store: Store, now: datetime,
+                  sure: bool = False) -> Request | None:
     """The request in "create a dates note from this data, name it Club" with a list below it, or
-    "make a dates file from the PDF". None if the message asks for something else."""
-    if not _maybe(text):
+    "make a dates file from the PDF". None if the message asks for something else.
+    `sure`: the understanding step says that it does."""
+    if not sure and not _maybe(text):
         return None
     shared = papers.shared_lately(store, msg, now)
     listed = [f"{n}. {s.name} ({s.kind}, "

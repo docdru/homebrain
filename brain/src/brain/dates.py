@@ -47,7 +47,7 @@ from .llm import Llm
 from .reminders import CATCH_UP
 from .settings import Settings
 from .store import Store
-from .understand import which
+from .understand import entry_change, which
 
 log = logging.getLogger(__name__)
 
@@ -231,7 +231,7 @@ def from_shared(d: SharedDate, settings: Settings) -> Saved:
     return Saved(start.date(), title, last, start.time().replace(second=0), None, reminders)
 
 
-def _parse_line(line: str, group: str) -> Saved | None:
+def parse_line(line: str, group: str) -> Saved | None:
     m = LINE.match(line)
     if not m:
         return None
@@ -257,7 +257,7 @@ def parse_page(page: str, text: str) -> DateSet:
     out = DateSet(page, text)
     quiet = out.quiet
     out.dates = [replace(d, quiet=quiet) for ln in text.splitlines()
-                 if (d := _parse_line(ln, out.name))]
+                 if (d := parse_line(ln, out.name))]
     return out
 
 
@@ -282,7 +282,7 @@ def all_dates(sets: list[DateSet]) -> list[Saved]:
 
     seen: dict[tuple[date, date, time | None, time | None, str], Saved] = {}
     for d in sorted((d for s in sets for d in s.dates), key=rank):
-        seen.setdefault(_exactly(d), d)
+        seen.setdefault(exactly(d), d)
     return sorted(seen.values(), key=lambda d: (d.day, d.at or time(0, 0), d.title))
 
 
@@ -294,10 +294,10 @@ def for_brief(sets: list[DateSet]) -> list[Saved]:
 def closing(sets: list[DateSet], today: date) -> list[str]:
     """Open deadlines to mention today, one line for each day they fall on."""
     out = []
-    taken = {_exactly(d) for s in sets for d in s.dates if d.sign == TAKEN}
+    taken = {exactly(d) for s in sets for d in s.dates if d.sign == TAKEN}
     # Also if another page has the same date as important: that one is shown on its day.
     still_open = all_dates([replace(s, dates=[
-        d for d in s.dates if d.sign == OPEN and not d.quiet and _exactly(d) not in taken])
+        d for d in s.dates if d.sign == OPEN and not d.quiet and exactly(d) not in taken])
         for s in sets])
     for days in sorted(MENTION_DAYS):
         day = today + timedelta(days=days)
@@ -311,8 +311,8 @@ def on_day(dates: list[Saved], day: date) -> list[str]:
     return [d.text for d in dates if d.day <= day <= d.last]
 
 
-def _dates(item: Offer) -> list[Saved]:
-    return [d for ln in item.lines if (d := _parse_line(ln, ""))]
+def offered(item: Offer) -> list[Saved]:
+    return [d for ln in item.lines if (d := parse_line(ln, ""))]
 
 
 def _merge(existing: DateSet | None, offer: Offer, today: date) -> tuple[list[str], int, int, int]:
@@ -320,9 +320,9 @@ def _merge(existing: DateSet | None, offer: Offer, today: date) -> tuple[list[st
 
     The file decides about the days it covers from today on. Everything else on the page stays,
     so next year's file under the same name doesn't drop the rest of this year."""
-    signs = {_exactly(d): d.sign for d in (existing.dates if existing else [])}
+    signs = {exactly(d): d.sign for d in (existing.dates if existing else [])}
     # The file knows nothing about the signs the family put there.
-    new = [replace(d, sign=d.sign or signs.get(_exactly(d), "")) for d in _dates(offer)]
+    new = [replace(d, sign=d.sign or signs.get(exactly(d), "")) for d in offered(offer)]
     first, last = min(d.day for d in new), max(d.day for d in new)
     old = existing.dates if existing else []
     kept = {d.line for d in old if d.last < today or not first <= d.day <= last}
@@ -337,8 +337,8 @@ def _page_text(existing: DateSet | None, name: str, source: str, sender: str, to
     if existing and existing.dates:
         # Keep what the family wrote around the dates.
         rows = existing.text.rstrip("\n").split("\n")
-        at = next(i for i, ln in enumerate(rows) if _parse_line(ln, ""))
-        rest = [ln for ln in rows if not _parse_line(ln, "")]
+        at = next(i for i, ln in enumerate(rows) if parse_line(ln, ""))
+        rest = [ln for ln in rows if not parse_line(ln, "")]
         return "\n".join([*rest[:at], *lines, *rest[at:]]) + "\n"
     return (f"---\ntype: dates\nsource: {json.dumps(source, ensure_ascii=False)}\n{head}---\n\n"
             f"# {name}\n\n"
@@ -365,7 +365,7 @@ def _find(sets: list[DateSet], name: str, source: str | None = None) -> DateSet 
 # --- adding without removing anything -----------------------------------------------------
 
 
-def _exactly(d: Saved) -> tuple[date, date, time | None, time | None, str]:
+def exactly(d: Saved) -> tuple[date, date, time | None, time | None, str]:
     """Everything the family reads in a line, so two of these are never different dates."""
     return d.day, d.last, d.at, d.until, d.title.casefold()
 
@@ -388,7 +388,7 @@ def _adding(text: str, new: list[Saved], same: Callable[[Saved], object],
     rows = text.rstrip("\n").split("\n")
     out = _Added("")
     for d in sorted(new, key=lambda d: d.line):
-        there = [(i, old) for i, row in enumerate(rows) if (old := _parse_line(row, ""))]
+        there = [(i, old) for i, row in enumerate(rows) if (old := parse_line(row, ""))]
         if match := next(((i, old) for i, old in there if same(old) == same(d)), None):
             i, old = match
             out.known += 1
@@ -429,7 +429,7 @@ def _from_elsewhere(existing: DateSet | None, source: str) -> bool:
 
 
 def _into(existing: DateSet, new: list[Saved], sources: list[str]) -> _Added:
-    out = _adding(existing.text, new, _exactly)
+    out = _adding(existing.text, new, exactly)
     if known := [s for s in dict.fromkeys([*existing.merged, *sources]) if s != existing.source]:
         out.text = _head(out.text, "merged", json.dumps(known, ensure_ascii=False))
     return out
@@ -503,7 +503,7 @@ def merging(source: DateSet, target: DateSet, msg: InboundMessage, now: datetime
     added = _into(target, moved, [x for x in (source.source, *source.merged) if x])
     note = (f"{todo_mod.one_line(msg.sender, 40)} moved these dates to {target.name} on "
             f"{now.date().isoformat()}.")
-    rest = [ln for ln in source.text.rstrip("\n").split("\n") if not _parse_line(ln, "")]
+    rest = [ln for ln in source.text.rstrip("\n").split("\n") if not parse_line(ln, "")]
     emptied = _head(_head("\n".join(rest), "source", None), "merged", None)
     pages = [changes.Page(page=target.page, before=target.text, after=added.text),
              changes.Page(page=source.page, before=source.text,
@@ -531,16 +531,13 @@ def merging(source: DateSet, target: DateSet, msg: InboundMessage, now: datetime
     return "\n".join(out), change
 
 
-async def merging_said(words: str, offered: bool, msg: InboundMessage, gw: Gateway, llm: Llm,
+async def merging_said(words: str, msg: InboundMessage, gw: Gateway, llm: Llm,
                        settings: Settings, now: datetime) -> tuple[str, changes.Change | None]:
     """A merge in free wording. The first set they name goes into the second."""
     sets = [s for s in await load(gw, settings) if s.dates]
     found = [sets[n - 1] for n in await which(words, [s.name for s in sets], llm)] if sets else []
     if len(found) == 2:
         return merging(found[0], found[1], msg, now)
-    if len(found) == 1 and offered:
-        return (f'To put the dates I showed you into {found[0].name}, write "add dates to '
-                f'{found[0].name}".'), None
     if len(found) == 1:
         return f"Which set should I merge with {found[0].name}? {_known(sets)}", None
     return f"Which two sets do you mean? {_known(sets)}", None
@@ -558,6 +555,10 @@ def offers(store: Store, msg: InboundMessage, now: datetime) -> list[Offer]:
     found = [Offer.model_validate(o) for o in json.loads(store.get(_key(msg), "[]") or "[]")]
     cutoff = (now - timedelta(hours=OFFER_HOURS)).timestamp()
     return [o for o in found if o.t >= cutoff]
+
+
+def set_offers(store: Store, msg: InboundMessage, items: list[Offer]) -> None:
+    _set_offers(store, _key(msg), items)
 
 
 def _set_offers(store: Store, key: str, items: list[Offer]) -> None:
@@ -666,7 +667,7 @@ async def offer_list(name: str, label: str, origin: str, dates: list[Saved], sho
 
 def _compared(existing: DateSet, item: Offer, today: date, what: str) -> str:
     if _from_elsewhere(existing, item.source):
-        added = _into(existing, _dates(item), [])
+        added = _into(existing, offered(item), [])
         return (f"I already have {existing.name}: {len(added.new)} new, {added.known} there "
                 "already. It has dates from elsewhere too, so I only add to it.")
     _, new, gone, kept = _merge(existing, item, today)
@@ -727,11 +728,11 @@ async def save(name: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
         if remind:
             item = item.model_copy(update={"lines": [
                 (d if d.reminders else replace(d, reminders=evening_before(d.day, now))).line
-                for d in _dates(item)]})
+                for d in offered(item)]})
         sets = await load(gw, settings)
         existing = _find(sets, _slug(name)) if name else _find(sets, item.name, item.source)
         if existing and (add_only or _from_elsewhere(existing, item.source)):
-            new_dates = _dates(item)
+            new_dates = offered(item)
             added = _into(existing, new_dates, [item.source])
             await gw.wiki_write(existing.page, added.text, f"Dates from {msg.sender}",
                                 replaces=existing.text)
@@ -752,8 +753,8 @@ async def save(name: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
         text = _page_text(existing, title, item.source, msg.sender, now.date(), lines, intro)
         await gw.wiki_write(page, text, f"Dates from {msg.sender}",
                             replaces=existing.text if existing else None)
-        if existing:
-            changed.append(changes.Page(page=page, before=existing.text, after=text))
+        changed.append(changes.Page(page=page, before=existing.text if existing else "",
+                                    after=text))
         # One by one, so a failure later doesn't ask about the saved ones again.
         pending = pending[1:]
         _set_offers(store, _key(msg), pending)
@@ -771,6 +772,19 @@ async def save(name: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
 def evening_before(day: date, now: datetime) -> tuple[datetime, ...]:
     """When to remind of a date, unless that has passed."""
     when = datetime.combine(day - timedelta(days=1), REMIND_AT)
+    return (when,) if when > now.replace(tzinfo=None) else ()
+
+
+def remind_at(day: date, now: datetime, settings: Settings, days_before: int | None = None,
+              at: str | None = None) -> tuple[datetime, ...]:
+    """The same for a day or time they chose. On the day itself it is in the morning."""
+    days = 1 if days_before is None else days_before
+    clock = REMIND_AT if days else settings.reminder_time
+    try:
+        clock = time.fromisoformat(at.zfill(5)) if at else clock
+    except ValueError:  # 25:00
+        pass
+    when = datetime.combine(day - timedelta(days=days), clock)
     return (when,) if when > now.replace(tzinfo=None) else ()
 
 
@@ -793,23 +807,31 @@ def set_name(title: str) -> str:
 
 
 async def add(name: str, new: list[Saved], sender: str, gw: Gateway, settings: Settings,
-              today: date, own: bool = False, resign: bool = False
-              ) -> tuple[str, changes.Page | None]:
+              today: date, own: bool = False, resign: bool = False) -> tuple[str, changes.Page]:
     """Add single dates to the page with this name, next to what is there. Returns the page's name,
-    and what changed on it if it had dates before, for "undo". `own`: the set of one document.
+    and what changed on it, for "undo"."""
+    sets = await load(gw, settings)
+    page = added_page(name, new, sender, sets, settings, today, own, resign)
+    await gw.wiki_write(page.page, page.after, f"Dates from {sender}",
+                        replaces=page.before or None)
+    return page.name, page
+
+
+def added_page(name: str, new: list[Saved], sender: str, sets: list[DateSet], settings: Settings,
+               today: date, own: bool = False, resign: bool = False) -> changes.Page:
+    """The page with this name once these dates are on it. `own`: the set of one document.
     `resign`: the family said what kind of date they are, also for the ones there already."""
     title = next((r for r in SHARED_PAGES if r.casefold() == _slug(name).casefold()),
                  _slug(name))
-    existing = _find(await load(gw, settings), title, title)
+    existing = _find(sets, title, title)
     page = existing.page if existing else f"{settings.dates_prefix}{title}.md"
     if existing and existing.dates:
-        text = _adding(existing.text, new, _exactly if own else _same, resign).text
+        text = _adding(existing.text, new, exactly if own else _same, resign).text
         if not reserved(title) and DOCUMENTS not in existing.merged:
             # So that a calendar file with this name doesn't remove them again.
             text = _head(text, "merged", json.dumps([*existing.merged, DOCUMENTS],
                                                     ensure_ascii=False))
-        await gw.wiki_write(page, text, f"Dates from {sender}", replaces=existing.text)
-        return existing.where, changes.Page(page=page, before=existing.text, after=text)
+        return changes.Page(page=page, before=existing.text, after=text)
     intro, head = "Dates from documents and web pages the family shared in Signal.", ""
     if not reserved(title):
         head = f"merged: {json.dumps([DOCUMENTS])}\n"
@@ -822,10 +844,8 @@ async def add(name: str, new: list[Saved], sender: str, gw: Gateway, settings: S
         intro = ("Registration deadlines from documents and web pages the family shared in Signal. "
                  f"The brief mentions an open one {' and '.join(map(str, MENTION_DAYS))} days "
                  'before; "want" and its name puts it on the todo list.')
-    await gw.wiki_write(page, _page_text(existing, title, title, sender, today,
-                                         sorted({d.line for d in new}), intro, head),
-                        f"Dates from {sender}")
-    return page.removesuffix(".md"), None
+    return changes.Page(page=page, before=existing.text if existing else "", after=_page_text(
+        existing, title, title, sender, today, sorted({d.line for d in new}), intro, head))
 
 
 def discard(msg: InboundMessage, store: Store, now: datetime) -> str:
@@ -881,6 +901,39 @@ async def removing_said(words: str, msg: InboundMessage, gw: Gateway, llm: Llm,
         done=f'Removed {what}. "undo" brings them back.')
 
 
+async def renaming_said(words: str, msg: InboundMessage, gw: Gateway, llm: Llm,
+                        settings: Settings, now: datetime) -> tuple[str, changes.Change | None]:
+    """A new name for a set: its text moves to a new page, because pages can't be deleted."""
+    sets = await load(gw, settings)
+    full = [s for s in sets if s.dates]
+    if not full:
+        return _known(sets), None
+    c = await entry_change(words, [s.name for s in full], llm, now)
+    if c.op == "unclear" or len(set(c.numbers)) != 1 or not c.title:
+        return f'Which set, and what should it be called? {_known(sets)}', None
+    old, name = full[c.numbers[0] - 1], _slug(clean(_unquoted(c.title)))
+    if reserved(old.name) or reserved(name):
+        return (f"{old.name if reserved(old.name) else name} is a page for dates from many "
+                "documents, so that name can't change or be used."), None
+    if name == old.name:
+        return f"It is called {name} already.", None
+    there = _find(sets, name)
+    if there and there.dates and there.page != old.page:
+        return (f'I already have a set called {there.name}. "merge dates {old.name} into '
+                f'{there.name}" puts them together.'), None
+    page = f"{settings.dates_prefix}{name}.md"
+    text = re.sub(rf"^# {re.escape(old.name)}[ \t]*$", lambda _: f"# {name}", old.text, count=1,
+                  flags=re.MULTILINE)
+    note = (f"---\ntype: dates\n---\n\n# {old.name}\n\n{todo_mod.one_line(msg.sender, 40)} renamed "
+            f"this set to {name} on {now.date().isoformat()}.\n")
+    before = next((s.text for s in sets if s.page == page), "")
+    return f"I would rename {old.name} to {name}. {changes.SHALL_I}", changes.Change(
+        t=now.timestamp(), pages=[changes.Page(page=page, before=before, after=text),
+                                  changes.Page(page=old.page, before=old.text, after=note)],
+        message=f"Rename dates: {old.name} to {name}"[:100],
+        done=f'{old.name} is now called {name}. "undo" takes it back.')
+
+
 def _many(found: DateSet) -> str:
     return (f"{found.where} has dates from many documents. Please delete the lines you don't "
             "want there.")
@@ -920,10 +973,10 @@ async def want(what: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
     """ "want ski camp": put the saved open deadlines with this name on the todo list. More than
     one is shown first. None if there is none, because then it is about something else."""
     sets = await load(gw, settings)
-    still_open = {_exactly(d) for d in all_dates(sets) if d.sign != TAKEN}
+    still_open = {exactly(d) for d in all_dates(sets) if d.sign != TAKEN}
 
     def fits(d: Saved) -> bool:
-        return (d.sign == OPEN and d.day >= now.date() and _exactly(d) in still_open
+        return (d.sign == OPEN and d.day >= now.date() and exactly(d) in still_open
                 and named(what, f"{d.title} {d.group} {d.day.year}"))
 
     found = all_dates([replace(s, dates=[d for d in s.dates if fits(d)]) for s in sets])
@@ -932,7 +985,7 @@ async def want(what: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
     if len(found) > MAX_WANTED:
         return (f"That fits {len(found)} open deadlines. Please name the one you want more "
                 "exactly.")
-    keys = {_exactly(d) for d in found}
+    keys = {exactly(d) for d in found}
     pages: list[changes.Page] = []
     todo_page = settings.todo_pages[0]
     before = await gw.wiki_page(todo_page)
@@ -945,7 +998,7 @@ async def want(what: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
     for s in sets:
         rows = s.text.split("\n")
         for i, row in enumerate(rows):
-            if (d := _parse_line(row, s.name)) and d.sign == OPEN and _exactly(d) in keys:
+            if (d := parse_line(row, s.name)) and d.sign == OPEN and exactly(d) in keys:
                 rows[i] = row.replace(OPEN + "\ufe0f", TAKEN, 1).replace(OPEN, TAKEN, 1)
         if (after := "\n".join(rows)) != s.text:
             pages.append(changes.Page(page=s.page, before=s.text, after=after))

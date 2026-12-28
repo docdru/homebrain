@@ -16,7 +16,7 @@ page. In the group, family members can write:
 
 | Message | What happens |
 |---|---|
-| `Brain, …` and anything in your own words, such as "write down that …", "put … on the list", "remind us on Friday to …", "delete the reminder about …", "merge … with …" | does it. New notes, todos and reminders are saved at once and shown; before it changes or removes something, or learns a fact, it asks. `undo` takes the last thing back for half an hour. The short forms below always work, also when the model does not |
+| `Brain, …` and anything in your own words, such as "write down that …", "put … on the list", "remind us on Friday to …", "delete the reminder about …", "merge … with …", "the ski camp is on the 14th", "milk money is done", or "only the dentist, and remind us" after a list | does it. New notes, todos and reminders are saved at once and shown; before it changes or removes something, or learns a fact, it asks. `undo` takes the last thing back for half an hour. The short forms below always work, also when the model does not |
 | `note: …` / `notiz: …` | appended to `Notes/Inbox` in the brain's wiki, with its line breaks; if it is a list of dates, the brain also offers to keep them as a set |
 | `todo: …` / `aufgabe: …` | added as `- [ ] …` to `Todos/Family` |
 | `todos` / `aufgaben` | lists open todos |

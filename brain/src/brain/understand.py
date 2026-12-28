@@ -304,9 +304,12 @@ days_before, at: when to remind them (at: HH:MM). On the day itself: days_before
 name: the name of a set the dates should go to, exactly as they write it."""
 
 
-async def list_reply(words: str, titles: Sequence[str], llm: Llm) -> ListReply:
-    got = await _ask(REPLY, _numbered(titles, words), ListReply, llm, max_tokens=250)
-    return got if _exist(got.numbers, titles) else ListReply(decision="unclear")
+async def list_reply(words: str, titles: Sequence[str], llm: Llm,
+                     numbers: Sequence[int] = ()) -> ListReply:
+    """`numbers`: the ones the family sees, if they are not 1, 2, 3."""
+    numbers = numbers or range(1, len(titles) + 1)
+    got = await _ask(REPLY, _numbered(titles, words, numbers), ListReply, llm, max_tokens=250)
+    return got if set(got.numbers) <= set(numbers) else ListReply(decision="unclear")
 
 
 class EntryChange(BaseModel):
@@ -364,9 +367,10 @@ async def which(words: str, names: Sequence[str], llm: Llm) -> list[int]:
     return got.numbers if _exist(got.numbers, names) else []
 
 
-def _numbered(entries: Sequence[str], words: str) -> str:
+def _numbered(entries: Sequence[str], words: str, numbers: Sequence[int] = ()) -> str:
     rows = "\n".join(f"{n}. {' '.join(re.sub(r'[<>]', ' ', e).split())}"
-                     for n, e in enumerate(entries, 1))
+                     for n, e in zip(numbers or range(1, len(entries) + 1), entries,
+                                     strict=True))
     return f"<list>\n{rows}\n</list>\n\nThey wrote: {words}"
 
 

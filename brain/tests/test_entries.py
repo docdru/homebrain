@@ -1,0 +1,341 @@
+"""Documents, answers to a list, and changes to saved entries in free wording."""
+
+import json
+from datetime import timedelta
+
+import pytest
+from brain.dates import parse_page
+from test_dates import TODAY, day, ics, msg, say  # noqa: F401 - say is a fixture
+from test_papers import msg as doc
+from test_wishes import CONVENTIONS, INBOX, REMINDERS, TODOS, wants
+
+from brain import entries
+
+SCHOOL, OPTIONAL = "Notes/Dates/School dates.md", "Notes/Dates/Optional.md"
+IMPORTANT = "Notes/Dates/Important.md"
+
+
+def nice(n: int) -> str:
+    return (TODAY + timedelta(days=n)).strftime("%a %d %b %Y")
+
+
+@pytest.fixture(autouse=True)
+def saved(fake):
+    fake.pages[SCHOOL] = (
+        '---\ntype: dates\nsource: "School"\n---\n\n# School dates\n\n'
+        f"- {day(12)}: Ski camp (remind: {day(11)} 18:00)\n  Bring the form.\n"
+        f"- {day(16)}: ⏳ Anmeldefrist Skilager\n- {day(20)} 19:00-21:00: Parents' evening\n"
+        f"- {day(24)}: 💡 Open day\n\nAsk Sam.\n")
+    fake.pages[OPTIONAL] = (f"---\ntype: dates\nbrief: no\n---\n\n# Optional\n\n"
+                            f"- {day(30)}: Spring concert\n")
+    fake.pages[TODOS] = ("# Todos\n- [ ] milk money\n"
+                         f"- [ ] Pay the trip (Letter) due: {day(9)}\n")
+    fake.pages[REMINDERS] = f"- [ ] Dentist (Alex) due: {day(2)} at: 08:00\n"
+    fake.pages[INBOX] = ("- 2026-12-01 10:00 · Sam: the ladder is at Kim's\n"
+                         "- 2026-12-02 10:00 · Alex: plan  \n  second line\n")
+    fake.pages[CONVENTIONS] = "# Conventions\n\n- the bin is green (Alex, 2026-12-01)\n"
+
+
+@pytest.fixture
+def change(fake, say):  # noqa: F811
+    async def _change(text: str, entry: str, **fields) -> str:
+        """`entry`: part of the entry that the model picks out of the list it gets."""
+        def pick(user: str) -> str:
+            rows = user.split("<list>\n")[1].split("\n</list>")[0].split("\n")
+            n = next(int(r.split(".")[0]) for r in rows if entry in r)
+            return json.dumps({"op": "change", "numbers": [n], **fields})
+        fake.understood = [wants(("change_entry", text))]
+        fake.llm_replies = [pick]
+        return await say(text)
+    return _change
+
+
+async def test_a_new_date_is_shown_first_and_its_reminder_moves(fake, say, change):  # noqa: F811
+    before = dict(fake.pages)
+    reply = await change("the ski camp is two days later", "Ski camp", date=day(14))
+    assert f"{nice(12)}: Ski camp → {nice(14)}: Ski camp" in reply and "Shall I?" in reply
+    assert fake.pages == before
+    assert "Changed:" in await say("yes")
+    assert fake.pages[SCHOOL] == before[SCHOOL].replace(
+        f"- {day(12)}: Ski camp (remind: {day(11)} 18:00)",
+        f"- {day(14)}: Ski camp (remind: {day(13)} 18:00)")
+    await say("undo")
+    assert fake.pages == before
+
+
+async def test_a_time_keeps_the_length(fake, say, change):  # noqa: F811
+    await change("parents' evening is at 20:00", "Parents' evening", time="20:00")
+    await say("yes")
+    assert f"- {day(20)} 20:00-22:00: Parents' evening\n" in fake.pages[SCHOOL]
+
+
+async def test_an_important_deadline_goes_on_the_todo_list(fake, say, change):  # noqa: F811
+    before = dict(fake.pages)
+    reply = await change("Mach die Anmeldefrist fürs Skilger wichtig und erinnere uns dran",
+                         "Anmeldefrist", op="move", kind="important", remind=True)
+    assert "Shall I?" not in reply and "todo list" in reply and '"undo"' in reply
+    assert f"- {day(16)}: ☑ Anmeldefrist Skilager\n" in fake.pages[SCHOOL]
+    assert fake.pages[TODOS].endswith(
+        f"- [ ] Anmeldefrist Skilager (School dates) due: {day(16)}\n")
+    await say("undo")
+    assert fake.pages == before
+
+
+async def test_a_new_date_and_important_in_one_message(fake, say, change):  # noqa: F811
+    reply = await change("the open day is a day later and it's important", "Open day",
+                         op="move", kind="important", date=day(25))
+    assert "Shall I?" in reply
+    await say("yes")
+    assert f"- {day(25)}: Open day\n" in fake.pages[SCHOOL]
+    await change("Anmeldefrist Skilager is a day later, and we want it", "Anmeldefrist",
+                 op="move", kind="want", date=day(17))
+    await say("yes")
+    assert f"- {day(17)}: ☑ Anmeldefrist Skilager\n" in fake.pages[SCHOOL]
+    assert f"due: {day(17)}" in fake.pages[TODOS]
+
+
+async def test_important_moves_a_date_out_of_optional(fake, say, change):  # noqa: F811
+    before = dict(fake.pages)
+    reply = await change("make the concert important and remind us", "concert", op="move",
+                         kind="important", remind=True)
+    assert "The brief shows it" in reply
+    assert "concert" not in fake.pages[OPTIONAL]
+    [d] = parse_page(IMPORTANT, fake.pages[IMPORTANT]).dates
+    assert d.line == f"- {day(30)}: Spring concert (remind: {day(29)} 18:00)"
+    await say("undo")
+    assert fake.pages[OPTIONAL] == before[OPTIONAL] and not fake.pages[IMPORTANT].strip()
+
+
+async def test_it_asks_if_the_words_fit_two(fake, say, change):  # noqa: F811
+    before = dict(fake.pages)
+    reply = await change("remind us of the ski thing", "Ski camp", remind=True, days_before=3)
+    assert "Shall I?" in reply and fake.pages == before
+    await say("yes")
+    assert f"(remind: {day(9)} 18:00)" in fake.pages[SCHOOL]
+
+
+async def test_removing_a_date_and_ticking_off(fake, say, change):  # noqa: F811
+    reply = await change("take the ski camp out", "Ski camp", op="remove")
+    assert "I would remove" in reply
+    await say("yes")
+    assert "Ski camp" not in fake.pages[SCHOOL] and "Bring the form" not in fake.pages[SCHOOL]
+    assert fake.pages[SCHOOL].endswith("\nAsk Sam.\n")
+    assert "Ticked off" in await change("the money for the milk is paid", "milk money", op="done")
+    assert "- [x] milk money" in fake.pages[TODOS]
+    assert "can't tick it off" in await change("concert is over", "concert", op="done")
+
+
+@pytest.mark.parametrize("fields,line", [
+    ({"time": "09:00"}, "- [ ] Dentist (Alex) due: {2} at: 09:00"),
+    ({"date": 3}, "- [ ] Dentist (Alex) due: {3} at: 08:00"),
+    ({"title": "Orthodontist"}, "- [ ] Orthodontist (Alex) due: {2} at: 08:00"),
+])
+async def test_changing_a_reminder(fake, say, change, fields, line):  # noqa: F811
+    if "date" in fields:
+        fields = {"date": day(fields["date"])}
+    assert "Shall I?" in await change("the dentist reminder, please", "Dentist", **fields)
+    await say("yes")
+    want = line.replace("{2}", day(2)).replace("{3}", day(3))
+    assert fake.pages[REMINDERS] == want + "\n"
+
+
+async def test_a_day_for_a_todo(fake, say, change):  # noqa: F811
+    await change("milk money until then", "milk money", date=day(4), time="12:00")
+    await say("yes")
+    assert f"- [ ] milk money due: {day(4)} at: 12:00\n" in fake.pages[TODOS]
+    assert "a week before" in await change("remind us of the trip", "Pay the trip", remind=True)
+    assert "important or optional" in await change("trip is important", "Pay the trip",
+                                                   op="move", kind="important")
+
+
+async def test_notes_and_facts(fake, say, change):  # noqa: F811
+    await change("the ladder is at Sam's now", "ladder", title="the ladder is at Sam's")
+    await say("yes")
+    assert "- 2026-12-01 10:00 · Sam: the ladder is at Sam's\n" in fake.pages[INBOX]
+    await change("remove my plan note", "plan", op="remove")
+    await say("yes")
+    assert "second line" not in fake.pages[INBOX] and "ladder" in fake.pages[INBOX]
+    await change("the bin is blue", "bin", title="the bin is blue")
+    await say("yes")
+    assert fake.pages[CONVENTIONS].endswith("- the bin is blue (Alex, 2026-12-01)\n")
+
+
+async def test_what_can_not_be(fake, say, change):  # noqa: F811
+    before = dict(fake.pages)
+    assert "has passed" in await change("ski camp was last week", "Ski camp", date=day(-7))
+    assert "could not read" in await change("ski camp", "Ski camp", date="2027-02-30")
+    assert "like that already" in await change("concert optional", "concert", op="move",
+                                               kind="optional")
+    assert "not sure which entry" in await change("move it", "Ski camp", op="unclear")
+    assert fake.pages == before
+
+
+async def test_two_changes_and_a_question(fake, say):  # noqa: F811
+    before = dict(fake.pages)
+    fake.understood = [wants(("change_entry", "milk money is done"),
+                             ("change_entry", "the trip is paid"), ("answer", ""))]
+
+    def done(what: str):
+        def pick(user: str) -> str:
+            rows = user.split("<list>\n")[1].split("\n")
+            return json.dumps({"op": "done", "numbers": [
+                next(i for i, r in enumerate(rows, 1) if what in r)]})
+        return pick
+    fake.llm_replies = [done("milk"), done("trip"), "Nothing."]
+    reply = await say("milk money is done, the trip is paid. Anything else?")
+    assert "Nothing." in reply and fake.pages[TODOS].count("- [x]") == 2
+    await say("undo")
+    assert fake.pages == before
+
+
+def test_only_likely_entries_go_to_the_model():
+    book = [entries.Entry("todo", f"todo: thing {i}", f"thing {i}", []) for i in range(80)]
+    book.append(entries.Entry("todo", "todo: Skilager", "Skilager zahlen", []))
+    listed = entries.likely("das Skilger ist bezahlt", book)
+    assert len(listed) == entries.MAX_ENTRIES and book[-1] in listed
+    assert entries.named("das Skilger ist bezahlt", book[-1], book)
+    assert not entries.named("thing", book[0], book)
+
+
+async def test_renaming_a_set(fake, say):  # noqa: F811
+    before = dict(fake.pages)
+    want = wants(("rename_set", "School dates to School 2027"))
+    fake.understood = [want, want]
+    fake.llm_replies = [json.dumps({"op": "change", "numbers": [n], "title": "School 2027"})
+                        for n in (1, 2)]
+    assert "can't change" in await say("rename School dates to School 2027")  # Optional
+    assert "I would rename School dates to School 2027" in await say(
+        "rename School dates to School 2027")
+    assert fake.pages == before
+    await say("yes")
+    assert fake.pages["Notes/Dates/School 2027.md"] == before[SCHOOL].replace(
+        "# School dates", "# School 2027")
+    assert "renamed this set to School 2027" in fake.pages[SCHOOL]
+    assert parse_page(SCHOOL, fake.pages[SCHOOL]).dates == []
+    await say("undo")
+    assert fake.pages[SCHOOL] == before[SCHOOL]
+    assert not fake.pages["Notes/Dates/School 2027.md"].strip()
+
+
+# --- lists ------------------------------------------------------------------------------------
+
+
+FOUND = {"summary": "A letter", "title": "Ski letter", "items": [
+    {"kind": "todo", "title": "Sign the form", "date": day(12)},
+    {"kind": "deadline", "title": "Registration: ski week", "date": day(17)},
+    {"kind": "optional", "title": "Fair", "date": day(40)}]}
+
+
+@pytest.fixture
+async def shown(fake, say):  # noqa: F811
+    fake.shared_texts[1, "files", 0] = "Dear parents"
+    fake.llm_replies = [json.dumps(FOUND)]
+    assert "2. ⏳" in await say(doc(files=("letter.pdf",)))
+
+
+async def reply_to(fake, say, text: str, **fields) -> str:  # noqa: F811
+    fake.understood = [wants(("reply_to_list", text))]
+    fake.llm_replies = [json.dumps({"decision": "save", **fields})]
+    return await say(text)
+
+
+async def test_a_list_is_answered_by_name(fake, say, shown):  # noqa: F811
+    before = dict(fake.pages)
+    reply = await reply_to(fake, say, "the ski week is important, remind us", numbers=[2],
+                           kind="important", remind=True)
+    assert "2 more in the list" in reply
+    assert "Registration: ski week" in fake.pages[TODOS]
+    assert "1. ☐ Sign the form" in fake.llm_calls[-1]["messages"][1]["content"]
+    # The other numbers stay as they were shown.
+    await reply_to(fake, say, "and the fair a week before", numbers=[3], days_before=7, at="12:30")
+    user = fake.llm_calls[-1]["messages"][1]["content"]
+    assert "3. 💡" in user and "2. " not in user.split("</list>")[0]
+    assert f"(remind: {day(33)} 12:30)" in fake.pages[OPTIONAL]
+    await say("undo")
+    assert "Fair" not in fake.pages[OPTIONAL]
+    assert fake.pages[SCHOOL] == before[SCHOOL]
+
+
+async def test_two_wishes_for_one_list_are_one_undo(fake, say, shown):  # noqa: F811
+    before = dict(fake.pages)
+    fake.understood = [wants(("reply_to_list", "the form as a date"),
+                             ("reply_to_list", "the rest too"))]
+    fake.llm_replies = [json.dumps({"decision": "save", "numbers": [1], "kind": "as_dates"}),
+                        json.dumps({"decision": "save"})]
+    reply = await say("the form as a date, the rest too")
+    assert reply.count("Saved") == 2
+    await say("undo")
+    assert {p: t for p, t in fake.pages.items() if t.strip()} == before
+
+
+async def test_unclear_or_no(fake, say, shown):  # noqa: F811
+    before = dict(fake.pages)
+    assert "not sure which ones" in await reply_to(fake, say, "the swimming one", numbers=[7])
+    assert "left out 2" in await reply_to(fake, say, "not the ski week", decision="discard",
+                                          numbers=[2])
+    assert "What should the set be called" in await reply_to(fake, say, "as a set", name="Club")
+    assert "didn't save" in await reply_to(fake, say, "we need none of it", decision="discard")
+    assert fake.pages == before
+
+
+async def test_a_list_into_a_saved_set(fake, say, shown):  # noqa: F811
+    fake.understood = [wants(("merge_sets", "with School dates"))]
+    fake.llm_replies = ['{"numbers": [2]}']
+    reply = await say("can you merge this with School dates?")
+    assert "Shall I?" not in reply and "School dates" in reply
+    assert "Fair" in fake.pages[SCHOOL] and "Ski camp" in fake.pages[SCHOOL]
+
+
+async def test_some_of_a_calendar_file(fake, say):  # noqa: F811
+    fake.shared_dates[1, 0] = ics((7, "Paper"), (9, "Glass"), (14, "Paper"))
+    await say(msg(files=("waste.ics",)))
+    reply = await reply_to(fake, say, "only the paper ones, remind us at 7", numbers=[1, 3],
+                           remind=True, days_before=0, at="7:00")
+    [page] = [p for p in fake.pages if "aste" in p]
+    assert "Saved 2 dates" in reply and "Glass" not in fake.pages[page]
+    assert f"- {day(7)}: Paper (remind: {day(7)} 07:00)" in fake.pages[page]
+    await say("undo")
+    assert not fake.pages[page].strip()
+
+
+# --- documents --------------------------------------------------------------------------------
+
+
+async def test_which_document(fake, say):  # noqa: F811
+    for i, name in enumerate(("menu.pdf", "camp.pdf"), 1):
+        fake.shared_texts[i, "files", 0] = f"Text of {name}"
+        await say(doc(files=(name,), group=True, id_=i))
+    fake.understood = [wants(("read_document", "what the camp one says about lunch"))]
+    fake.llm_replies = ['{"numbers": [2]}', json.dumps({"summary": "Lunch is at noon.",
+                                                        "title": "Camp", "items": []})]
+    reply = await say(msg("Brain, tell me what the camp one says about lunch", group=True, id_=5))
+    assert "Lunch is at noon." in reply and "Text of camp.pdf" in str(fake.llm_calls[-1])
+    fake.understood = [wants(("read_document", "the other"))]
+    fake.llm_replies = ['{"numbers": []}']
+    assert "Which one do you mean?" in await say(msg("Brain, read another", group=True, id_=6))
+
+
+async def test_a_request_next_to_a_document_is_not_reading_it(fake, say):  # noqa: F811
+    fake.shared_texts[1, "files", 0] = "Dear parents"
+    await say(doc(files=("letter.pdf",), group=True))
+    fake.understood = [wants(("note", "the letter is from the school"))]
+    reply = await say(msg("Brain, note that the letter is from the school", group=True, id_=2))
+    assert "Note:" in reply and fake.llm_calls == []
+
+
+async def test_a_letter_is_still_read_when_understanding_fails(fake, say):  # noqa: F811
+    fake.shared_texts[1, "files", 0] = "Dear parents"
+    fake.understood, fake.llm_replies = ["x", "x"], [json.dumps(FOUND)]
+    assert "1. ☐" in await say(doc("see here", files=("letter.pdf",)))
+
+
+async def test_a_friendly_yes_to_a_list(fake, say, shown):  # noqa: F811
+    assert "Saved" in await reply_to(fake, say, "ja gerne")
+    # In the group, as a reply to the brain.
+    fake.llm_replies = [json.dumps(FOUND)]
+    await say(doc("Brain, check this", files=("letter.pdf",), group=True))
+    fake.understood, fake.llm_replies = [wants(("reply_to_list", "ja gerne"))], [
+        '{"decision": "save"}']
+    assert "todo list" not in (reply := await say(
+        doc("ja gerne", group=True, id_=2, to_brain="reply")) or "")
+    assert reply and fake.understood == []

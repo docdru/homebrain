@@ -45,7 +45,8 @@ from .wishes import FACT_CHARS, TODO_CHARS
 log = logging.getLogger(__name__)
 
 HELP = """Just tell me what you want in your own words, for example "{name}, write down that the
-ladder is at Sam's", "remind us on Friday to buy a tree" or "delete the reminder about the gift".
+ladder is at Sam's", "remind us on Friday to buy a tree", "the ski camp is on the 14th, not the
+12th" or, after a list, "only the dentist, and remind us".
 In a private chat, leave out my name. I save what you ask me to and show it to you; before I
 change or remove something, I ask. undo takes back the last thing for half an hour.
 Questions work too: about the calendar, birthdays, todos, notes, the shopping list and what is
@@ -308,9 +309,10 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
                                            cmd is not None, msg, gw, settings, store, now)):
         await gw.seen(msg.id)
         return ticked
-    if ((cmd is None or cmd.kind == "question") and not any(f.calendar for f in msg.files)
+    # What is said to the brain goes through the understanding step below instead.
+    if (cmd is None and not any(f.calendar for f in msg.files)
             and await _for_the_brain(cmd, msg, gw, settings, store, now)
-            and (wanted_set := await datelists.request(cmd.text if cmd else msg.text, msg, llm,
+            and (wanted_set := await datelists.request(msg.text, msg, llm,
                                                        store, now))):
         await gw.seen(msg.id)
         return await datelists.offer(wanted_set, msg, gw, llm, settings, store, now)
@@ -324,15 +326,16 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
             shared = []
         elif await _names_a_page(msg.text, shared, gw):
             shared = [s for s in shared if not s.link]
+            papers.forget_links(store, msg, now)
         calendars = any(f.calendar for f in msg.files)
-        if calendars or shared:
+        if calendars or (shared and (cmd is None or cmd.kind != "question")):
             await gw.seen(msg.id)
             parts = [await dates.offer(msg, gw, settings, store, now)] if calendars else []
             if shared:
                 parts.append(await papers.read(shared, cmd.text if cmd else msg.text, msg, gw,
                                                llm, settings, store, now))
             return "\n\n".join(parts)
-        if msg.files:
+        if msg.files and not shared:
             # Photos in the group are the family's own; only answer when spoken to.
             return dates.NOT_READABLE if cmd or not msg.in_group else None
     # Nobody said it is for the brain, but the family wants answers anyway.
@@ -356,7 +359,13 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
         elif fresh and (c := _whole_set(cmd.text)):
             cmd, overheard = Command("savedates" if c.save else "discarddates",
                                      remind=c.remind), False
-    if cmd.kind == "question" and (overheard or msg.to_brain == "reply") and msg.in_group:
+    # "ja gerne" is small talk, unless the brain asked something.
+    waits = not overheard and bool(changes.asked(store, msg, now) or dates.offers(store, msg, now)
+                                   or any(not p.partly
+                                          for p in papers.pending(store, msg, now)))
+    chatty = audience.is_small_talk(cmd.text) and not waits
+    if cmd.kind == "question" and (overheard or msg.to_brain == "reply") and msg.in_group and not (
+            waits and audience.is_small_talk(cmd.text) and not msg.to_members):
         others = await audience.others(msg, gw, settings, store, now)
         if others is not None:
             if overheard:
@@ -365,8 +374,8 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
     if overheard:
         return await _overheard(cmd, msg, gw, llm, settings, store, now)
     await gw.seen(msg.id)
-    if cmd.kind == "question" and not audience.is_small_talk(cmd.text):
-        reply = await _wished(cmd, msg, gw, llm, settings, store, now)
+    if cmd.kind == "question" and (shared or not chatty):
+        reply = await _wished(cmd, shared, msg, gw, llm, settings, store, now)
     else:
         reply = await _answer(cmd, msg, gw, llm, settings, store, now)
     if reply and cmd.kind == "question":
@@ -377,16 +386,22 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
     return reply
 
 
-async def _wished(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
-                  store: Store, now: datetime) -> str | None:
-    """Something said to the brain that is no short command: a question, requests, or both."""
+async def _wished(cmd: Command, shared: list[papers.Shared], msg: InboundMessage, gw: Gateway,
+                  llm: Llm, settings: Settings, store: Store, now: datetime) -> str | None:
+    """Something said to the brain that is no short command: a question, requests, or both.
+    `shared`: the documents that came with the message."""
     earlier = [t["text"] for t in recent(store, msg, now) if t["who"] == msg.sender]
     where = await wishes.situation(msg, earlier, gw, settings, store, now)
     try:
         got = await understand(cmd.text, where, llm)
     except LlmError:  # what the model wrote can hold family data, so it isn't logged
         log.warning("message %s: the model gave no usable answer to what is wanted", msg.id)
+        if shared:  # shown, not saved, so that is safe
+            return await papers.read(shared, cmd.text, msg, gw, llm, settings, store, now)
         return wishes.NOT_UNDERSTOOD
+
+    if shared and not got.actions:  # "for you", with a letter
+        return await papers.read(shared, cmd.text, msg, gw, llm, settings, store, now)
 
     async def run(kind: str, text: str) -> str | None:
         return await _answer(Command(kind, text), msg, gw, llm, settings, store, now)
@@ -489,8 +504,8 @@ async def _about_papers(cmd: Command | None, overheard: bool, msg: InboundMessag
             reply += "\n" + (await dates.save("", msg, gw, settings, store, now) if chosen.save
                              else dates.discard(msg, store, now))
         return reply
-    # A reply to the message with the PDF is also "to" whoever shared it.
-    if cmd and (addressed or not msg.to_members) and (
+    # What is said to the brain goes through the understanding step instead.
+    if cmd and overheard and not msg.to_members and (
             found := papers.meant(text, store, msg, now)):
         await gw.seen(msg.id)
         return await papers.read(found, text, msg, gw, llm, settings, store, now)
