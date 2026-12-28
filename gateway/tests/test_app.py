@@ -417,6 +417,20 @@ def test_llm_failure_names_the_status_but_not_the_answer(tmp_path):
     assert resp.status_code == 502 and "HTTP 401" in resp.text and "s3cr3t" not in resp.text
 
 
+def test_llm_limit_is_passed_on(tmp_path):
+    answers = [
+        httpx.Response(200, json={}, headers={"X-RateLimit-Limit": "60", "X-Other": "x"}),
+        httpx.Response(429, headers={"Retry-After": "30", "X-RateLimit-Limit": "sixty"})]
+    api = llm_api(tmp_path, {"url": "https://llm.example.org/v1", "credential": "llm"},
+                  lambda _: answers.pop(0))
+    ask = {"model": "m", "messages": []}
+    ok = api.post("/v1/llm/chat/completions", json=ask)
+    assert ok.headers["X-RateLimit-Limit"] == "60" and "X-Other" not in ok.headers
+    refused = api.post("/v1/llm/chat/completions", json=ask)
+    assert refused.status_code == 429 and "HTTP 429" in refused.text
+    assert refused.headers["Retry-After"] == "30" and "X-RateLimit-Limit" not in refused.headers
+
+
 def test_audit_log_has_no_content(api, tmp_path):
     api.post("/v1/wiki/append/Notes/Inbox", json={"text": "very private note"})
     log = (tmp_path / "data" / "audit" / "audit.jsonl").read_text()

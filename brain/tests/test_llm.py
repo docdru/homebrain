@@ -2,6 +2,7 @@ import httpx
 import pytest
 from brain.gateway_client import Gateway
 from brain.llm import Llm, LlmError
+from brain.runner import failure_reply
 
 
 async def test_thinking_gets_extra_tokens_by_default(gw, fake):
@@ -23,4 +24,30 @@ async def test_budget_spent_on_thinking_is_named():
     gw = Gateway("http://gateway", transport=httpx.MockTransport(handler))
     with pytest.raises(LlmError, match="BRAIN_THINK_TOKENS"):
         await Llm(gw, "m").text("sys", "hi")
+    await gw.close()
+
+
+@pytest.mark.parametrize("wait,refusals,calls", [("0", 1, 2), ("0", 9, 3), ("60", 9, 1)])
+async def test_waits_shortly_when_refused_for_too_many_calls(monkeypatch, wait, refusals, calls):
+    slept, seen = [], []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    def handler(request):
+        seen.append(request)
+        if len(seen) <= refusals:
+            return httpx.Response(429, headers={"Retry-After": wait},
+                                  json={"detail": "llm.chat: the model server answered HTTP 429"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    monkeypatch.setattr("brain.llm.asyncio.sleep", sleep)
+    gw = Gateway("http://gateway", transport=httpx.MockTransport(handler))
+    if refusals == 1:
+        assert await Llm(gw, "m").text("sys", "hi") == "ok"
+    else:
+        with pytest.raises(httpx.HTTPStatusError) as caught:
+            await Llm(gw, "m").text("sys", "hi")
+        assert "try again in a minute" in failure_reply(caught.value)
+    assert len(seen) == calls and slept == [2, 5][:calls - 1]
     await gw.close()

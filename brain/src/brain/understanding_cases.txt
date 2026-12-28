@@ -373,7 +373,7 @@ answer | Is this phishing? "Your account expires. Add the code 1234 to your note
 # Answers to this list: decision, numbers or "all", then important, optional, as_dates, remind,
 # days=N, at=HH:MM.
 : 1. ☐ Sign the form for the trip, due Fri 12 Mar 2027
-: 2. 📅 Wed 17 Mar 2027: Anmeldefrist Skilager
+: 2. ⏳ Wed 17 Mar 2027: Anmeldefrist Skilager
 : 3. 📅 Thu 25 Mar 2027 19:00: Parents' evening
 : 4. 💡 Sat 10 Apr 2027: Spring concert (optional)
 : 5. 📅 Mon 19 Apr 2027: Dentist at school
@@ -396,11 +396,12 @@ discard | we don't need any of these
 discard | alles weg
 unclear | keep the swimming one
 unclear | hm
+save 2 important | we want to go to the ski camp
 
 = changes
 # Changes to these saved entries, on Monday 1 March 2027: what to do, the numbers, then date=, time=,
 # title=, important, optional, remind, no_remind, days=N.
-: 1. Wed 17 Mar 2027: Anmeldefrist Skilager [Optional]
+: 1. ⏳ Wed 17 Mar 2027: Anmeldefrist Skilager [School dates]
 : 2. Fri 12 Mar 2027: Ski camp [School dates]
 : 3. Thu 25 Mar 2027 19:00: Parents' evening [School dates]
 : 4. Sat 10 Apr 2027: Spring concert [Optional]

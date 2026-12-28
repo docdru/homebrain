@@ -207,6 +207,10 @@ def said(words: str, message: str) -> bool:
 # --- the second calls ---------------------------------------------------------------------
 
 
+# "important" for an open deadline (⏳) means they want the offer: it goes on the todo list, as with
+# "want …". For any other date it is only the sign on its line. The code that acts decides that.
+
+
 class ListReply(BaseModel):
     decision: Literal["save", "discard", "unclear"]
     # The entries they mean; empty means all of them.
@@ -227,7 +231,8 @@ decision: "save" to keep entries, "discard" to keep none, "unclear" if you can't
 numbers: the numbers of the entries they want to keep, found by number, position ("the second"),
   title or topic. [] if they mean all. If they name one that is not in the list: "unclear".
 kind: "important" or "optional" if they say which it is, "as_dates" if todos should become dates,
-  else "as_listed".
+  else "as_listed". ⏳ marks the last day to register for something: if they want to take part, it
+  is "important".
 remind: true if they want to be reminded of them, else false.
 days_before, at: when to remind them, if they say so (at: HH:MM), else null.
 name: the name of a set the dates should go to, exactly as they write it, else null."""
@@ -259,7 +264,8 @@ op: "change" for a new date, time, title or reminder, "move" to make it importan
 numbers: the numbers of the entries they mean. If several fit equally well: "unclear".
 title, date (YYYY-MM-DD), time (HH:MM in 24 hours): the new value, only for what changes, else null.
   A new title is copied from their words. If they give a day without a month, take the entry's.
-kind: "important" or "optional" for "move", else null.
+kind: "important" or "optional" for "move", else null. ⏳ marks the last day to register for
+  something: if they want to take part, it is "important".
 remind: true if they want a reminder, false if they no longer want one, else null.
 days_before: how many days before to remind them, if they say so, else null."""
 

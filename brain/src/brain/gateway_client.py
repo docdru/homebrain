@@ -35,10 +35,26 @@ class PageChanged(Exception):
     """Someone edited the wiki page since the brain read it, so nothing was written."""
 
 
+def llm_refused(exc: Exception) -> httpx.Response | None:
+    """The answer, if the model server refused a call because there were too many."""
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429 \
+            and exc.request.url.path.startswith("/v1/llm/"):
+        return exc.response
+    return None
+
+
+def retry_after(resp: httpx.Response) -> int | None:
+    """The seconds to wait, if the server says so."""
+    value = resp.headers.get("Retry-After", "")
+    return int(value) if value.isdecimal() else None
+
+
 class Gateway:
     def __init__(self, base_url: str, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.http = httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=60,
                                       transport=transport)
+        # How many requests the model server says it allows, once it has answered.
+        self.llm_limit: int | None = None
 
     async def close(self) -> None:
         await self.http.aclose()
@@ -187,5 +203,7 @@ class Gateway:
 
     async def chat(self, payload: dict[str, object]) -> dict[str, object]:
         resp = await self.http.post("/v1/llm/chat/completions", json=payload, timeout=960)
+        if (limit := resp.headers.get("X-RateLimit-Limit", "")).isdecimal():
+            self.llm_limit = int(limit)
         resp.raise_for_status()
         return resp.json()

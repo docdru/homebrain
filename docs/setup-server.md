@@ -111,10 +111,15 @@ Each line should start with `ok` (or `skip` for pictures, if you set no image mo
 ### Does it understand the family?
 
 `check-understanding` sends the model several hundred invented messages in English and German and
-compares what it makes of them with what was meant. It takes a few minutes and costs a few cents.
+compares what it makes of them with what was meant. It costs a few cents. The calls go out one by one,
+at half the rate the provider allows (or 30 a minute if it doesn't say), so the running brain can still
+answer. At 30 a minute the whole test takes about 40 minutes and `--times 1`, which asks each
+message once instead of three times, about 13. It says how long it will take. After "too many
+requests" it waits and asks again. Ctrl-C stops it and shows the result so far.
 Nothing in the chat uses this yet; the result decides whether it can.
 
 ```sh
+docker compose run --rm --no-deps brain brain check-understanding --times 1
 docker compose run --rm --no-deps brain brain check-understanding
 ```
 
