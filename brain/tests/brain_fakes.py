@@ -26,6 +26,10 @@ class FakeGateway:
     llm_replies: list[str] = field(default_factory=list)
     llm_calls: list[dict] = field(default_factory=list)
     llm_fails: bool = False
+    # What the understanding step says, one after the other; then it finds a plain question. None:
+    # that step uses llm_replies like the others.
+    understood: list[str] | None = field(default_factory=list)
+    understand_calls: list[dict] = field(default_factory=list)
     # None: no contacts configured. Private ones belong to the person with sender_id "s-alex".
     birthdays: list[dict] | None = None
     birthdays_fail: bool = False
@@ -164,6 +168,12 @@ class FakeGateway:
                 self.sent.append(body["text"])
             return httpx.Response(200, json={"status": "sent"})
         if path == "/v1/llm/chat/completions":
+            if self.understood is not None and not self.llm_fails and str(
+                    body["messages"][0]["content"]).startswith("You are the first step of"):
+                self.understand_calls.append(body)
+                reply = self.understood.pop(0) if self.understood else (
+                    '{"for_me": true, "actions": [{"do": "answer", "words": ""}], "about": []}')
+                return httpx.Response(200, json={"choices": [{"message": {"content": reply}}]})
             self.llm_calls.append(body)
             if self.llm_fails:
                 return httpx.Response(502)

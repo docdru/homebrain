@@ -93,6 +93,7 @@ the name, or `discard dates`. In a private chat, a plain "yes" or "no" works too
 dates are forgotten after a day. `add dates to Waste 2027` puts them into a set you already have
 without removing any there, and `merge dates Swimming into School dates` puts two saved sets
 together: the brain shows the result and asks first. `undo` takes either back for half an hour.
+Said to the brain, your own words work too ("can you merge Swimming with School dates?").
 
 - The dates go to a page in `Notes/Dates/` in the brain's wiki, never into a calendar. They are
   for the whole family, also when you share the file in a private chat.

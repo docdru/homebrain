@@ -10,7 +10,9 @@ linked to, only on public addresses (checked for every redirect), never on the m
 the family's services, and without any login. Photos and scanned PDFs are opened in the brain, not
 in the gateway, because the brain has no credentials and no way out; they are redrawn without
 metadata before the model sees them. Text and pictures from outside go to the model in a call that
-can only return text or a list for the family to confirm. With a hosted model, the provider sees
+can only return text or a list for the family to confirm. What a family member wants is read from
+their own message in a call that never sees such text and can only pick from a closed list; code
+does it, asks before it changes or removes anything, and can undo it. With a hosted model, the provider sees
 the text of every question to the model, and the photos and scans it is asked to read;
 its API key stays in the gateway. See PLAN.md, sections 3 and 8.
 

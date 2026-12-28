@@ -1,8 +1,10 @@
 """Messages in the family group.
 
-Commands are parsed by code, never by the model. The model only writes answers, from a facts
-block, with no tools: to questions addressed to the brain and, when the family turned on "answer
-all", to other group messages that are not for someone else (see audience.py).
+Short commands are parsed by code. For anything else said to the brain, one model call picks what
+is wanted from a closed list and code does it (understand.py, wishes.py). Questions get an answer
+that the model writes from a facts block, with no tools. When the family turned on "answer all",
+other group messages that are not for someone else get one too (see audience.py), but can't save or
+change anything.
 """
 
 import json
@@ -29,17 +31,27 @@ from . import (
     shared_todos,
     shopping,
     wikisearch,
+    wishes,
 )
 from . import todos as todo_mod
 from .facts import gather, render
 from .gateway_client import Gateway
-from .llm import Llm
+from .llm import Llm, LlmError
 from .settings import Settings
 from .store import Store
+from .understand import understand
+from .wishes import FACT_CHARS, TODO_CHARS
 
 log = logging.getLogger(__name__)
 
-HELP = """I understand:
+HELP = """Just tell me what you want in your own words, for example "{name}, write down that the
+ladder is at Sam's", "remind us on Friday to buy a tree" or "delete the reminder about the gift".
+In a private chat, leave out my name. I save what you ask me to and show it to you; before I
+change or remove something, I ask. undo takes back the last thing for half an hour.
+Questions work too: about the calendar, birthdays, todos, notes, the shopping list and what is
+left at home.
+
+These short forms always work:
 • note: … (or notiz: …) to save a note
 • learn: … (or merke: …) to teach me a fact, e.g. learn: the Gärtner is Herr Meier
 • todo: … (or aufgabe: …) to add a todo
@@ -67,9 +79,7 @@ HELP = """I understand:
 • brief to get today's brief again
 • answer all (or antworte immer) and I answer in the group without my name, except when you
   write to each other; answer by name (or antworte nur mit Namen) to stop. Now: {mode}
-• changelog (or änderungsprotokoll) to see my new features
-• {name}, <question> to ask about the calendar, birthdays, todos, notes, the shopping list
-  and what is left at home (in a private chat with me, just the question)"""
+• changelog (or änderungsprotokoll) to see my new features"""
 
 QUESTION_SYSTEM = """You are {name}, the family's assistant, answering {where}.
 Answer in English, or in German if the question is in German. Use only the facts given; if they
@@ -82,11 +92,13 @@ may be outdated or wrong: never repeat them, answer again from the current facts
 Plain text, at most 6 lines."""
 
 # So the model neither claims to have saved something nor says that it is impossible.
-ABILITIES = """This answer itself can't save, change or remind anything. The family can have that
-done by writing to you in these words, so never say you are unable to; tell them the words that fit:
-"note: …" for a note, "todo: …", "remind: Friday 9:00 …", "learn: …" for a fact, and for a
-list of dates "make a dates file called <name>:" with the whole list below it in the same message,
-or "make a dates file from this PDF" (or link)."""
+ABILITIES = """This answer itself can't save, change or remind anything, and never says that it did.
+If they want something saved or changed, don't say that you are unable to: ask them to tell you
+that alone, in one short message that starts with "{name}, …"."""
+# When the message also had requests, which are dealt with by now.
+ALREADY = """
+Other parts of the message are already dealt with; the family sees that above your answer. Don't
+repeat or comment on it, only answer the question that is left."""
 
 # Added for a group message that doesn't name the brain.
 OVERHEARD_RULES = f"""
@@ -105,7 +117,7 @@ ANSWER_NAMED = {"answer by name", "answer only by name", "only answer by name",
 class Command:
     # learn | note | todo | todos | mytodos | remind | reminders | cancel | birthdays | brief |
     # shopping | dates | savedates | adddates | discarddates | forgetdates | mergedates | undo |
-    # answerall | answernamed | changelog | whichchanges | help | question
+    # answerall | answernamed | changelog | help | question
     kind: str
     text: str = ""
     # savedates: with a message the evening before each date.
@@ -171,10 +183,6 @@ def parse(text: str, name: str, private: bool = False, named: bool = False) -> C
         return Command("brief")
     if m := changelog.COMMAND.fullmatch(t):
         return Command("changelog", "all" if m["all"] else "")
-    if addressed and changelog.ASKS_FOR_LIST.fullmatch(t):
-        return Command("changelog")
-    if addressed and changelog.VAGUE.fullmatch(t):
-        return Command("whichchanges")
     if word in ANSWER_ALL:
         return Command("answerall")
     if word in ANSWER_NAMED:
@@ -213,8 +221,6 @@ async def _open_todos(gw: Gateway, settings: Settings) -> list[todo_mod.Todo]:
     return await _own_todos(gw, settings) + [i for cl in lists for i in cl.items]
 
 
-FACT_CHARS = 300
-TODO_CHARS = 500
 RECENT_NOTES = 20
 RECENT_NOTE_CHARS = 1500
 HISTORY_TURNS = 8
@@ -359,13 +365,45 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
     if overheard:
         return await _overheard(cmd, msg, gw, llm, settings, store, now)
     await gw.seen(msg.id)
-    reply = await _answer(cmd, msg, gw, llm, settings, store, now)
+    if cmd.kind == "question" and not audience.is_small_talk(cmd.text):
+        reply = await _wished(cmd, msg, gw, llm, settings, store, now)
+    else:
+        reply = await _answer(cmd, msg, gw, llm, settings, store, now)
     if reply and cmd.kind == "question":
-        # Only questions are kept, for follow-ups; commands need no context.
+        # For follow-ups; short commands need no context.
         remember(store, msg, reply, now)
     if any(f.calendar for f in msg.files):  # a command with a calendar file attached: do both
         reply = f"{reply}\n\n{await dates.offer(msg, gw, settings, store, now)}"
     return reply
+
+
+async def _wished(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
+                  store: Store, now: datetime) -> str | None:
+    """Something said to the brain that is no short command: a question, requests, or both."""
+    earlier = [t["text"] for t in recent(store, msg, now) if t["who"] == msg.sender]
+    where = await wishes.situation(msg, earlier, gw, settings, store, now)
+    try:
+        got = await understand(cmd.text, where, llm)
+    except LlmError:  # what the model wrote can hold family data, so it isn't logged
+        log.warning("message %s: the model gave no usable answer to what is wanted", msg.id)
+        return wishes.NOT_UNDERSTOOD
+
+    async def run(kind: str, text: str) -> str | None:
+        return await _answer(Command(kind, text), msg, gw, llm, settings, store, now)
+
+    out = await wishes.carry_out(got, cmd.text, where, msg, run, gw, llm, settings, store, now)
+    parts = list(out.done)
+    if out.answer:
+        try:
+            parts.append(await _answer(cmd, msg, gw, llm, settings, store, now,
+                                       already="\n".join(filter(None, [*out.done, out.question])),
+                                       new_features="new_features" in got.about) or "")
+        except Exception as exc:
+            if not parts and not out.question:
+                raise
+            log.warning("message %s, the question in it: %s", msg.id, type(exc).__name__)
+            parts.append("I could not answer your question just now. Please ask it again.")
+    return "\n\n".join(p for p in [*parts, out.question] if p)
 
 
 def _answered_change(cmd: Command | None, msg: InboundMessage, store: Store, now: datetime
@@ -377,11 +415,15 @@ def _answered_change(cmd: Command | None, msg: InboundMessage, store: Store, now
     if cmd is None and (msg.to_members or not audience.answers_all(store)):
         return None  # that may be for someone else
     word = (cmd.text if cmd else msg.text).lower().strip().rstrip("!. ")
-    if word not in dates.YES | dates.NO or not (asked := changes.asked(store, msg, now)):
+    word = " ".join(word.replace(",", " ").split())
+    yes, no = dates.YES, dates.NO
+    if cmd is not None:
+        yes, no = yes | changes.YES, no | changes.NO
+    if word not in yes | no or not (asked := changes.asked(store, msg, now)):
         return None
     newer = [o.t for o in dates.offers(store, msg, now)] + [
         p.t for p in papers.pending(store, msg, now)]
-    return None if any(t > asked.t for t in newer) else (word in dates.YES, asked)
+    return None if any(t > asked.t for t in newer) else (word in yes, asked)
 
 
 def _whole_set(text: str) -> papers.Choice | None:
@@ -486,16 +528,6 @@ def _cut(text: str, limit: int) -> str:
             '"note: …" keeps a long text whole.')
 
 
-def _note_lines(text: str) -> str:
-    """The note with its line breaks, indented so all of it belongs to one list entry."""
-    rows: list[str] = []
-    for row in (" ".join(ln.split()) for ln in text.strip().splitlines()):
-        if row or rows[-1]:
-            rows.append(row)
-    # Two spaces at the end of a line are a line break in Markdown.
-    return "  \n".join(f"  {row}" if i and row else row for i, row in enumerate(rows))
-
-
 def _recent_notes(page: str) -> str:
     """The last notes for a question, long ones shortened."""
     entries: list[str] = []
@@ -514,7 +546,9 @@ SAVING = {"note", "learn", "todo", "remind", "cancel", "savedates", "adddates", 
 
 async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
                   settings: Settings, store: Store, now: datetime,
-                  overheard: bool = False) -> str | None:
+                  overheard: bool = False, already: str = "", new_features: bool = False
+                  ) -> str | None:
+    """`already`: what the reply says before this answer. `new_features`: it is about those."""
     if cmd.kind in SAVING:
         changes.forget(store, msg)
     if cmd.kind == "help":
@@ -523,7 +557,7 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
     if cmd.kind in {"answerall", "answernamed"}:
         if not msg.in_group:
             return "Please write that in the family group, so everyone knows."
-        audience.set_answers_all(store, cmd.kind == "answerall")
+        changes.switch(cmd.kind == "answerall", msg, store, now)
         if cmd.kind == "answerall":
             return ("OK, I now answer here without my name, except when you write to each other. "
                     "\"answer by name\" (\"antworte nur mit Namen\") stops that.")
@@ -532,12 +566,10 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
                 "it back.")
     if cmd.kind == "changelog":
         return changelog.listing(everything=bool(cmd.text))
-    if cmd.kind == "whichchanges":
-        return changelog.WHICH_CHANGES
     if cmd.kind == "note":
-        note = people.to_wiki(_note_lines(cmd.text), settings.people)
-        line = f"- {now:%Y-%m-%d %H:%M} · {msg.sender}: {note}"
-        await gw.wiki_append(settings.notes_page, line, f"Note from {msg.sender}")
+        await changes.add(settings.notes_page,
+                          wishes.note_line(cmd.text, msg.sender, settings, now),
+                          f"Note from {msg.sender}", msg, gw, store, now)
         done = f"Noted in {settings.notes_page.removesuffix('.md')}."
         if msg.truncated:
             done += " Your message is very long; I only got the first part, so the end is missing."
@@ -550,20 +582,18 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
                 done += f" It looks like a list of dates, so I read those too.\n\n{shown}"
         return done
     if cmd.kind == "learn":
-        fact = people.to_wiki(todo_mod.one_line(cmd.text, FACT_CHARS), settings.people)
         page = settings.conventions_page
         if await gw.wiki_page(page) is None:
             await gw.wiki_write(page, conventions.header(settings.name),
                                 "Start the conventions page")
-        await gw.wiki_append(page, f"- {fact} ({msg.sender}, {now:%Y-%m-%d})",
-                             f"Learned from {msg.sender}")
+        await changes.add(page, wishes.fact_line(cmd.text, msg.sender, settings, now),
+                          f"Learned from {msg.sender}", msg, gw, store, now)
         return (f"Got it, noted in {page.removesuffix('.md')}. "
                 "You can change or remove it there." + _cut(cmd.text, FACT_CHARS))
     if cmd.kind == "todo":
         page = settings.todo_pages[0]
-        item = people.to_wiki(todo_mod.one_line(cmd.text, TODO_CHARS), settings.people)
-        await gw.wiki_append(page, f"- [ ] {item}",
-                             f"Todo from {msg.sender}")
+        await changes.add(page, wishes.todo_line(cmd.text, settings), f"Todo from {msg.sender}",
+                          msg, gw, store, now)
         return f"Added to {page.removesuffix('.md')}." + _cut(cmd.text, TODO_CHARS)
     if cmd.kind in {"todos", "mytodos"}:
         open_todos = await _open_todos(gw, settings)
@@ -581,10 +611,10 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
         return title + "\n" + "\n".join(lines)
     if cmd.kind in {"remind", "reminders", "cancel"}:
         if cmd.kind == "remind":
-            return await reminders.create(cmd.text, msg.sender, gw, llm, settings)
+            return await reminders.create(cmd.text, msg, gw, llm, settings, store)
         if cmd.kind == "reminders":
             return await reminders.upcoming(gw, settings, store)
-        return await reminders.cancel(int(cmd.text), gw, store)
+        return await reminders.cancel(int(cmd.text), msg, gw, store, now)
     # Birthdays from someone's own contacts are only for their private chat.
     to = None if msg.in_group else (msg.sender_id or None)
     if cmd.kind == "birthdays":
@@ -605,7 +635,7 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
     if cmd.kind == "discarddates":
         return dates.discard(msg, store, now)
     if cmd.kind == "forgetdates":
-        return await dates.forget(cmd.text, msg, gw, settings, now.date())
+        return await dates.forget(cmd.text, msg, gw, settings, store, now)
     if cmd.kind == "dates":
         return await dates.listing(gw, settings, now.date())
     if cmd.kind == "brief":
@@ -657,7 +687,7 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
         context += ("\n\nBirthdays from the contacts (dates and ages are already worked out):\n"
                     + "\n".join(f"- {line}" for line in known))
     context += await shopping.for_question(gw, cmd.text, asked)
-    context += changelog.for_question(cmd.text)
+    context += changelog.for_question(cmd.text, new_features)
     asked_before = " ".join(t["text"] for t in history if t["who"] != "you")
     saved_terms = wikisearch.terms(cmd.text) + wikisearch.terms(asked_before)
     if saved := dates.for_question(facts.date_sets, saved_terms, now.date()):
@@ -674,7 +704,11 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
         context += f"\n\nPage {label} (as asked for):\n{text}"
     where = ("one family member in a private Signal chat" if not msg.in_group
              else "in the family's Signal group")
-    system = QUESTION_SYSTEM.format(name=settings.name, where=where, abilities=ABILITIES)
+    system = QUESTION_SYSTEM.format(name=settings.name, where=where,
+                                    abilities=ABILITIES.format(name=settings.name))
+    if already:
+        system += ALREADY
+        context += f"\n\nAlready dealt with, and shown above your answer:\n{already}"
     return await llm.text(system + (OVERHEARD_RULES if overheard else ""),
                           f"{earlier(history)}Current facts:\n{context}\n\n"
                           f"Question from {msg.sender}: {cmd.text}",

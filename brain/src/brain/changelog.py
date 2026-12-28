@@ -14,45 +14,15 @@ LISTED = 8
 MAX_REPLY = 3800  # one Signal message holds 4000 characters
 MAX_IN_PROMPT = 40
 
-_NEW = r"(?:new|newest|latest)"
 _FEATURES = r"(?:features?|functions?|abilities|skills)"
 _NEUE = r"neue[nrs]?"
 _FUNKTIONEN = r"(?:funktion(?:en)?|features?|fähigkeiten)"
-_RECENTLY = r"(?:\s+(?:recently|lately|in letzter zeit))?"
 _END = r"[\s?!.]*"
 
 # The list without being spoken to: only words nobody uses for anything else.
 COMMAND = re.compile(r"(?:change ?log|änderungsprotokoll)(?P<all>\s+(?:all|alle))?" + _END,
                      re.IGNORECASE)
-# Whole messages, said to the brain, that clearly ask about the brain itself.
-ASKS_FOR_LIST = re.compile(
-    r"(?:(?:please )?(?:show(?: me| us)?|what(?:['’]?s| is) in) (?:the|your) change ?log"
-    r"|(?:zeig(?:e)?(?: mir| uns)?|was steht in) (?:das|dein|deinem) "
-    r"(?:änderungsprotokoll|change ?log)"
-    rf"|(?:what are |show(?: me| us)? )?your {_NEW} {_FEATURES}"
-    rf"|(?:what|which|any|do you have(?: any)?) new {_FEATURES}(?: do you have| have you got)?"
-    r"|what(?:['’]?s| is| has| have)? (?:new|changed) (?:with|in|about) you"
-    r"|(?:what(?:['’]?s| is| has)? (?:new|changed)|what changed) (?:in|with|since) "
-    r"your (?:last|latest|new) (?:update|version)"
-    r"|how have you changed|what new things can you do"
-    r"|what can you do now(?: that)? you (?:couldn['’]?t|could not)(?: do)?(?: before)?"
-    rf"|(?:was sind |zeig(?:e)?(?: mir| uns)? )?deine {_NEUE} {_FUNKTIONEN}"
-    rf"|(?:was für|welche|hast du) {_NEUE} {_FUNKTIONEN}(?: hast du| gibt es bei dir)?"
-    r"|was (?:ist|gibt(?: es|['’]?s)) neue?s? (?:bei|an) dir"
-    r"|was hat sich (?:bei|an) dir (?:geändert|verändert)"
-    r"|was kannst du (?:jetzt )?neues"
-    r"|was kannst du jetzt,? was du (?:vorher|früher) (?:noch )?nicht konntest)"
-    + _RECENTLY + _END, re.IGNORECASE)
-# Whole messages that could mean the brain, but just as well notes, todos or the calendar.
-VAGUE = re.compile(
-    r"(?:what(?:['’]?s| is| has| have)? (?:new|changed)"
-    r"|was(?: ist|['’]?s)? neu|was gibt(?: es|['’]?s)? neues"
-    r"|was hat sich (?:geändert|verändert))" + _RECENTLY + _END, re.IGNORECASE)
-WHICH_CHANGES = ("Do you mean what's new in me? Write \"changelog\" for my new features.\n"
-                 "I don't track what changed in the calendar, todos, notes or wikis, but you can "
-                 "ask me what is in them now.")
-
-# Longer questions about the brain's own changes ("do your new features include birthdays?").
+# Questions about the brain's own changes ("do your new features include birthdays?").
 ABOUT_BRAIN = re.compile(
     rf"\bchange ?log|\bänderungsprotokoll|\bnew {_FEATURES}\b|\b{_NEUE} {_FUNKTIONEN}\b"
     r"|\b(?:new|changed) (?:with|in|about) you\b|\bneu (?:bei|an) dir\b"
@@ -104,9 +74,10 @@ def listing(everything: bool = False) -> str:
     return reply
 
 
-def for_question(asked: str) -> str:
-    """What the question prompt says about changes; nothing if the question isn't about any."""
-    if not (ASKS_FOR_LIST.fullmatch(asked) or ABOUT_BRAIN.search(asked)):
+def for_question(asked: str, about: bool = False) -> str:
+    """What the question prompt says about changes; nothing if the question isn't about any.
+    `about`: the model found that it is about the brain's own changes."""
+    if not (about or ABOUT_BRAIN.search(asked)):
         if not ABOUT_CHANGE.search(asked):
             return ""
         return ("\n\nChanges: you have no history of what changed in the calendar, todos, notes or "

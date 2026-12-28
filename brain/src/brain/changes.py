@@ -1,4 +1,4 @@
-"""Changes to the brain's own wiki pages that a family member sees first, and undoing them.
+"""Changes to the brain's own wiki pages: showing them first where needed, and undoing them.
 
 A change is worked out completely before anyone is asked: the text of every page before and after.
 Only that is written after a yes, and only to pages that still are as they were. The pages from
@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from homebrain_contracts import InboundMessage
 from pydantic import BaseModel
 
+from . import audience
 from .gateway_client import Gateway, PageChanged
 from .store import Store
 
@@ -22,6 +23,13 @@ UNDO_MINUTES = 30
 
 UNDO = {"undo", "undo that", "undo it", "rückgängig", "rückgängig machen",
         "mach das rückgängig"}
+# Said to the brain, these are a yes or no to "Shall I?" too, besides dates.YES and dates.NO.
+YES = {"ja gerne", "gerne", "ja klar", "klar", "ja mach das", "mach das", "mach", "ja genau",
+       "genau", "sure", "yes sure", "yes do it", "do it", "yes do", "go ahead", "yes go ahead",
+       "please do", "yep", "yeah"}
+NO = {"no don't", "don't", "don’t", "no don’t", "lieber nicht", "nein lieber nicht", "doch nicht",
+      "nicht", "nope", "nö", "stop", "cancel", "abbrechen"}
+SHALL_I = 'Shall I? Answer "yes" or "no".'
 CHANGED = ("Someone has edited {page} in the meantime, so I changed nothing. Please ask me "
            "again.")
 
@@ -43,6 +51,21 @@ class Change(BaseModel):
     # For the wiki's history, and for the family once it is done.
     message: str
     done: str
+    # Not on a page: whether to answer everything in the group.
+    answer_all: bool | None = None
+
+
+def quote(text: str, limit: int = 300) -> str:
+    """The family's text as the brain shows it back, long ones with only start and end."""
+    if len(text) > limit:
+        text = f"{text[:limit - 100].rstrip()} … {text[-100:].lstrip()}"
+    return f"“{text}”"
+
+
+def with_line(before: str, line: str) -> str:
+    """The page once this line is added at its end, as the gateway adds it."""
+    gap = "" if not before or before.endswith("\n") else "\n"
+    return f"{before}{gap}{line.rstrip()}\n"
 
 
 def _chat(msg: InboundMessage) -> str:
@@ -74,6 +97,38 @@ def record(store: Store, msg: InboundMessage, pages: Sequence[Page], now: dateti
     store.set(DONE_PREFIX + _chat(msg), change.model_dump_json())
 
 
+def last(store: Store, msg: InboundMessage, now: datetime) -> list[Page]:
+    """The pages that "undo" would put back now."""
+    change = _get(store, DONE_PREFIX + _chat(msg), now, UNDO_MINUTES)
+    return change.pages if change else []
+
+
+def joined(pages: Sequence[Page]) -> list[Page]:
+    """Two changes to the same page are one."""
+    out: dict[str, Page] = {}
+    for p in pages:
+        before = out[p.page].before if p.page in out else p.before
+        out[p.page] = Page(page=p.page, before=before, after=p.after)
+    return list(out.values())
+
+
+async def add(page: str, line: str, message: str, msg: InboundMessage, gw: Gateway, store: Store,
+              now: datetime) -> None:
+    """Add a line at the end of a page. If someone else edits it at the same moment, their edit is
+    safe: "undo" only works while the page is exactly as it is expected here."""
+    before = await gw.wiki_page(page) or ""
+    await gw.wiki_append(page, line, message)
+    record(store, msg, [Page(page=page, before=before, after=with_line(before, line))], now)
+
+
+def switch(on: bool, msg: InboundMessage, store: Store, now: datetime) -> None:
+    """Answer everything in the group, or only by name."""
+    was = audience.answers_all(store)
+    audience.set_answers_all(store, on)
+    store.set(DONE_PREFIX + _chat(msg), Change(
+        t=now.timestamp(), pages=[], message="", done="", answer_all=was).model_dump_json())
+
+
 def forget(store: Store, msg: InboundMessage) -> None:
     """Something else was saved since, which "undo" can't take back. It must not undo an older
     change instead."""
@@ -83,9 +138,19 @@ def forget(store: Store, msg: InboundMessage) -> None:
 async def carry_out(change: Change, msg: InboundMessage, gw: Gateway, store: Store,
                     now: datetime) -> str:
     drop(store, msg)
+    if change.answer_all is not None:
+        switch(change.answer_all, msg, store, now)
+        return change.done
     written: list[Page] = []
     for p in change.pages:
         try:
+            if not p.before:  # there was no such page
+                if (await gw.wiki_page(p.page) or "").strip():
+                    raise PageChanged(p.page)
+                await gw.wiki_write(p.page, p.after, change.message)
+                written.append(p)
+                record(store, msg, written, now)
+                continue
             await gw.wiki_write(p.page, p.after, change.message, replaces=p.before)
         except Exception as exc:
             if not written:
@@ -103,9 +168,14 @@ async def carry_out(change: Change, msg: InboundMessage, gw: Gateway, store: Sto
 async def undo(msg: InboundMessage, gw: Gateway, store: Store, now: datetime) -> str:
     change = _get(store, DONE_PREFIX + _chat(msg), now, UNDO_MINUTES)
     if not change:
-        return ("I have nothing to undo. I can take back only my last change to saved dates "
-                f"or todos, for "
-                f"{UNDO_MINUTES} minutes. Older versions are in the wiki page's history.")
+        return ("I have nothing to undo. I can take back only the last thing I saved or changed "
+                f"for you in this chat, for {UNDO_MINUTES} minutes. Older versions are in the "
+                "wiki page's history.")
+    if change.answer_all is not None:
+        audience.set_answers_all(store, change.answer_all)
+        forget(store, msg)
+        return ("Undone. I answer everything in the group again." if change.answer_all else
+                "Undone. In the group, I answer only when you speak to me again.")
     # Look at all of them first, so it is all or nothing if someone edited one.
     for p in change.pages:
         if await gw.wiki_page(p.page) != p.after:

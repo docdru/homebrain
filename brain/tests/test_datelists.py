@@ -284,4 +284,4 @@ async def test_too_long_for_a_todo_is_said(fake, say):
 async def test_answers_never_say_that_saving_is_impossible(fake, say):
     await say("can you save something for me?")
     system = fake.llm_calls[0]["messages"][0]["content"]
-    assert "never say you are unable" in system and "make a dates file" in system
+    assert "don't say that you are unable" in system and "never says that it did" in system

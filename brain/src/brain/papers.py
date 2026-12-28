@@ -855,7 +855,7 @@ async def save(c: Choice, msg: InboundMessage, gw: Gateway, settings: Settings, 
     out = f"Saved {' and '.join(done + where)}." if done or where else ""
     pages = [c for c in changed if c]
     if pages and len(pages) == len(changed):  # all of it can be taken back
-        changes.record(store, msg, dates.joined(pages), now)
+        changes.record(store, msg, changes.joined(pages), now)
         out += ' "undo" takes it back.'
     if ideas := sum(c.want and i.optional and i.n in c.only for i in items):
         out += (" The optional one is" if ideas == 1 else " The optional ones are") + (

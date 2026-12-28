@@ -43,9 +43,11 @@ from pydantic import BaseModel
 from . import changes, people
 from . import todos as todo_mod
 from .gateway_client import FileUnreadable, Gateway
+from .llm import Llm
 from .reminders import CATCH_UP
 from .settings import Settings
 from .store import Store
+from .understand import which
 
 log = logging.getLogger(__name__)
 
@@ -481,12 +483,20 @@ async def merge(sets_said: str, msg: InboundMessage, gw: Gateway, settings: Sett
                         if a or b), None)
         return (f'I have no saved dates called "{missing}". ' if missing else
                 "I don't know these sets. ") + _known(sets)
-    source, target = pair
+    text, change = merging(*pair, msg, now)
+    if change:
+        changes.ask(store, msg, change)
+    return text
+
+
+def merging(source: DateSet, target: DateSet, msg: InboundMessage, now: datetime
+            ) -> tuple[str, changes.Change | None]:
+    """What to say, and the change to ask about if there is one."""
     if source.page == target.page:
-        return "That is the same set twice."
+        return "That is the same set twice.", None
     if reserved(source.name):
         return (f"{source.name} has dates from many documents, so I can't empty it. I can merge "
-                "another set into it.")
+                "another set into it."), None
     # What was optional because of its page stays optional.
     ideas = source.quiet and not target.quiet
     moved = [replace(d, sign=d.sign or IDEA) if ideas else d for d in source.dates]
@@ -499,10 +509,10 @@ async def merge(sets_said: str, msg: InboundMessage, gw: Gateway, settings: Sett
              changes.Page(page=source.page, before=source.text,
                           after=f"{emptied.rstrip()}\n\n{note}\n")]
     total = len(target.dates) + len(added.new)
-    changes.ask(store, msg, changes.Change(
+    change = changes.Change(
         t=now.timestamp(), pages=pages, message=f"Merge dates: {source.name} into {target.name}",
         done=f'Done. {target.where} now has {count(total)}, and {source.name} is empty. "undo" '
-             f"takes it back for {changes.UNDO_MINUTES} minutes."))
+             f"takes it back for {changes.UNDO_MINUTES} minutes.")
     out = [f"{target.name} has {count(len(target.dates))}, {source.name} has "
            f"{count(len(source.dates))}."
            + (f" {added.known} {'is' if added.known == 1 else 'are'} the same in both."
@@ -517,8 +527,23 @@ async def merge(sets_said: str, msg: InboundMessage, gw: Gateway, settings: Sett
     elif target.quiet and not source.quiet:
         out.append(f"The brief leaves out the dates in {target.name}, so that changes for the "
                    f"ones from {source.name}.")
-    out.append('Shall I? Answer "yes" or "no".')
-    return "\n".join(out)
+    out.append(changes.SHALL_I)
+    return "\n".join(out), change
+
+
+async def merging_said(words: str, offered: bool, msg: InboundMessage, gw: Gateway, llm: Llm,
+                       settings: Settings, now: datetime) -> tuple[str, changes.Change | None]:
+    """A merge in free wording. The first set they name goes into the second."""
+    sets = [s for s in await load(gw, settings) if s.dates]
+    found = [sets[n - 1] for n in await which(words, [s.name for s in sets], llm)] if sets else []
+    if len(found) == 2:
+        return merging(found[0], found[1], msg, now)
+    if len(found) == 1 and offered:
+        return (f'To put the dates I showed you into {found[0].name}, write "add dates to '
+                f'{found[0].name}".'), None
+    if len(found) == 1:
+        return f"Which set should I merge with {found[0].name}? {_known(sets)}", None
+    return f"Which two sets do you mean? {_known(sets)}", None
 
 
 # --- sharing a file -----------------------------------------------------------------------
@@ -738,18 +763,9 @@ async def save(name: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
         else:
             done.append(f"Saved {count(len(lines))} in {where}.")
     if len(changed) == len(done):  # all of it can be taken back
-        changes.record(store, msg, joined(changed), now)
+        changes.record(store, msg, changes.joined(changed), now)
         return "\n".join(done) + '\n"undo" takes it back, "dates" lists what I have.'
     return "\n".join(done) + '\n"dates" lists what I have.'
-
-
-def joined(pages: list[changes.Page]) -> list[changes.Page]:
-    """Two sets saved to the same page are one change."""
-    out: dict[str, changes.Page] = {}
-    for p in pages:
-        before = out[p.page].before if p.page in out else p.before
-        out[p.page] = changes.Page(page=p.page, before=before, after=p.after)
-    return list(out.values())
 
 
 def evening_before(day: date, now: datetime) -> tuple[datetime, ...]:
@@ -835,21 +851,47 @@ async def listing(gw: Gateway, settings: Settings, today: date) -> str:
                       "puts two together."])
 
 
-async def forget(name: str, msg: InboundMessage, gw: Gateway, settings: Settings,
-                 today: date) -> str:
+async def forget(name: str, msg: InboundMessage, gw: Gateway, settings: Settings, store: Store,
+                 now: datetime) -> str:
     found = _find([s for s in await load(gw, settings) if s.dates], _slug(name))
     if not found:
         return f'I have no saved dates called "{name}". "dates" lists them.'
     if reserved(found.name):
-        return (f"{found.page.removesuffix('.md')} has dates from many documents. Please delete "
-                "the lines you don't want there.")
+        return _many(found)
+    page = _emptied(found, msg, now.date())
+    await gw.wiki_write(page.page, page.after, f"Remove dates: {found.name}", replaces=page.before)
+    changes.record(store, msg, [page], now)
+    return f'Removed {count(len(found.dates))} from {found.where}. "undo" brings them back.'
+
+
+async def removing_said(words: str, msg: InboundMessage, gw: Gateway, llm: Llm,
+                        settings: Settings, now: datetime) -> tuple[str, changes.Change | None]:
+    """Removing whole sets in free wording: what to say, and the change to ask about."""
+    sets = [s for s in await load(gw, settings) if s.dates]
+    found = [sets[n - 1] for n in dict.fromkeys(await which(words, [s.name for s in sets], llm))
+             ] if sets else []
+    if not found:
+        return f"Which set of dates do you mean? {_known(sets)}", None
+    if many := next((s for s in found if reserved(s.name)), None):
+        return _many(many), None
+    what = " and ".join(f"{s.name} ({count(len(s.dates))})" for s in found)
+    return f"I would remove {what}. {changes.SHALL_I}", changes.Change(
+        t=now.timestamp(), pages=[_emptied(s, msg, now.date()) for s in found],
+        message=f"Remove dates: {', '.join(s.name for s in found)}"[:100],
+        done=f'Removed {what}. "undo" brings them back.')
+
+
+def _many(found: DateSet) -> str:
+    return (f"{found.where} has dates from many documents. Please delete the lines you don't "
+            "want there.")
+
+
+def _emptied(found: DateSet, msg: InboundMessage, today: date) -> changes.Page:
     source = json.dumps(found.source or found.name, ensure_ascii=False)
-    await gw.wiki_write(found.page,
-                        f"---\ntype: dates\nsource: {source}\n---\n\n# {found.name}\n\n"
-                        f"{todo_mod.one_line(msg.sender, 40)} removed these dates on "
-                        f"{today.isoformat()}. They are still in this page's history.\n",
-                        f"Remove dates: {found.name}")
-    return f"Removed {count(len(found.dates))} from {found.page.removesuffix('.md')}."
+    return changes.Page(page=found.page, before=found.text, after=(
+        f"---\ntype: dates\nsource: {source}\n---\n\n# {found.name}\n\n"
+        f"{todo_mod.one_line(msg.sender, 40)} removed these dates on "
+        f"{today.isoformat()}. They are still in this page's history.\n"))
 
 
 # --- deadlines the family wants ------------------------------------------------------------
