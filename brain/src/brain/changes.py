@@ -53,6 +53,8 @@ class Change(BaseModel):
     done: str
     # Not on a page: whether to answer everything in the group.
     answer_all: bool | None = None
+    # When something else from the same message was saved at once. "undo" then takes back both.
+    follows: float | None = None
 
 
 def quote(text: str, limit: int = 300) -> str:
@@ -62,10 +64,37 @@ def quote(text: str, limit: int = 300) -> str:
     return f"“{text}”"
 
 
+# One Signal message holds 4000 characters, and logins still become full names.
+MAX_REPLY = 3600
+
+
+def fit(parts: Sequence[str]) -> str:
+    """One message out of these. What was done is written by now, so a reply that is too long must
+    not fail: the longest parts lose lines from their middle, and keep how they start and end."""
+    rows = [p.split("\n") for p in parts if p]
+    cut = "… (too long for one message)"
+
+    def size(part: list[str]) -> int:
+        return sum(len(r) + 1 for r in part) + 1
+
+    while sum(map(size, rows)) > MAX_REPLY:
+        longest = max(rows, key=size)
+        if len(longest) > 3:
+            at = len(longest) - 2
+            if longest[at] == cut:
+                del longest[at - 1]
+            else:
+                longest[at] = cut
+        else:
+            i = max(range(len(longest)), key=lambda i: len(longest[i]))
+            longest[i] = longest[i][:len(longest[i]) * 2 // 3] + " …"
+    return "\n\n".join("\n".join(part) for part in rows)
+
+
 def with_line(before: str, line: str) -> str:
     """The page once this line is added at its end, as the gateway adds it."""
     gap = "" if not before or before.endswith("\n") else "\n"
-    return f"{before}{gap}{line.rstrip()}\n"
+    return f"{before}{gap}{line.rstrip(chr(10))}\n"
 
 
 def _chat(msg: InboundMessage) -> str:
@@ -79,7 +108,10 @@ def _get(store: Store, key: str, now: datetime, minutes: int) -> Change | None:
     return change if change and now.timestamp() - change.t <= minutes * 60 else None
 
 
-def ask(store: Store, msg: InboundMessage, change: Change) -> None:
+def ask(store: Store, msg: InboundMessage, change: Change, follows: bool = False) -> None:
+    """`follows`: something else from this message is saved already."""
+    if follows and (done := _done(store, msg)):
+        change = change.model_copy(update={"follows": done.t})
     store.set(ASKED_PREFIX + _chat(msg), change.model_dump_json())
 
 
@@ -91,9 +123,16 @@ def drop(store: Store, msg: InboundMessage) -> None:
     store.delete(ASKED_PREFIX + _chat(msg))
 
 
-def record(store: Store, msg: InboundMessage, pages: Sequence[Page], now: datetime) -> None:
-    """Remember what was just written, for "undo"."""
-    change = Change(t=now.timestamp(), pages=list(pages), message="", done="")
+def _done(store: Store, msg: InboundMessage) -> Change | None:
+    raw = store.get(DONE_PREFIX + _chat(msg))
+    return Change.model_validate_json(raw) if raw else None
+
+
+def record(store: Store, msg: InboundMessage, pages: Sequence[Page], now: datetime,
+           answer_all: bool | None = None) -> None:
+    """Remember what was just written, for "undo". `answer_all`: what that was before."""
+    change = Change(t=now.timestamp(), pages=list(pages), message="", done="",
+                    answer_all=answer_all)
     store.set(DONE_PREFIX + _chat(msg), change.model_dump_json())
 
 
@@ -104,11 +143,14 @@ def last(store: Store, msg: InboundMessage, now: datetime) -> list[Page]:
 
 
 def joined(pages: Sequence[Page]) -> list[Page]:
-    """Two changes to the same page are one."""
+    """Two changes to the same page are one, unless someone else edited it between them. Then only
+    the first stays: the page is no longer as that left it, so "undo" won't touch it."""
     out: dict[str, Page] = {}
     for p in pages:
-        before = out[p.page].before if p.page in out else p.before
-        out[p.page] = Page(page=p.page, before=before, after=p.after)
+        if not (first := out.get(p.page)):
+            out[p.page] = p
+        elif first.after == p.before:
+            out[p.page] = Page(page=p.page, before=first.before, after=p.after)
     return list(out.values())
 
 
@@ -121,12 +163,12 @@ async def add(page: str, line: str, message: str, msg: InboundMessage, gw: Gatew
     record(store, msg, [Page(page=page, before=before, after=with_line(before, line))], now)
 
 
-def switch(on: bool, msg: InboundMessage, store: Store, now: datetime) -> None:
+def switch(on: bool, msg: InboundMessage, store: Store, now: datetime,
+           earlier: Sequence[Page] = ()) -> None:
     """Answer everything in the group, or only by name."""
     was = audience.answers_all(store)
     audience.set_answers_all(store, on)
-    store.set(DONE_PREFIX + _chat(msg), Change(
-        t=now.timestamp(), pages=[], message="", done="", answer_all=was).model_dump_json())
+    record(store, msg, earlier, now, answer_all=was)
 
 
 def forget(store: Store, msg: InboundMessage) -> None:
@@ -138,8 +180,10 @@ def forget(store: Store, msg: InboundMessage) -> None:
 async def carry_out(change: Change, msg: InboundMessage, gw: Gateway, store: Store,
                     now: datetime) -> str:
     drop(store, msg)
+    done = _done(store, msg)
+    earlier = done.pages if done and change.follows == done.t else []
     if change.answer_all is not None:
-        switch(change.answer_all, msg, store, now)
+        switch(change.answer_all, msg, store, now, earlier)
         return change.done
     written: list[Page] = []
     for p in change.pages:
@@ -149,7 +193,7 @@ async def carry_out(change: Change, msg: InboundMessage, gw: Gateway, store: Sto
                     raise PageChanged(p.page)
                 await gw.wiki_write(p.page, p.after, change.message)
                 written.append(p)
-                record(store, msg, written, now)
+                record(store, msg, joined([*earlier, *written]), now)
                 continue
             await gw.wiki_write(p.page, p.after, change.message, replaces=p.before)
         except Exception as exc:
@@ -161,7 +205,7 @@ async def carry_out(change: Change, msg: InboundMessage, gw: Gateway, store: Sto
                     f"changed, but I could not change {p.name}. Nothing is lost, but some "
                     'entries may be there twice. "undo" takes it back.')
         written.append(p)
-        record(store, msg, written, now)
+        record(store, msg, joined([*earlier, *written]), now)
     return change.done
 
 
@@ -171,11 +215,6 @@ async def undo(msg: InboundMessage, gw: Gateway, store: Store, now: datetime) ->
         return ("I have nothing to undo. I can take back only the last thing I saved or changed "
                 f"for you in this chat, for {UNDO_MINUTES} minutes. Older versions are in the "
                 "wiki page's history.")
-    if change.answer_all is not None:
-        audience.set_answers_all(store, change.answer_all)
-        forget(store, msg)
-        return ("Undone. I answer everything in the group again." if change.answer_all else
-                "Undone. In the group, I answer only when you speak to me again.")
     # Look at all of them first, so it is all or nothing if someone edited one.
     for p in change.pages:
         if await gw.wiki_page(p.page) != p.after:
@@ -191,11 +230,16 @@ async def undo(msg: InboundMessage, gw: Gateway, store: Store, now: datetime) ->
             return (f"Someone is editing {p.name} right now, so I stopped. Please check it in "
                     "the wiki.")
         left.pop()
-        if left:
-            record(store, msg, left, now)
-        else:
-            forget(store, msg)
-    return f"Undone. {' and '.join(p.name for p in change.pages)} is as it was before."
+        record(store, msg, left, now, change.answer_all)
+    forget(store, msg)
+    out = ["Undone."]
+    if change.pages:
+        out.append(f"{' and '.join(p.name for p in change.pages)} is as it was before.")
+    if change.answer_all is not None:
+        audience.set_answers_all(store, change.answer_all)
+        out.append("I answer everything in the group again." if change.answer_all else
+                   "In the group, I answer only when you speak to me again.")
+    return " ".join(out)
 
 
 def prune(store: Store, now: datetime) -> None:

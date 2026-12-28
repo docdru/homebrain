@@ -1,7 +1,7 @@
 """Documents, answers to a list, and changes to saved entries in free wording."""
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from brain.dates import parse_page
@@ -9,7 +9,7 @@ from test_dates import TODAY, day, ics, msg, say  # noqa: F401 - say is a fixtur
 from test_papers import msg as doc
 from test_wishes import CONVENTIONS, INBOX, REMINDERS, TODOS, wants
 
-from brain import entries
+from brain import audience, changelog, changes, dates, entries
 
 SCHOOL, OPTIONAL = "Notes/Dates/School dates.md", "Notes/Dates/Optional.md"
 IMPORTANT = "Notes/Dates/Important.md"
@@ -339,3 +339,115 @@ async def test_a_friendly_yes_to_a_list(fake, say, shown):  # noqa: F811
     assert "todo list" not in (reply := await say(
         doc("ja gerne", group=True, id_=2, to_brain="reply")) or "")
     assert reply and fake.understood == []
+
+
+# --- found in review --------------------------------------------------------------------------
+
+
+async def test_undo_never_takes_back_an_edit_in_between(fake, say, monkeypatch):  # noqa: F811
+    fake.understood = [wants(("todo", "bread"), ("todo", "cheese"))]
+    add = changes.add
+
+    async def edited(page, line, *args):
+        if "cheese" in line:
+            fake.pages[page] += "- [ ] By hand\n"
+        await add(page, line, *args)
+    monkeypatch.setattr(changes, "add", edited)
+    await say("put bread on the list, and cheese")
+    now = fake.pages[TODOS]
+    assert "Someone has edited" in await say("undo")
+    assert fake.pages[TODOS] == now and "By hand" in now
+
+
+async def test_renaming_writes_over_nothing(fake, say):  # noqa: F811
+    target = "Notes/Dates/School 2027.md"
+    fake.pages[target] = "Ask the school for a new list.\n"
+    before = dict(fake.pages)
+
+    async def rename(n: int, title: str) -> str:
+        fake.understood = [wants(("rename_set", f"to {title}"))]
+        fake.llm_replies = [json.dumps({"op": "change", "numbers": [n], "title": title})]
+        return await say(f"rename that one to {title}")
+    assert "already, with other text" in await rename(2, "School 2027")
+    await say("yes")
+    assert fake.pages == before
+    # But a name that was given up can be used again.
+    del fake.pages[target]
+    await rename(2, "School 2027")
+    await say("yes")
+    assert "Shall I?" in await rename(2, "School dates")
+    await say("yes")
+    assert fake.pages[SCHOOL] == before[SCHOOL]
+
+
+async def test_notes_below_a_date_move_with_it(fake, say, change):  # noqa: F811
+    fake.pages[OPTIONAL] += "  Bring the form.\n  Ask Kim.\n"
+    fake.pages[IMPORTANT] = f"# Important\n\n- {day(1)}: First\n  Its note.\n- {day(40)}: Last\n"
+    before = dict(fake.pages)
+    await change("make the concert important", "concert", op="move", kind="important")
+    assert fake.pages[IMPORTANT].endswith(
+        f"  Its note.\n- {day(30)}: Spring concert\n  Bring the form.\n  Ask Kim.\n"
+        f"- {day(40)}: Last\n")
+    assert "Bring the form" not in fake.pages[OPTIONAL]
+    await say("undo")
+    assert fake.pages == before
+    assert "Bring the form." in await change("take the concert out", "concert", op="remove")
+
+
+async def test_a_yes_and_what_was_saved_before_it_are_one_undo(fake, say):  # noqa: F811
+    before = dict(fake.pages)
+    fake.understood = [wants(("fact", "Kim likes tea"), ("todo", "bread"))] * 2
+    text = "know that Kim likes tea, and put bread on the list"
+    await say(text)
+    await say("yes")
+    assert "Kim likes tea" in fake.pages[CONVENTIONS] and "bread" in fake.pages[TODOS]
+    await say("undo")
+    assert fake.pages == before
+    # Something else was saved in between: that is not part of it.
+    await say(text)
+    await say("note: later")
+    await say("yes")
+    await say("undo")
+    assert "later" in fake.pages[INBOX] and "bread" in fake.pages[TODOS]
+    assert fake.pages[CONVENTIONS] == before[CONVENTIONS]
+
+
+async def test_a_switch_and_a_todo_are_one_undo(fake, say, store):  # noqa: F811
+    before = dict(fake.pages)
+    fake.understood = [wants(("switch_answering", "answer everything"), ("todo", "bread"))]
+    fake.llm_replies = ['{"numbers": [1]}']
+    await say(msg("Brain, answer everything, and put bread on the list", group=True))
+    await say(msg("Brain, yes", group=True))
+    assert audience.answers_all(store)
+    await say(msg("Brain, undo", group=True))
+    assert not audience.answers_all(store) and fake.pages == before
+
+
+async def test_a_long_reply_fits_one_message(fake, say, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(changelog, "listing", lambda everything=False: "New:\n" + "• x\n" * 900)
+    fake.pages[TODOS] += "".join(f"- [ ] {'long ' * 40}{i}\n" for i in range(20))
+    fake.understood = [wants(("note", "the ladder"), ("show_new_features", ""),
+                             ("show_todos", ""))]
+    reply = await say("note the ladder, and show me what's new and the todos")
+    assert len(reply) <= 4000 and "Note: “the ladder”" in reply and "undo" in reply
+    assert "too long for one message" in reply and "Open todos:" in reply
+    assert len(changes.fit(["y" * 9000, "short", "Shall I?"])) <= 4000
+
+
+@pytest.mark.parametrize("numbers", [{}, {"numbers": [1, 2, 3]}])
+async def test_everything_important_wants_the_deadlines(fake, say, shown, numbers):  # noqa: F811
+    await reply_to(fake, say, "make everything important", kind="important", **numbers)
+    assert "Registration: ski week" in fake.pages[TODOS]
+    assert "Fair" in fake.pages[IMPORTANT]
+
+
+async def test_deadlines_of_a_set_when_all_is_important(fake, say, gw, settings,  # noqa: F811
+                                                        store):
+    now = datetime.now(settings.tz)
+    dates.set_offers(store, msg("x"), [dates.Offer(
+        t=now.timestamp(), file="your list", name="Club", source="Club",
+        lines=[f"- {day(7)}: ⏳ Registration", f"- {day(9)}: 💡 Fair"])])
+    await reply_to(fake, say, "all of it is important", kind="important")
+    page = fake.pages["Notes/Dates/Club.md"]
+    assert "☑ Registration" in page and f"- {day(9)}: Fair" in page
+    assert "Registration (Club)" in fake.pages[TODOS]

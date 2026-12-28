@@ -289,7 +289,7 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
         await gw.seen(msg.id)
         yes, asked = change
         if yes:
-            return await changes.carry_out(asked, msg, gw, store, now)
+            return changes.fit([await changes.carry_out(asked, msg, gw, store, now)])
         changes.drop(store, msg)
         return "OK, I changed nothing."
     if (cmd is None or cmd.kind == "question") and not msg.files and (
@@ -418,7 +418,7 @@ async def _wished(cmd: Command, shared: list[papers.Shared], msg: InboundMessage
                 raise
             log.warning("message %s, the question in it: %s", msg.id, type(exc).__name__)
             parts.append("I could not answer your question just now. Please ask it again.")
-    return "\n\n".join(p for p in [*parts, out.question] if p)
+    return changes.fit([*parts, out.question])
 
 
 def _answered_change(cmd: Command | None, msg: InboundMessage, store: Store, now: datetime

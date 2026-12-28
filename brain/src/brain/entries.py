@@ -25,6 +25,8 @@ from .understand import EntryChange, entry_change
 # The model picks from this many at most: those that share the most words with the message.
 MAX_ENTRIES = 40
 MAX_NOTES = 30
+# So all of them fit into the question.
+MAX_CHANGED = 12
 MAX_TEXT = 120
 # A date can still be corrected for a while after it has passed.
 PAST = timedelta(days=14)
@@ -98,6 +100,8 @@ async def load(gw: Gateway, settings: Settings, now: datetime) -> Book:
                 continue
             if there := same.get(dates.exactly(d)):
                 there.rows.append((s.page, i))
+                assert there.saved
+                there.saved = replace(there.saved, quiet=there.saved.quiet and s.quiet)
                 continue
             d = replace(d, quiet=s.quiet)
             words = "deadline frist" if d.sign in {dates.OPEN, dates.TAKEN} else ""
@@ -304,16 +308,18 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
     shown: list[str] = []
     notes: list[str] = []
     todos: list[str] = []
-    to_important: list[dates.Saved] = []
+    to_important: list[tuple[dates.Saved, list[str]]] = []
     for e in chosen:
         plain = e.text.split("\n")[0]
         if c.op == "remove":
             for page, i in e.rows:
                 if e.todo:
                     pages.of(page)[i] = f"{e.todo.line.replace('[ ]', '[x]', 1)} → cancelled"
+                    shown.append(f"• {plain}")
                 else:
-                    pages.remove(page, i)
-            shown.append(f"• {plain}")
+                    below = pages.remove(page, i)[1:]
+                    if page == e.rows[0][0]:
+                        shown += [f"• {plain}", *(f"  {b.strip()}" for b in below)]
             if e.saved and e.saved.sign == dates.TAKEN:
                 notes.append("It is on the todo list too, and stays there.")
         elif c.op == "done":
@@ -329,13 +335,14 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
             if new == d and not move:
                 notes.append(f"{show_date(d)} is like that already.")
                 continue
+            below: list[str] = []
             for page, i in e.rows:
                 if move:
-                    pages.remove(page, i)
+                    below += [b for b in pages.remove(page, i)[1:] if b not in below]
                 else:
                     pages.of(page)[i] = new.line
             if move:
-                to_important.append(new)
+                to_important.append((new, below))
             if new.sign == dates.TAKEN and d.sign != dates.TAKEN:
                 todos.append(dates.todo_line(new.title, new.day, new.at, d.group))
                 notes.append("It goes on the todo list. I post it a week before and the evening "
@@ -375,11 +382,29 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
         pages.rows[page] = list(text.split("\n"))
     out = pages.changed()
     if to_important:
-        out = changes.joined([dates.added_page(
-            dates.IMPORTANT, to_important, msg.sender,
+        target = dates.added_page(
+            dates.IMPORTANT, [d for d, _ in to_important], msg.sender,
             [dates.parse_page(s.page, pages.text(s.page)) for s in book.sets],
-            settings, now.date()), *out])
+            settings, now.date())
+        for d, below in to_important:
+            target.after = _with_notes(target.after, d, below)
+        out = changes.joined([*out, target])
+        # It is written first: until the end, a date is there twice rather than missing.
+        out.sort(key=lambda p: p.page != target.page)
     return shown, list(dict.fromkeys(notes)), out
+
+
+def _with_notes(text: str, d: dates.Saved, below: list[str]) -> str:
+    """The page with these indented lines below this date, unless they are there already."""
+    rows = text.split("\n")
+    same = dates.same_date(d)
+    at = next(i for i, row in enumerate(rows)
+              if (there := dates.parse_line(row, "")) and dates.same_date(there) == same)
+    end = at + 1
+    while end < len(rows) and rows[end].strip() and rows[end][0].isspace():
+        end += 1
+    rows[end:end] = [b for b in below if b not in rows[at + 1:end]]
+    return "\n".join(rows)
 
 
 NO_DONE = "Only todos and reminders can be ticked off."
@@ -398,6 +423,9 @@ async def change(words: str, msg: InboundMessage, gw: Gateway, llm: Llm, setting
     if c.op == "unclear":
         return WHICH, None, False
     chosen = [listed[n - 1] for n in dict.fromkeys(c.numbers)]
+    if len(chosen) > MAX_CHANGED:
+        return (f"That fits {len(chosen)} entries. Please name fewer at a time, at most "
+                f"{MAX_CHANGED}."), None, False
     if c.title and len(chosen) > 1:
         return "Please rename one at a time.", None, False
     try:

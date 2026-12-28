@@ -185,7 +185,7 @@ async def carry_out(got: Understood, text: str, where: Situation, msg: InboundMe
             log.warning("message %s, one of several requests: %s", msg.id, type(exc).__name__)
             shown, change = "The rest did not work. Please ask me for it again.", None
         if change:
-            changes.ask(store, msg, change)
+            changes.ask(store, msg, change, follows=bool(saved))
             out.question = shown
         else:
             out.done.append(shown)

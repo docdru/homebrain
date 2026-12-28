@@ -74,7 +74,7 @@ def _choice(r: ListReply, items: list[papers.Item]) -> papers.Choice:
     only = frozenset(r.numbers)
     # An open deadline that is important to them is one they want.
     want = r.kind == "want" or (r.kind == "important" and any(
-        i.deadline for i in items if i.n in only))
+        i.deadline for i in items if not only or i.n in only))
     move: dict[int | None, bool] = {}
     if r.kind in {"important", "optional"} and not want:
         move = dict.fromkeys(only or [None], r.kind == "optional")
@@ -100,8 +100,7 @@ async def _save_set(r: ListReply, name: str, msg: InboundMessage, gw: Gateway, s
                 continue
             if r.kind == "optional":
                 d = replace(d, sign=dates.IDEA)
-            elif d.sign == dates.OPEN and (r.kind == "want" or (
-                    r.kind == "important" and r.numbers)):
+            elif d.sign == dates.OPEN and r.kind in {"important", "want"}:
                 d = replace(d, sign=dates.TAKEN)
                 todos.append(dates.todo_line(d.title, d.day, d.at, name or o.name))
             elif r.kind in {"important", "want"} and d.sign != dates.TAKEN:

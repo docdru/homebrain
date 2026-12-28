@@ -788,7 +788,7 @@ def remind_at(day: date, now: datetime, settings: Settings, days_before: int | N
     return (when,) if when > now.replace(tzinfo=None) else ()
 
 
-def _same(d: Saved) -> tuple[date, date, time | None, str]:
+def same_date(d: Saved) -> tuple[date, date, time | None, str]:
     """What makes a date the same one, whatever is in the brackets after its title: a letter and a
     web page can both have it."""
     return d.day, d.last, d.at, re.sub(r"\s*\([^()]*\)$", "", d.title).casefold()
@@ -826,7 +826,7 @@ def added_page(name: str, new: list[Saved], sender: str, sets: list[DateSet], se
     existing = _find(sets, title, title)
     page = existing.page if existing else f"{settings.dates_prefix}{title}.md"
     if existing and existing.dates:
-        text = _adding(existing.text, new, exactly if own else _same, resign).text
+        text = _adding(existing.text, new, exactly if own else same_date, resign).text
         if not reserved(title) and DOCUMENTS not in existing.merged:
             # So that a calendar file with this name doesn't remove them again.
             text = _head(text, "merged", json.dumps([*existing.merged, DOCUMENTS],
@@ -901,6 +901,11 @@ async def removing_said(words: str, msg: InboundMessage, gw: Gateway, llm: Llm,
         done=f'Removed {what}. "undo" brings them back.')
 
 
+# What a set leaves behind under its old name, so that name can be used again.
+_RENAMED = re.compile(r"---\ntype: dates\n---\n\n# [^\n]*\n\n[^\n]* renamed this set to [^\n]* on "
+                      r"\d{4}-\d{2}-\d{2}\.\n*")
+
+
 async def renaming_said(words: str, msg: InboundMessage, gw: Gateway, llm: Llm,
                         settings: Settings, now: datetime) -> tuple[str, changes.Change | None]:
     """A new name for a set: its text moves to a new page, because pages can't be deleted."""
@@ -917,16 +922,19 @@ async def renaming_said(words: str, msg: InboundMessage, gw: Gateway, llm: Llm,
                 "documents, so that name can't change or be used."), None
     if name == old.name:
         return f"It is called {name} already.", None
-    there = _find(sets, name)
-    if there and there.dates and there.page != old.page:
+    there = _find([s for s in full if s.page != old.page], name)
+    if there:
         return (f'I already have a set called {there.name}. "merge dates {old.name} into '
                 f'{there.name}" puts them together.'), None
     page = f"{settings.dates_prefix}{name}.md"
     text = re.sub(rf"^# {re.escape(old.name)}[ \t]*$", lambda _: f"# {name}", old.text, count=1,
                   flags=re.MULTILINE)
+    before = await gw.wiki_page(page) or ""
+    if before.strip() and not _RENAMED.fullmatch(before):  # never write over what is there
+        return (f"There is a page {page.removesuffix('.md')} already, with other text on it. "
+                "Please choose another name."), None
     note = (f"---\ntype: dates\n---\n\n# {old.name}\n\n{todo_mod.one_line(msg.sender, 40)} renamed "
             f"this set to {name} on {now.date().isoformat()}.\n")
-    before = next((s.text for s in sets if s.page == page), "")
     return f"I would rename {old.name} to {name}. {changes.SHALL_I}", changes.Change(
         t=now.timestamp(), pages=[changes.Page(page=page, before=before, after=text),
                                   changes.Page(page=old.page, before=old.text, after=note)],
