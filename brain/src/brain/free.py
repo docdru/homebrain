@@ -50,18 +50,18 @@ def on(settings: Settings, msg: InboundMessage) -> bool:
     return settings.free_steps == "private" and not msg.in_group
 
 
-def _open(chat: list[dict[str, str]]) -> bool:
-    """Whether the last thing the brain said was a question."""
-    return bool(chat) and chat[-1]["who"] == "you" and chat[-1]["text"].rstrip().endswith("?")
+def _open(chat: list[dict]) -> bool:
+    """Whether the last thing the brain said was, or had, a question."""
+    return bool(chat) and bool(chat[-1].get("asks"))
 
 
-def waits(store: Store, settings: Settings, msg: InboundMessage, chat: list[dict[str, str]]
+def waits(store: Store, settings: Settings, msg: InboundMessage, chat: list[dict]
           ) -> bool:
     """Then "yes" or "ok" is an answer, not small talk."""
     return on(settings, msg) and _open(chat)
 
 
-def is_simple(got: Understood, text: str, where: Situation, chat: list[dict[str, str]]) -> bool:
+def is_simple(got: Understood, text: str, where: Situation, chat: list[dict]) -> bool:
     """Whether the quick step understood all of it, and today's code can do it at once. If in
     doubt it is not: the free steps are slower, but see the pages and the chat."""
     do = {a.do for a in got.actions}
@@ -90,7 +90,7 @@ def is_simple(got: Understood, text: str, where: Situation, chat: list[dict[str,
     return is_long(text) or around.total() <= MAX_AROUND
 
 
-async def work(text: str, got: Understood | None, chat: list[dict[str, str]], msg: InboundMessage,
+async def work(text: str, got: Understood | None, chat: list[dict], msg: InboundMessage,
                gw: Gateway, llm: Llm, settings: Settings, now: datetime
                ) -> assistant.Outcome | None:
     """None if the model gave nothing usable. Then today's code is left."""

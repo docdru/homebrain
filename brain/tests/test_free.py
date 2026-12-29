@@ -108,6 +108,28 @@ async def test_his_question_and_the_answer_to_it(fake, say):
     assert day(14) in fake.pages[SCHOOL]
 
 
+async def test_a_long_question_is_still_open(fake, say, store):
+    rows = "\n".join(f"• Number {i} {'long ' * 9}" for i in range(55))
+    long = f"Which of these?\n{rows}\nOr?"
+    assert 2500 < len(long) < changes.MAX_REPLY
+    fake.understood = [wants(("change_entry", "move it"))]
+    fake.llm_replies = [step("ask", say=long)]
+    assert await say("move it") == long
+    fake.understood = [wants()]
+    fake.llm_replies = [step("ask", say="And to when?")]
+    assert await say("ok") == "And to when?"
+    assert "Number 54" in prompts(fake)[-1] and "Or?" in prompts(fake)[-1]
+
+
+async def test_a_question_before_an_answer_is_still_open(fake, say):
+    fake.understood = [wants(("change_entry", "move the camp"), ("answer", "when is the concert"))]
+    fake.llm_replies = [step("ask", say="To which day?"), "On Monday."]
+    assert await say("move the camp, and when is the concert?") == "To which day?\n\nOn Monday."
+    fake.understood = [wants()]
+    fake.llm_replies = [step("ask", say="Really?")]
+    assert await say("ok") == "Really?"
+
+
 async def test_a_new_question_replaces_the_old_one(fake, say):
     before = dict(fake.pages)
     fake.understood = [wants(("change_entry", "x")), wants(("change_entry", "y"))]
@@ -184,13 +206,13 @@ async def test_only_in_private_chats_and_only_if_switched_on(fake, say, gw, llm,
 async def test_long_replies_are_kept_whole_for_the_free_steps_only(on, store):
     from datetime import datetime
     now = datetime.now(on.tz)
-    chat.remember(store, msg("x"), "y" * 900, now, chat.FREE_TURN_CHARS)
+    chat.remember(store, msg("x"), "y" * 3900, now, chat.FREE_TURN_CHARS)
     history = recent(store, msg("x"), now)
-    assert len(history[-1]["text"]) == 900 and len(chat.earlier(history)) < 700
+    assert len(history[-1]["text"]) == 3900 and len(chat.earlier(history)) < 700
 
 
 PRIVATE = Situation(name="Brain", sender="Alex", private=True, addressed=True)
-ASKS = [{"who": "you", "text": "Which one?"}]
+ASKS = [{"who": "you", "text": "Which one?", "asks": True}]
 
 
 @pytest.mark.parametrize(("text", "actions", "simple"), [

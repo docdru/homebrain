@@ -245,7 +245,7 @@ def _conversation(msg: InboundMessage) -> str:
     return "history:group" if msg.in_group else f"history:{msg.sender_id or msg.sender}"
 
 
-def recent(store: Store, msg: InboundMessage, now: datetime) -> list[dict[str, str]]:
+def recent(store: Store, msg: InboundMessage, now: datetime) -> list[dict]:
     """The last exchanges with the brain in this chat, from the last half hour."""
     turns = json.loads(store.get(_conversation(msg), "[]") or "[]")
     cutoff = (now - timedelta(minutes=HISTORY_MINUTES)).timestamp()
@@ -261,9 +261,10 @@ MAX_NO_ANSWER = 200
 
 
 # What a turn of the history can hold. The free steps need his own lists for a follow-up, and he
-# sees them there in full; prompts for an answer get only the start.
+# sees them there as they were sent; prompts for an answer get only the start. Only a pasted text
+# can be longer than one message.
 TURN_CHARS = 500
-FREE_TURN_CHARS = 2000
+FREE_TURN_CHARS = 4 * changes.MAX_REPLY
 
 
 def earlier(history: list[dict[str, str]]) -> str:
@@ -290,11 +291,17 @@ def prune_history(store: Store, now: datetime) -> None:
             store.set(key, json.dumps(kept))
 
 
+def _asks(reply: str) -> bool:
+    """Whether a part of it is a question to the family; an answer to something else can follow."""
+    return any(part.rstrip().endswith("?") for part in reply.split("\n\n"))
+
+
 def remember(store: Store, msg: InboundMessage, reply: str, now: datetime,
              limit: int = TURN_CHARS) -> None:
     turns = recent(store, msg, now)
     turns += [{"t": now.timestamp(), "who": msg.sender, "text": msg.text[:limit]},
-              {"t": now.timestamp(), "who": "you", "text": reply[:limit]}]
+              {"t": now.timestamp(), "who": "you", "text": reply[:limit],
+               "asks": _asks(reply)}]
     store.set(_conversation(msg), json.dumps(turns[-HISTORY_TURNS:]))
 
 
@@ -320,6 +327,8 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
         store.delete(_forgotten(msg))
     elif reply:
         # Also after a short command: "the second one is done" goes on from "todos".
+        # As the runner sends it.
+        reply = changes.fit([reply], settings.people)
         remember(store, msg, reply, datetime.now(settings.tz), FREE_TURN_CHARS)
     return reply
 
