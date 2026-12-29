@@ -169,6 +169,13 @@ server.
 encryption keys change with every message. Two running copies get out of step, and messages are
 lost. The steps below stop the Mac first and keep it stopped.
 
+**If `.env` names folders** (`GATEWAY_DATA`, `BRAIN_DATA`, `SIGNAL_DATA`; part 4) on one of the
+computers, the commands below need a change there, because they are written for Docker volumes:
+
+- To copy and compare (steps 4 and 5), write the folder's full path in place of `homebrain_$v`.
+- To delete, remove the folder instead of the volume, for example `sudo rm -r data/signal` in
+  `homebrain`. `docker volume rm` does not touch folders: it says "No such volume" and the data stays.
+
 1. **On the server**, stop the test and delete its data, so the copy starts from nothing. Only do
    this before the move; afterwards these volumes hold the real data.
 
@@ -186,7 +193,8 @@ lost. The steps below stop the Mac first and keep it stopped.
    docker volume rm homebrain_gateway_data homebrain_brain_data homebrain_signal_data
    ```
 
-   "No such volume" is fine.
+   "No such volume" is fine for data that was never there. Data in folders is still there: delete
+   those folders as described above.
 
 2. **On the Mac**, stop everything and check that nothing is left:
 
@@ -202,10 +210,6 @@ lost. The steps below stop the Mac first and keep it stopped.
    ```
 
    That file does not exist, so every `docker compose` command here now stops with an error.
-
-   The next steps are for data in Docker volumes. Where `.env` names a folder instead (`BRAIN_DATA`
-   and the like), write its full path in place of `homebrain_$v` in steps 4 and 5, on the computer
-   that has the folder.
 
 4. **On the Mac**, copy the three volumes: the gateway's audit log and state, the brain's memory of
    what it already sent, and the Signal account. The copy refuses to write into a volume that
@@ -256,8 +260,8 @@ lost. The steps below stop the Mac first and keep it stopped.
    done
    ```
 
-   If one copy failed or differs, remove that volume on the server (`docker volume rm
-   homebrain_…`) and repeat step 4; the volumes already copied report "not empty" and stay as
+   If one copy failed or differs, remove that volume (`docker volume rm homebrain_…`) or folder on
+   the server and repeat step 4; the volumes already copied report "not empty" and stay as
    they are.
 
 6. **On the server**, start it:
@@ -278,10 +282,10 @@ lost. The steps below stop the Mac first and keep it stopped.
 
 **Going back.** Until step 6, delete the `COMPOSE_FILE` line from the Mac's `.env` and start it
 there again. After step 6 the Mac's copy of the Signal account is out of date: stop the server,
-remove the Mac's three volumes and copy them back the same way in the other direction.
+remove the Mac's three volumes or folders and copy them back the same way in the other direction.
 
 **Cleaning up.** After a week or so without problems, delete the old Signal keys on the Mac:
-`docker volume rm homebrain_signal_data`.
+`docker volume rm homebrain_signal_data`, or the folder that `SIGNAL_DATA` names in the Mac's `.env`.
 
 ## 4. Look after it
 
@@ -344,12 +348,17 @@ The last command must show the brain's number. Keep the old volumes for a few da
 with `docker volume rm` and the names from the table. Never start Signal from the old volume again:
 its keys are out of date by then.
 
-**On a new installation**, create the folders before the first start, with the owners from the table:
+**On a new installation**, create the folders before the first start, with the owners from the table,
+and name them in `.env`. Without the last three lines, the data still goes into volumes. In
+`homebrain`, as root:
 
 ```sh
 mkdir -p data && chmod 700 data
 install -d -o 10001 -g 10001 data/gateway data/brain
 install -d -o 1000 -g 1000 data/signal
+echo 'GATEWAY_DATA=./data/gateway' >> .env
+echo 'BRAIN_DATA=./data/brain' >> .env
+echo 'SIGNAL_DATA=./data/signal' >> .env
 ```
 
 ### Back up
