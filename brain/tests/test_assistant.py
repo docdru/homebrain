@@ -246,7 +246,7 @@ def test_a_new_page_and_a_moved_line_are_named():
     pages = [page("A", HEAD, HEAD.replace("- 2027-01-01: one\n", "")),
              page("B", "", HEAD.replace("# Camp", "# B"))]
     assert report(pages) == "Notes/A:\nmoved to Notes/B: - 2027-01-01: one\n\n" \
-                            "Notes/B (new page):\na new page"
+                            "Notes/B (new page):\n1 line came from Notes/A"
 
 
 async def test_too_many_changes_to_check_are_asked(fake, llm, monkeypatch):
@@ -295,3 +295,19 @@ async def test_half_of_a_move_loses_nothing(fake, gw, store, monkeypatch, pages,
     if works:
         await changes.undo(msg("undo"), gw, store, NOW)
     assert fake.pages == before
+
+
+async def test_both_pages_of_a_move_say_what_happened(fake, llm):
+    moved = [page("A", f"# A\n{ONE}\n", "# A\n"), page("B", "# B\n", f"# B\n{ONE}\n")]
+    into = [page("A", f"# A\n{ONE}\n", "# A\n"),
+            page("B", "# B\n- 2027-01-01: fair\n", "# B\n- 2027-01-01: fair; ski camp\n")]
+    assert report(moved) == (f"Notes/A:\nmoved to Notes/B: {ONE}\n\n"
+                             "Notes/B:\n1 line came from Notes/A")
+    assert report(into) == (f"Notes/A:\nnow in a line of Notes/B: {ONE}\n\nNotes/B:\n"
+                            f"• {ONE} | - 2027-01-01: fair → - 2027-01-01: fair; ski camp")
+    fake.llm_replies = [FITS, FITS]
+    for pages in (moved, into):
+        assert not assistant.only_adds(pages)
+        await assistant.check("x", pages, llm)
+    assert "only spaces" not in str(fake.llm_calls)
+    assert "came from Notes/A" in fake.llm_calls[0]["messages"][1]["content"]
