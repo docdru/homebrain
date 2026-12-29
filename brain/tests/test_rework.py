@@ -186,7 +186,10 @@ async def test_a_moved_entry_gets_no_reminder_in_the_past(fake, say, ask):  # no
 @pytest.mark.parametrize("end", ["", "?"])
 @pytest.mark.parametrize(("words", "answered"), [
     ("join the same dates", False), ("can you join the same dates?", False),
-    ("when is the party", True), ("", True)])
+    ("Bitte fass sie zusammen", False), ("when is the party", True), ("", True),
+    ("tell me when the party is", True), ("tell me the date of the party", True),
+    ("the date of the party please", True), ("is the party in there", True),
+    ("sag mir das Datum vom Fest", True)])
 async def test_only_a_question_of_its_own_is_answered(fake, ask, end, words, answered):
     await ask(f"In Camp, can you join the same dates{end}", "Camp", do="rework_set",
               new=[(["week 1"], "First")], also=[("answer", words)])

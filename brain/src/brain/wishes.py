@@ -40,7 +40,6 @@ from .understand import (
     from_message,
     is_long,
     may,
-    said,
     which,
 )
 
@@ -203,7 +202,7 @@ async def carry_out(got: Understood, text: str, where: Situation, msg: InboundMe
             shown = changes.ask(store, msg, change, shown, settings.people, follows=bool(saved))
         if change and shown != changes.TOO_LONG:
             out.question = shown
-            if change.reworked and not _asks_too(actions, a):
+            if change.reworked and not _asks_too(actions):
                 out.answer = False  # "join them …" was taken for a question of its own
         else:
             out.done.append(shown)
@@ -216,19 +215,23 @@ async def carry_out(got: Understood, text: str, where: Situation, msg: InboundMe
     return out
 
 
-_ASKS = re.compile(r"\b(?:who|what|when|where|which|why|how|wer|was|wann|wo|wohin|woher|"
-                   r"welche[rsnm]?|warum|wieso|wie|wieviele?)\b", re.IGNORECASE)
+# Asking for an answer: "when is …", "tell me about …", "is the party in there"
+_ASKS = re.compile(r"\b(?:who|what|when|where|which|why|how|tell|show|say|explain|list|find|check|"
+                   r"wer|was|wann|wo|wohin|woher|welche[rsnm]?|warum|wieso|wie|wieviele?|sage?|"
+                   r"zeige?|nenne?|erkläre?|such|suche|schau|prüfe?)\b|"
+                   r"^(?:is|are|do|does|did|has|have|ist|sind|hat|haben|gibt)\b", re.IGNORECASE)
+# What `rework` does with entries.
+_CHANGES = re.compile(r"\b(?:merg|join|combin|shorten|reword|renam|leav|remov|delet|drop|keep|"
+                      r"mov|put|sort|make|making|zusammen|verbind|kürz|umbenenn|lass|weglass|entfern|"
+                      r"lösch|behalt|verschieb|mach)\w*", re.IGNORECASE)
 
 
-def _asks_too(actions: list[Action], done: Action) -> bool:
-    """Whether the answer step has a question of its own, going by its own words. Polite words for
-    `done` ("can you join them?") are none. If the model gave no words, a question may be lost, so
-    it is answered."""
-    words = next((a.words for a in actions if a.do == "answer"), None)
-    if words is None or not words.strip():
-        return words is not None
-    return audience.is_question(words) and (
-        bool(_ASKS.search(words)) or not said(words.strip(" ?!."), done.words))
+def _asks_too(actions: list[Action]) -> bool:
+    """Whether there is something to answer beside a change of a set of dates. The model said so;
+    only if its words are clearly one more thing to do with the entries ("join those on the same
+    date"), they belong to the change."""
+    words = next((a.words.strip() for a in actions if a.do == "answer"), None)
+    return words is not None and (bool(_ASKS.search(words)) or not _CHANGES.search(words))
 
 
 def _keep_undo(before: list[changes.Page], saved: list[changes.Page], msg: InboundMessage,
