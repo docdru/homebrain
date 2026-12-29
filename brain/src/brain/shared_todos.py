@@ -70,7 +70,7 @@ async def checklists(gw: Gateway) -> list[Checklist]:
         try:
             hits = await gw.shared_tasks(wiki)
         except Exception as exc:  # noqa: BLE001 - the brain's own items still work
-            log.warning("shared wiki %s tasks: %s", wiki, exc)
+            log.warning("shared wiki tasks: %s", exc)
             continue
         for hit in hits:
             page = label(wiki, hit.path)
@@ -135,7 +135,7 @@ async def relevant_today(gw: Gateway, llm: Llm, store: Store, day: date) -> list
                     Relevance, max_tokens=50)
                 cached = "1" if answer.relevant else "0"
             except Exception as exc:  # noqa: BLE001 - not sure means not now
-                log.warning("checklist relevance %s: %s", cl.page, exc)
+                log.warning("checklist relevance: %s", exc)
                 continue
             store.set(key, cached)
         if cached == "1":

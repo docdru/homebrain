@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import time
 from datetime import datetime
 
 import httpx
@@ -49,15 +50,44 @@ def retry_after(resp: httpx.Response) -> int | None:
     return int(value) if value.isdecimal() else None
 
 
+class _Watched(httpx.AsyncClient):
+    """Knows whether a request is open and when the last one ended. Every request has a time limit,
+    so an open one is no sign of being stuck, even if a slow model takes minutes."""
+
+    open = 0
+    last_end = float("-inf")
+
+    async def send(self, *args, **kwargs) -> httpx.Response:  # type: ignore[no-untyped-def]
+        self.open += 1
+        try:
+            return await super().send(*args, **kwargs)
+        finally:
+            self.open -= 1
+            self.last_end = time.monotonic()
+
+
 class Gateway:
     def __init__(self, base_url: str, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        self.http = httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=60,
-                                      transport=transport)
+        self.http = _Watched(base_url=base_url.rstrip("/"), timeout=60, transport=transport)
+        # Of its own, so that the health check doesn't count as work.
+        self._probe = httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=5,
+                                        transport=transport)
         # How many requests the model server says it allows, once it has answered.
         self.llm_limit: int | None = None
 
     async def close(self) -> None:
         await self.http.aclose()
+        await self._probe.aclose()
+
+    def idle_seconds(self) -> float:
+        """How long no request has been open."""
+        return 0 if self.http.open else time.monotonic() - self.http.last_end
+
+    async def reachable(self) -> bool:
+        try:
+            return (await self._probe.get("/healthz")).is_success
+        except httpx.HTTPError:
+            return False
 
     async def _get(self, route: str, **params: object) -> httpx.Response:
         resp = await self.http.get(route, params={k: v for k, v in params.items()

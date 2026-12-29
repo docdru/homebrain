@@ -36,11 +36,12 @@ jobs:
           touch config/access.yaml
           docker compose config -q
           COMPOSE_FILE=compose.yaml:compose.gpu.yaml docker compose config -q
+          COMPOSE_FILE=compose.yaml:compose.build.yaml docker compose config -q
           rm config/access.yaml
       - name: start gateway and brain
-        run: docker compose -f compose.yaml -f compose.ci.yaml up -d --build --wait gateway brain
+        run: docker compose -f compose.yaml -f compose.build.yaml -f compose.ci.yaml up -d --build --wait gateway brain
       - name: the brain reaches the gateway and nothing else
-        run: docker compose -f compose.yaml -f compose.ci.yaml exec -T brain brain check-isolation
+        run: docker compose -f compose.yaml -f compose.build.yaml -f compose.ci.yaml exec -T brain brain check-isolation
       - name: the brain's network has no address on the host
         # Read from the host's bridge: "docker network inspect" can list a gateway that isn't there.
         run: |
@@ -50,4 +51,4 @@ jobs:
           test -z "$addresses"
       - name: logs
         if: always()
-        run: docker compose -f compose.yaml -f compose.ci.yaml logs --no-color
+        run: docker compose -f compose.yaml -f compose.build.yaml -f compose.ci.yaml logs --no-color

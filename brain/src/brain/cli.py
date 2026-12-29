@@ -5,12 +5,14 @@ import asyncio
 import io
 import logging
 import re
+import signal
 import socket
 import sys
 import time
 from datetime import date, datetime
 
 import httpx
+from homebrain_contracts import logs
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel
 
@@ -21,6 +23,8 @@ from .llm import Llm, LlmError
 from .runner import Runner
 from .settings import Settings
 from .store import Store
+
+log = logging.getLogger(__name__)
 
 
 async def _brief(settings: Settings, day: date, send: bool) -> None:
@@ -38,9 +42,16 @@ async def _brief(settings: Settings, day: date, send: bool) -> None:
 
 
 async def _run(settings: Settings) -> None:
+    # Docker stops the container with SIGTERM, which the first process of a container ignores unless
+    # it asks for it. Cancelling stops between two steps, so never halfway through a database write.
+    main_task = asyncio.current_task()
+    assert main_task
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, main_task.cancel)
     gw = Gateway(settings.gateway_url)
     try:
         await Runner(settings, gw, Store(settings.db_path)).run_forever()
+    except asyncio.CancelledError:
+        log.info("stopped")
     finally:
         await gw.close()
 
@@ -188,8 +199,7 @@ def _count(text: str) -> int:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logs.setup()
     parser = argparse.ArgumentParser(prog="brain")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("run", help="run the scheduler and chat loop")
@@ -219,11 +229,8 @@ def main() -> None:
     elif args.cmd == "brief":
         asyncio.run(_brief(settings, args.date or datetime.now(settings.tz).date(), args.send))
     elif args.cmd == "check-assistant":
-        logging.getLogger("httpx").setLevel(logging.WARNING)
         sys.exit(asyncio.run(_check_assistant(settings, args.times, args.per_minute)))
     elif args.cmd == "check-understanding":
-        # One line per call would bury the result.
-        logging.getLogger("httpx").setLevel(logging.WARNING)
         own = sys.stdin.read() if args.own or args.only_own else ""
         sys.exit(asyncio.run(_check_understanding(
             settings, own, args.only_own, args.times, args.per_minute)))

@@ -2,7 +2,10 @@
 
 import asyncio
 import logging
+import time
+from contextlib import suppress
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import httpx
 
@@ -19,6 +22,12 @@ from .store import Store
 log = logging.getLogger(__name__)
 
 POLL_SECONDS = 5
+# The container's health check (brain/Dockerfile) looks at the age of this file.
+ALIVE = Path("/tmp/brain-alive")  # noqa: S108 - a tmpfs of the container's own
+ALIVE_SECONDS = 10
+# The main loop asks the gateway something every few seconds. Without a finished round or an open
+# request for this long, it is stuck.
+STUCK_SECONDS = 60
 
 
 def brief_due(now: datetime, settings: Settings, last: str | None) -> str | None:
@@ -57,6 +66,7 @@ class Runner:
                    settings.think_tokens)
         self.birthdays = BirthdayReminders(gw, settings, store)
         self._last_reminder_check: datetime | None = None
+        self._last_round: float | None = None
 
     async def tick_brief(self, now: datetime) -> None:
         decision = brief_due(now, self.settings, self.store.get("last_brief"))
@@ -110,7 +120,25 @@ class Runner:
         papers.prune(self.store, datetime.now(self.settings.tz))
         changes.prune(self.store, datetime.now(self.settings.tz))
 
+    def working(self) -> bool:
+        """The main loop has done its first full round and is not stuck since."""
+        return self._last_round is not None and min(
+            time.monotonic() - self._last_round, self.gw.idle_seconds()) < STUCK_SECONDS
+
+    async def show_alive(self) -> None:
+        """Beside the main loop, because one message can keep the model busy for minutes."""
+        while True:
+            if self.working() and await self.gw.reachable():
+                with suppress(OSError):
+                    ALIVE.touch()  # noqa: ASYNC240 - in memory
+            await asyncio.sleep(ALIVE_SECONDS if self._last_round else 1)
+
     async def run_forever(self) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(self.show_alive())
+            tasks.create_task(self._loop())
+
+    async def _loop(self) -> None:
         log.info("brain running; brief at %s %s", self.settings.brief_time, self.settings.tz)
         while True:
             now = datetime.now(self.settings.tz)
@@ -120,4 +148,5 @@ class Runner:
                     await job
                 except Exception as exc:  # noqa: BLE001 - retry on the next tick
                     log.warning("%s", exc)
+            self._last_round = time.monotonic()
             await asyncio.sleep(POLL_SECONDS)

@@ -86,7 +86,7 @@ async def gather(gw: Gateway, llm: Llm, settings: Settings, store: Store, day: d
         try:
             text = await gw.wiki_page(page)
         except Exception as exc:  # noqa: BLE001
-            log.warning("todos %s: %s", page, exc)
+            log.warning("a todo page: %s", exc)
             facts.problems.append(f"todo page {page} unavailable")
             continue
         if text:
@@ -142,7 +142,7 @@ async def new_documents(gw: Gateway, llm: Llm, settings: Settings, store: Store,
                     DOC_SYSTEM, f"File name: {entry.name}\n\n<document>\n{ft.text}\n</document>",
                     DocSummary)
         except (LlmError, Exception) as exc:  # noqa: BLE001
-            log.warning("document %s: %s", entry.path, exc)
+            log.warning("a document: %s", exc)
         docs.append(Document(path=entry.path, mtime=entry.mtime, summary=summary))
     return docs
 

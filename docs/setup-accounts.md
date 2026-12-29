@@ -237,7 +237,7 @@ hosted model, the provider sees what is used for an answer.
      credential: shopapp               # the file secrets/shopapp
    ```
 
-4. **Restart** with `docker compose down && docker compose up -d --build`, and write
+4. **Restart** with `docker compose down && docker compose up -d`, and write
    `shopping list` to the brain.
 
 If it says it can't read the shopping app, `docker compose logs gateway | grep shopping` says why:

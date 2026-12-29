@@ -4,6 +4,11 @@ services:
   ollama:
     image: ollama/ollama:0.40.25
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
     volumes:
       - ollama_models:/root/.ollama
     networks: [egress_net]

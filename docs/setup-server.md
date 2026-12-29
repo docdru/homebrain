@@ -29,6 +29,9 @@ scp config/access.yaml "$SERVER:homebrain/config/access.yaml"
 scp secrets/* "$SERVER:homebrain/secrets/"
 ```
 
+If the Mac's `.env` has the line `COMPOSE_FILE=compose.yaml:compose.build.yaml`, delete that line on
+the server: it runs the released images and builds nothing.
+
 Without a Mac installation, start from the example files as in [setup-mac.md](setup-mac.md),
 step 2.
 
@@ -87,8 +90,7 @@ Test the model before moving anything. This starts only the gateway, not Signal,
 invented questions:
 
 ```sh
-docker compose up -d --build gateway
-docker compose build brain
+docker compose up -d gateway
 docker compose run --rm --no-deps brain brain check-model
 ```
 
@@ -257,7 +259,7 @@ lost. The steps below stop the Mac first and keep it stopped.
 6. **On the server**, start it:
 
    ```sh
-   docker compose up -d --build
+   docker compose up -d
    docker compose exec brain brain check-isolation
    docker compose run --rm brain brain brief      # prints today's brief, sends nothing
    docker compose logs -f gateway brain signal
@@ -279,11 +281,19 @@ remove the Mac's three volumes and copy them back the same way in the other dire
 
 ## 4. Look after it
 
-- **Updates:** `git pull && docker compose up -d --build && docker compose pull signal && docker
-  compose up -d signal`. Keep the Signal image current: Signal stops accepting old clients after
-  a few months.
+- **Updates:** `git pull && docker compose pull && docker compose up -d`, or from the phone with
+  tap-deploy (part 5). Downloading by hand does not check the signature; tap-deploy does.
+- **Signal** is not part of a release. Keep its image current, because Signal stops accepting old
+  clients after a few months: `git pull && docker compose pull signal && docker compose up -d signal`.
+- **Trying unreleased code:** build it from the checkout. The build has an image name of its own and
+  the running brain stays as it is:
+
+  ```sh
+  docker compose -f compose.yaml -f compose.build.yaml build brain
+  docker compose -f compose.yaml -f compose.build.yaml run --rm --no-deps brain brain check-model
+  ```
 - **After editing `access.yaml`:** `docker compose down && docker compose up -d`.
-- **Backups:** include the three volumes, `.env`, `config/access.yaml` and `secrets/` in the
+- **Backups:** include the three volumes (and `data/`, if you use part 5), `.env`, `config/access.yaml` and `secrets/` in the
   server's backup, encrypted. Losing `signal_data` means registering the number again. Stop the
   stack while copying the volumes.
 - **Services on the same server:** if the calendar or wiki runs on this server too, the gateway
@@ -291,3 +301,54 @@ remove the Mac's three volumes and copy them back the same way in the other dire
   containers from its own public address.
 - **A local model later:** point `llm` in `access.yaml` back to Ollama, remove `credential`, and
   change `BRAIN_MODEL`. Part 3 works for moving to a box at home, too.
+
+## 5. Update from the phone with tap-deploy
+
+[tap-deploy](https://github.com/docdru/tap-deploy) installs a release only if this repository's
+release workflow built and signed it. It first copies the brain's database, and goes back to the
+version before if the new one does not become healthy.
+
+It can only copy files below the folder of the compose file, not in a Docker volume, so move the
+brain's data into a folder once. In `homebrain` on the server, as root:
+
+```sh
+docker compose stop brain
+install -d -m 700 -o 10001 -g 10001 data/brain
+docker run --rm -v homebrain_brain_data:/from:ro -v "$PWD/data/brain:/to" alpine:3 cp -a /from/. /to/
+echo 'BRAIN_DATA=./data/brain' >> .env
+docker compose up -d --no-deps brain
+```
+
+If the last command can't download the image because there is no release yet, add
+`-f compose.yaml -f compose.build.yaml` after `docker compose`. Keep the old volume until the brain
+has run for a few days, then `docker volume rm homebrain_brain_data`.
+
+The app in tap-deploy's `helper.toml`:
+
+```toml
+[apps.homebrain]
+title = "Hausgeist"
+dir = "/opt/homebrain"                 # the folder with compose.yaml
+services = ["gateway", "brain"]
+
+[apps.homebrain.update]
+workflow = "docdru/homebrain/.github/workflows/release.yml"
+images = { gateway = "ghcr.io/docdru/homebrain-gateway", brain = "ghcr.io/docdru/homebrain-brain" }
+backup = ["data/brain/brain.sqlite"]
+```
+
+- Leave `health_url` out: nothing here has a port on the server, and both images check themselves. The brain counts as healthy after its first full round of work.
+- Leave `signal` out of `services`: its log shows phone numbers, and tap-deploy can't update it.
+- `.env` must not set `COMPOSE_FILE`: Compose would ignore the file in which tap-deploy pins the
+  version, and newer versions of tap-deploy refuse it.
+- Start from a released image. It carries its version, while tap-deploy can't tell how old a local
+  build is.
+- `compose.yaml` and `.env` must belong to root, and so must every folder above them.
+- An update replaces the images only. If a release needs a newer `compose.yaml`, run `git pull`
+  first.
+
+**Making a release:** push a tag like `v1.2.3` on main. The workflow `release` builds both images
+with the tag `1.2.3` (and moves `latest` there), and signs them. It then
+creates a GitHub release that lists the titles of the pull requests since the last version, which
+tap-deploy shows before an update. The list is public, so keep names and private details out of the
+titles. You can edit the text on GitHub at any time.

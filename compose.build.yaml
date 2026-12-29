@@ -1,0 +1,11 @@
+# Build gateway and brain from this checkout instead of using the released images:
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+# or, on a computer that always builds, COMPOSE_FILE=compose.yaml:compose.build.yaml in .env.
+# The images get names of their own, so a local build never passes for a release.
+services:
+  gateway:
+    build: {context: ., dockerfile: gateway/Dockerfile}
+    image: homebrain-gateway
+  brain:
+    build: {context: ., dockerfile: brain/Dockerfile}
+    image: homebrain-brain

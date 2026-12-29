@@ -15,4 +15,8 @@ RUN useradd --uid 10001 --create-home --home-dir /home/brain brain \
 COPY --from=build /app/.venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1
 USER 10001:10001
+# The brain touches the file every 10 seconds while its main loop
+# makes progress and it reaches the gateway.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s \
+  CMD ["python", "-c", "import os, time; raise SystemExit(time.time() - os.stat('/tmp/brain-alive').st_mtime > 60)"]
 CMD ["brain", "run"]
