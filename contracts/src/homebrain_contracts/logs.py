@@ -14,8 +14,9 @@ _OWN = (r"(?:secrets/|gateway/(?:v1/|healthz)|origin/|refs/|HTTP/\d|text/(?:html
 _OWN_ROOT = r"/(?:app|usr|lib|etc|tmp|run|data|config|home|v1|v2|api|api2)(?:/|\b)"
 # A repr is in either kind of quotes, so that says where a path in it ends.
 _QUOTED = re.compile(r"""(?<!\w)(?P<q>['"])(?P<text>(?:\\.|(?!(?P=q))[^\\\n])*)(?P=q)""")
-# The start of a path, or the end of a page name.
-_PATH = re.compile(rf"(?<![\w/.%<{GONE}-])(?:(?!{_OWN})[\w.%-]+/|(?!{_OWN_ROOT})/[\w.%-])|\S\.md\b")
+_FILE = r"\.(?i:md|pdf|ics|vcf|txt|jpe?g|png|heic|docx?|xlsx?|odt)\b"
+# The start of a path, or the end of a file name.
+_PATH = re.compile(rf"(?<![\w/.%<{GONE}-])(?:(?!{_OWN})[\w.%-]+/|(?!{_OWN_ROOT})/[\w.%-])|\S{_FILE}")
 
 _RULES = [(re.compile(pattern, re.DOTALL), new) for pattern, new in (
     # pydantic quotes the value it refuses, which can be a message or what the model wrote.
@@ -46,13 +47,13 @@ def hide(values: Iterable[str]) -> None:
 
 def _without_path(text: str) -> str:
     """Names can have spaces, so what is around a path without quotes goes too: back to a colon or
-    the like, and on to the last ".md" or, without one, to the end."""
+    the like, and on to the last file ending or, without one, to the end."""
     if not (found := _PATH.search(text)):
         return text
     start = max(text.rfind(c, 0, found.start()) for c in ":;(,") + 1
     start += len(text[start:]) - len(text[start:].lstrip())
-    ends = [m.end() for m in re.finditer(r"\.md\b", text)]
-    return f"{text[:start]}<path{GONE}>{text[ends[-1]:] if ends else ''}"
+    ends = [m.end() for m in re.finditer(_FILE, text)]
+    return f"{text[:start]}<path{GONE}>{_without_path(text[ends[-1]:]) if ends else ''}"
 
 
 def _without_paths(text: str) -> str:
