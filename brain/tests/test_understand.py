@@ -149,7 +149,8 @@ def test_the_messages_are_sound():
             assert not about or about in {"shopping", "birthdays", "new_features"}, c
             tested.add(do)
     assert tested == known
-    assert {c.kind for c in CASES} == {"understand", "replies", "changes", "reminders", "which"}
+    assert {c.kind for c in CASES} == {"understand", "replies", "changes", "reminders", "which",
+                                       "rework"}
     quiet = [c for c in CASES if c.kind == "understand"
              and not _harmful(do for e in c.expected for do, _, _ in _wanted(e))]
     assert len(quiet) >= 100 and len(CASES) >= 250

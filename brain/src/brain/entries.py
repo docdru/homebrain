@@ -203,6 +203,9 @@ def _new_time(c: EntryChange) -> time | None:
         raise Impossible("I could not read that time.") from exc
 
 
+IS_IMPORTANT = "No sign in front means important: the brief shows it on its day."
+
+
 def _date(d: dates.Saved, c: EntryChange, settings: Settings, now: datetime) -> dates.Saved:
     new = d
     if day := _new_day(c, now):
@@ -222,7 +225,7 @@ def _date(d: dates.Saved, c: EntryChange, settings: Settings, now: datetime) -> 
             raise Impossible(NEW_TEXT)
         new = replace(new, title=title)
     if c.kind in {"important", "want"}:
-        new = replace(new, sign=dates.TAKEN if d.sign in {dates.OPEN, dates.TAKEN} else "")
+        new = replace(new, sign=dates.TAKEN if dates.is_deadline(d) else "")
     elif c.kind == "optional":
         if d.sign == dates.TAKEN:
             raise Impossible(f'"{d.title}" is on the todo list. "drop <name>" takes it off.')
@@ -334,6 +337,8 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
             move = d.quiet and c.kind in {"important", "want"} and new.sign != dates.TAKEN
             if new == d and not move:
                 notes.append(f"{show_date(d)} is like that already.")
+                if c.kind in {"important", "want"} and not d.sign:
+                    notes.append(IS_IMPORTANT)
                 continue
             below: list[str] = []
             for page, i in e.rows:
@@ -344,9 +349,13 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
             if move:
                 to_important.append((new, below))
             if new.sign == dates.TAKEN and d.sign != dates.TAKEN:
-                todos.append(dates.todo_line(new.title, new.day, new.at, d.group))
-                notes.append("It goes on the todo list. I post it a week before and the evening "
-                             "before.")
+                on_list = [e2.todo for e2 in book.entries if e2.kind == "todo" and e2.todo]
+                if dates.has_todo(on_list, d) or dates.has_todo(on_list, new):
+                    notes.append(f"{d.title}: the todo list has it already.")
+                else:
+                    todos.append(dates.todo_line(new.title, new.day, new.at, d.group))
+                    notes.append(f"{dates.TAKEN} means: it goes on the todo list. I post it a week "
+                                 "before and the evening before.")
             elif new.sign == dates.TAKEN and (new.day, new.at, new.title) != (
                     d.day, d.at, d.title):
                 notes.append("The todo for it stays as it is.")
@@ -354,9 +363,13 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
                 notes.append("The brief leaves it out from now on.")
             elif c.kind and (d.quiet or d.sign == dates.IDEA):
                 notes.append("The brief shows it from now on.")
-            remind = ", ".join(f"{r:%a %d %b %H:%M}" for r in new.reminders)
+            elif c.kind and not new.sign:
+                notes.append(f"Important already. {IS_IMPORTANT}")
+            # The todo is posted instead of these.
+            remind = "" if new.sign == dates.TAKEN else ", ".join(
+                f"{r:%a %d %b %H:%M}" for r in new.reminders)
             after = show_date(new) + (f" (reminder: {remind})" if remind else "")
-            if d.reminders and not remind:
+            if d.reminders and not remind and new.sign != dates.TAKEN:
                 after += " (no reminder)"
             shown.append(f"• {show_date(d)} → {after}")
         elif e.todo:
@@ -387,24 +400,11 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
             [dates.parse_page(s.page, pages.text(s.page)) for s in book.sets],
             settings, now.date())
         for d, below in to_important:
-            target.after = _with_notes(target.after, d, below)
+            target.after = dates.with_notes(target.after, d, below)
         out = changes.joined([*out, target])
         # It is written first: until the end, a date is there twice rather than missing.
         out.sort(key=lambda p: p.page != target.page)
     return shown, list(dict.fromkeys(notes)), out
-
-
-def _with_notes(text: str, d: dates.Saved, below: list[str]) -> str:
-    """The page with these indented lines below this date, unless they are there already."""
-    rows = text.split("\n")
-    same = dates.same_date(d)
-    at = next(i for i, row in enumerate(rows)
-              if (there := dates.parse_line(row, "")) and dates.same_date(there) == same)
-    end = at + 1
-    while end < len(rows) and rows[end].strip() and rows[end][0].isspace():
-        end += 1
-    rows[end:end] = [b for b in below if b not in rows[at + 1:end]]
-    return "\n".join(rows)
 
 
 NO_DONE = "Only todos and reminders can be ticked off."

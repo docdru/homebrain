@@ -28,6 +28,7 @@ from . import (
     papers,
     people,
     reminders,
+    rework,
     shared_todos,
     shopping,
     wikisearch,
@@ -75,7 +76,8 @@ These short forms always work:
   answer save dates
 • dates (or termine) to list the saved dates, forget dates <name> to remove a set
 • add dates to <name> to put dates I just showed you into a set I have, merge dates <name> into
-  <name> to put two sets together (I ask first), undo to take back such a change
+  <name> to put two sets together (I ask first), undo to take back such a change. Say what
+  else should happen: "join the entries on the same date in <name>", "shorten their names"
 • shopping list (or einkaufsliste) to see what is still to buy
 • brief to get today's brief again
 • answer all (or antworte immer) and I answer in the group without my name, except when you
@@ -94,8 +96,9 @@ Plain text, at most 6 lines."""
 
 # So the model neither claims to have saved something nor says that it is impossible.
 ABILITIES = """This answer itself can't save, change or remind anything, and never says that it did.
-If they want something saved or changed, don't say that you are unable to: ask them to tell you
-that alone, in one short message that starts with "{name}, …"."""
+If they want something saved or changed, don't say that you are unable to: name what you mean in a
+few of their own words, and ask them to tell you that alone, in one short message that starts with
+"{name}, …"."""
 # When the message also had requests, which are dealt with by now.
 ALREADY = """
 Other parts of the message are already dealt with; the family sees that above your answer. Don't
@@ -649,6 +652,10 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
             return no
         return await dates.save(cmd.text, msg, gw, settings, store, now, add_only=True)
     if cmd.kind == "mergedates":
+        # "… and join entries on the same date", "… and leave out the concerts"
+        if rework.MORE.search(cmd.text) or await dates.says_more(cmd.text, gw, settings):
+            said, change = await rework.said(cmd.text, msg, gw, llm, settings, now, merge=True)
+            return changes.ask(store, msg, change, said, settings.people) if change else said
         return await dates.merge(cmd.text, msg, gw, settings, store, now)
     if cmd.kind == "undo":
         return await changes.undo(msg, gw, store, now)
