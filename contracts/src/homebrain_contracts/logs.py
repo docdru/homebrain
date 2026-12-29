@@ -16,7 +16,8 @@ _OWN_ROOT = r"/(?:app|usr|lib|etc|tmp|run|data|config|home|v1|v2|api|api2)(?:/|\
 _QUOTED = re.compile(r"""(?<!\w)(?P<q>['"])(?P<text>(?:\\.|(?!(?P=q))[^\\\n])*)(?P=q)""")
 _FILE = r"\.(?i:md|pdf|ics|vcf|txt|jpe?g|png|heic|docx?|xlsx?|odt)\b"
 # The start of a path, or the end of a file name.
-_PATH = re.compile(rf"(?<![\w/.%<{GONE}-])(?:(?!{_OWN})[\w.%-]+/|(?!{_OWN_ROOT})/[\w.%-])|\S{_FILE}")
+_PATH = re.compile(rf"(?<![\w/.%<{GONE}-])(?:(?!{_OWN})[\w.%-]+/"
+                   rf"|(?!{_OWN_ROOT})/[\w.%-])|\S{_FILE}")
 
 _RULES = [(re.compile(pattern, re.DOTALL), new) for pattern, new in (
     # pydantic quotes the value it refuses, which can be a message or what the model wrote.
