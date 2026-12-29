@@ -71,3 +71,24 @@ jobs:
               test "$(docker buildx imagetools inspect "${image%@*}:$tag" --format '{{.Manifest.Digest}}')" = "${image#*@}"
             done
           done
+
+  # From docdru/tap-deploy, which shows these notes before an update. A job of its own, because it may
+  # write to the repository and so must not be able to sign.
+  notes:
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the GitHub release, unless there is one already
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        # GitHub's own notes also name the author of every pull request. Only the titles are kept.
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then exit 0; fi
+          all=$(gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" -q .body)
+          notes=$(sed -nE 's|^\* (.*) by @[^ ]+ in https://[^ ]+/pull/([0-9]+)$|- \1 (#\2)|p' <<< "$all")
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes "${notes:-No pull requests since the last version.}"

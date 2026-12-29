@@ -332,11 +332,16 @@ backup = ["data/brain/brain.sqlite"]
 
 - Leave `health_url` out: nothing here has a port on the server, and both images check themselves. The brain counts as healthy after its first full round of work.
 - Leave `signal` out of `services`: its log shows phone numbers, and tap-deploy can't update it.
-- `.env` must not set `COMPOSE_FILE`, or Compose ignores the file in which tap-deploy pins the
-  version.
+- `.env` must not set `COMPOSE_FILE`: Compose would ignore the file in which tap-deploy pins the
+  version, and newer versions of tap-deploy refuse it.
+- Start from a released image. It carries its version, while tap-deploy can't tell how old a local
+  build is.
 - `compose.yaml` and `.env` must belong to root, and so must every folder above them.
 - An update replaces the images only. If a release needs a newer `compose.yaml`, run `git pull`
   first.
 
 **Making a release:** push a tag like `v1.2.3` on main. The workflow `release` builds both images
-with the tag `1.2.3` (and moves `latest` there), and signs them.
+with the tag `1.2.3` (and moves `latest` there), and signs them. It then
+creates a GitHub release that lists the titles of the pull requests since the last version, which
+tap-deploy shows before an update. The list is public, so keep names and private details out of the
+titles. You can edit the text on GitHub at any time.
