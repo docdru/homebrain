@@ -26,13 +26,22 @@ from . import (
     papers,
     people,
     reminders,
+    rework,
 )
 from . import todos as todo_mod
 from .gateway_client import Gateway
 from .llm import Llm
 from .settings import Settings
 from .store import Store
-from .understand import Action, Situation, Understood, from_message, is_long, may, which
+from .understand import (
+    Action,
+    Situation,
+    Understood,
+    from_message,
+    is_long,
+    may,
+    which,
+)
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +55,8 @@ FIRST_WORDS = 8
 SHOWS = {"show_todos": "todos", "show_my_todos": "mytodos", "show_reminders": "reminders",
          "show_birthdays": "birthdays", "show_shopping": "shopping", "show_dates": "dates",
          "show_brief": "brief", "show_new_features": "changelog", "show_help": "help"}
+# The model proposes the new entries from the whole message. Merging comes first.
+REWORKS = ("merge_sets", "rework_set")
 SAVES = {"note": "note", "todo": "todo", "reminder": "remind"}
 
 NOT_UNDERSTOOD = ("I could not work out what you want just now. Please try again, or use one of "
@@ -140,7 +151,10 @@ async def carry_out(got: Understood, text: str, where: Situation, msg: InboundMe
                     settings: Settings, store: Store, now: datetime) -> Outcome:
     """`run` does what a short command does, given its kind and text."""
     out = Outcome()
-    actions, more = got.actions[:MAX_ACTIONS], got.actions[MAX_ACTIONS:]
+    # These read the whole message, so what looks like a second one belongs to the first.
+    first = next((a for do in REWORKS for a in got.actions if a.do == do), None)
+    wanted = [a for a in got.actions if a.do not in REWORKS or a is first or is_long(text)]
+    actions, more = wanted[:MAX_ACTIONS], wanted[MAX_ACTIONS:]
     if not actions and where.asked:
         out.done.append('My question from before is still open. Please answer "yes" or "no".')
         return out
@@ -188,6 +202,8 @@ async def carry_out(got: Understood, text: str, where: Situation, msg: InboundMe
             shown = changes.ask(store, msg, change, shown, settings.people, follows=bool(saved))
         if change and shown != changes.TOO_LONG:
             out.question = shown
+            if change.reworked and not audience.is_question(text):
+                out.answer = False  # "join them …" was taken for a question of its own
         else:
             out.done.append(shown)
     if more:
@@ -210,6 +226,11 @@ def _keep_undo(before: list[changes.Page], saved: list[changes.Page], msg: Inbou
 def _all_of_it(a: Action, text: str, alone: bool) -> str:
     """The words for a second call. The whole message, if it is only about this."""
     return text if (alone and not is_long(text)) or not a.words.strip() else a.words
+
+
+def _all_said(a: Action, text: str) -> str:
+    """Also what they say in another sentence, such as what to do with the entries of two sets."""
+    return a.words if is_long(text) and a.words.strip() else text
 
 
 async def _add_waiting(words: str, msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
@@ -315,8 +336,12 @@ async def _to_ask(a: Action, text: str, alone: bool, msg: InboundMessage, gw: Ga
     words = a.words.strip() or text
     if a.do == "cancel_reminder":
         return await reminders.cancelling_said(words, gw, llm, settings, store, now)
-    if a.do == "merge_sets":
-        return await dates.merging_said(words, msg, gw, llm, settings, now)
+    if a.do in REWORKS:
+        said, change = await rework.said(_all_said(a, text), msg, gw, llm, settings, now,
+                                         merge=a.do == "merge_sets")
+        if dates.offers(store, msg, now) or papers.pending(store, msg, now):
+            said = f"{rework.WAITING}\n{said}"
+        return said, change
     if a.do == "remove_set":
         return await dates.removing_said(words, msg, gw, llm, settings, now)
     if a.do == "switch_answering":

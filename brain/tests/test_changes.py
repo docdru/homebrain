@@ -210,3 +210,16 @@ async def test_deadlines_from_a_letter_go_into_a_set_and_back(fake, say):  # noq
     assert len(lines(fake, SCHOOL)) == 4
     assert "Undone" in await say("undo")
     assert fake.pages == before
+
+
+async def test_notes_below_a_date_are_merged_too(fake, say):  # noqa: F811
+    fake.pages[CLUB] += (f"- {day(20)}: Match (home)\n  Bring water.\n"
+                         f"- {day(20)}: Match (away)\n  Bus at 8.\n")
+    before = dict(fake.pages)
+    await say("merge dates Swimming into School dates")
+    await say("yes")
+    assert f"- {day(20)}: Match (home)\n  Bring water.\n" in fake.pages[SCHOOL]
+    assert f"- {day(20)}: Match (away)\n  Bus at 8.\n" in fake.pages[SCHOOL]
+    assert "Bus at 8." not in fake.pages[CLUB] and "Bring a cap." in fake.pages[CLUB]
+    await say("undo")
+    assert fake.pages == before

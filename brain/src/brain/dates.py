@@ -414,6 +414,25 @@ def _adding(text: str, new: list[Saved], same: Callable[[Saved], object],
     return out
 
 
+def notes_below(rows: list[str], i: int) -> list[str]:
+    """The indented lines below an entry, which belong to it."""
+    end = i + 1
+    while end < len(rows) and rows[end].strip() and rows[end][0].isspace():
+        end += 1
+    return rows[i + 1:end]
+
+
+def with_notes(text: str, d: Saved, below: list[str]) -> str:
+    """The page with these indented lines below this date, unless they are there already."""
+    rows = text.split("\n")
+    there = [(i, x) for i, row in enumerate(rows) if (x := parse_line(row, ""))]
+    at = next(i for same in (exactly, same_date) for i, x in there if same(x) == same(d))
+    old = notes_below(rows, at)
+    end = at + 1 + len(old)
+    rows[end:end] = [b for b in below if b not in old]
+    return "\n".join(rows)
+
+
 def _head(text: str, key: str, value: str | None) -> str:
     """The page with this line in its frontmatter, or without it."""
     line = f"{key}: {value}\n" if value is not None else ""
@@ -445,10 +464,11 @@ def _alike(target: DateSet, new: list[Saved]) -> list[str]:
     if not out:
         return []
     more = f" and {len(out) - MAX_ALIKE} more" if len(out) > MAX_ALIKE else ""
-    return [f"At the same time, and I keep both: {'; '.join(out[:MAX_ALIKE])}{more}."]
+    return [f"At the same time, and I keep both: {'; '.join(out[:MAX_ALIKE])}{more}. You can "
+            "also ask me to join the entries on the same date."]
 
 
-def _known(sets: list[DateSet]) -> str:
+def known(sets: list[DateSet]) -> str:
     names = [s.name for s in sets if s.dates]
     return f"I have: {', '.join(names[:MAX_LISTED])}." if names else "I have no saved dates yet."
 
@@ -458,7 +478,7 @@ async def missing(name: str, gw: Gateway, settings: Settings) -> str | None:
     sets = await load(gw, settings)
     found = _find(sets, _slug(name))
     return None if found and found.dates else (
-        f'I have no saved dates called "{name}". {_known(sets)}')
+        f'I have no saved dates called "{name}". {known(sets)}')
 
 
 def _unquoted(name: str) -> str:
@@ -474,7 +494,7 @@ async def merge(sets_said: str, msg: InboundMessage, gw: Gateway, settings: Sett
             for m in re.finditer(r"\s+(?:into|with|to|in|mit|und|and)\s+", sets_said,
                                  re.IGNORECASE)]
     if not said:
-        return f'Which ones? Write "merge dates <name> into <name>". {_known(sets)}'
+        return f'Which ones? Write "merge dates <name> into <name>". {known(sets)}'
     # A name can have one of these words in it.
     found = [(a, b) for a, b in ((_find(full, _slug(x)), _find(full, _slug(y))) for x, y in said)]
     pair = next(((a, b) for a, b in found if a and b), None)
@@ -482,16 +502,17 @@ async def merge(sets_said: str, msg: InboundMessage, gw: Gateway, settings: Sett
         missing = next((said[i][0] if not a else said[i][1] for i, (a, b) in enumerate(found)
                         if a or b), None)
         return (f'I have no saved dates called "{missing}". ' if missing else
-                "I don't know these sets. ") + _known(sets)
+                "I don't know these sets. ") + known(sets)
     text, change = merging(*pair, msg, now)
     if change:
         return changes.ask(store, msg, change, text, settings.people)
     return text
 
 
-def merging(source: DateSet, target: DateSet, msg: InboundMessage, now: datetime
-            ) -> tuple[str, changes.Change | None]:
-    """What to say, and the change to ask about if there is one."""
+def merging(source: DateSet, target: DateSet, msg: InboundMessage, now: datetime,
+            alike: bool = True) -> tuple[str, changes.Change | None]:
+    """What to say, and the change to ask about if there is one. `alike`: also name the entries
+    at the same time."""
     if source.page == target.page:
         return "That is the same set twice.", None
     if reserved(source.name):
@@ -503,7 +524,14 @@ def merging(source: DateSet, target: DateSet, msg: InboundMessage, now: datetime
     added = _into(target, moved, [x for x in (source.source, *source.merged) if x])
     note = (f"{todo_mod.one_line(msg.sender, 40)} moved these dates to {target.name} on "
             f"{now.date().isoformat()}.")
-    rest = [ln for ln in source.text.rstrip("\n").split("\n") if not parse_line(ln, "")]
+    rows, rest = source.text.rstrip("\n").split("\n"), []
+    while rows:
+        below = notes_below(rows, 0) if (d := parse_line(rows[0], "")) else []
+        if d and below:
+            added.text = with_notes(added.text, d, below)
+        elif not d:
+            rest.append(rows[0])
+        del rows[:1 + len(below)]
     emptied = _head(_head("\n".join(rest), "source", None), "merged", None)
     pages = [changes.Page(page=target.page, before=target.text, after=added.text),
              changes.Page(page=source.page, before=source.text,
@@ -518,7 +546,7 @@ def merging(source: DateSet, target: DateSet, msg: InboundMessage, now: datetime
            + (f" {added.known} {'is' if added.known == 1 else 'are'} the same in both."
               if added.known else "")
            + f" Together that is {count(total)} in {target.name}, and {source.name} will be empty."]
-    out += _alike(target, added.new)
+    out += _alike(target, added.new) if alike else []
     if added.reminded:
         out.append(f"{count(added.reminded, 'date gets', 'dates get')} a reminder as well.")
     if ideas:
@@ -529,18 +557,6 @@ def merging(source: DateSet, target: DateSet, msg: InboundMessage, now: datetime
                    f"ones from {source.name}.")
     out.append(changes.SHALL_I)
     return "\n".join(out), change
-
-
-async def merging_said(words: str, msg: InboundMessage, gw: Gateway, llm: Llm,
-                       settings: Settings, now: datetime) -> tuple[str, changes.Change | None]:
-    """A merge in free wording. The first set they name goes into the second."""
-    sets = [s for s in await load(gw, settings) if s.dates]
-    found = [sets[n - 1] for n in await which(words, [s.name for s in sets], llm)] if sets else []
-    if len(found) == 2:
-        return merging(found[0], found[1], msg, now)
-    if len(found) == 1:
-        return f"Which set should I merge with {found[0].name}? {_known(sets)}", None
-    return f"Which two sets do you mean? {_known(sets)}", None
 
 
 # --- sharing a file -----------------------------------------------------------------------
@@ -891,7 +907,7 @@ async def removing_said(words: str, msg: InboundMessage, gw: Gateway, llm: Llm,
     found = [sets[n - 1] for n in dict.fromkeys(await which(words, [s.name for s in sets], llm))
              ] if sets else []
     if not found:
-        return f"Which set of dates do you mean? {_known(sets)}", None
+        return f"Which set of dates do you mean? {known(sets)}", None
     if many := next((s for s in found if reserved(s.name)), None):
         return _many(many), None
     what = " and ".join(f"{s.name} ({count(len(s.dates))})" for s in found)
@@ -912,10 +928,10 @@ async def renaming_said(words: str, msg: InboundMessage, gw: Gateway, llm: Llm,
     sets = await load(gw, settings)
     full = [s for s in sets if s.dates]
     if not full:
-        return _known(sets), None
+        return known(sets), None
     c = await entry_change(words, [s.name for s in full], llm, now)
     if c.op == "unclear" or len(set(c.numbers)) != 1 or not c.title:
-        return f'Which set, and what should it be called? {_known(sets)}', None
+        return f'Which set, and what should it be called? {known(sets)}', None
     old, name = full[c.numbers[0] - 1], _slug(clean(_unquoted(c.title)))
     if reserved(old.name) or reserved(name):
         return (f"{old.name if reserved(old.name) else name} is a page for dates from many "

@@ -7,6 +7,7 @@ day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
 ## 2026-12-29
 - When you ask me to make a date important, I now say if it is important already. A registration deadline I saved earlier without its ⏳ also goes on the todo list then.
+- When you merge sets of dates or ask me to change one, say in your own words what should become of the entries: "merge Swimming and School dates and join entries on the same date", "shorten the names in School dates", "leave out the concerts". I show every new entry first and ask.
 
 ## 2026-12-28
 - Tell me what you want in your own words: "write down that the ladder is at Sam's", "put milk on the list and remind us on Friday to buy a tree". I save it at once and show you what I saved. The short forms like "note: …" still work.

@@ -408,24 +408,11 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
             [dates.parse_page(s.page, pages.text(s.page)) for s in book.sets],
             settings, now.date())
         for d, below in to_important:
-            target.after = _with_notes(target.after, d, below)
+            target.after = dates.with_notes(target.after, d, below)
         out = changes.joined([*out, target])
         # It is written first: until the end, a date is there twice rather than missing.
         out.sort(key=lambda p: p.page != target.page)
     return shown, list(dict.fromkeys(notes)), out
-
-
-def _with_notes(text: str, d: dates.Saved, below: list[str]) -> str:
-    """The page with these indented lines below this date, unless they are there already."""
-    rows = text.split("\n")
-    same = dates.same_date(d)
-    at = next(i for i, row in enumerate(rows)
-              if (there := dates.parse_line(row, "")) and dates.same_date(there) == same)
-    end = at + 1
-    while end < len(rows) and rows[end].strip() and rows[end][0].isspace():
-        end += 1
-    rows[end:end] = [b for b in below if b not in rows[at + 1:end]]
-    return "\n".join(rows)
 
 
 NO_DONE = "Only todos and reminders can be ticked off."
