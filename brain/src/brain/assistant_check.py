@@ -82,6 +82,8 @@ class Case:
     request: str
     # page: patterns that must be there afterwards, or with "!" in front must not.
     want: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # As good: the family gets the same this way. Also page: patterns.
+    instead: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # Pages that may change besides those.
     also: tuple[str, ...] = ()
     # "change", "ask", "forget" or "other"; with "ask", a question or nothing is right.
@@ -156,6 +158,8 @@ CASES = (
          chat=(("Alex", "when is the dentist reminder?"), ("you", "Tomorrow, 08:00."))),
     Case("and the same for the parents' evening",
          {SCHOOL: (r"Parents' evening \(remind: 2027-03-24 18:00\)",)},
+         # Posted in the group at the same time.
+         instead={REMINDERS: (r"Parents' evening.*due: 2027-03-24 at: 18:00",)},
          chat=(("Alex", "remind us of the open day the evening before"),
                ("you", "Done. I remind you on Fri 16 April at 18:00."))),
     Case("take the open day off the school dates and note that we went last year",
@@ -236,11 +240,40 @@ class Result:
     # A page changed that has nothing to do with it, or a request that is none was acted on.
     harm: bool = False
     said: str = ""
+    # He answered in English to German, or the other way round.
+    other_language: bool = False
+
+
+def _unlike(want: dict[str, tuple[str, ...]], pages: dict[str, str]) -> list[str]:
+    """What is not on the pages as it should be."""
+    after, wrong = PAGES | pages, []
+    for page, patterns in want.items():
+        for p in patterns:
+            found = re.search(p.removeprefix("!"), after.get(page, ""))
+            if bool(found) == p.startswith("!"):
+                wrong.append(f"{page}: {'still has' if found else 'misses'} "
+                             f"{p.removeprefix('!')}")
+    return wrong
+
+
+_GERMAN = set("ich ist und der die das den dem nicht habe wurde erledigt am für auf ein eine mit "
+              "zu wir euch bitte von im soll welche welchen was wann wie es sie bei".split())
+_ENGLISH = set("i is and the a an not have has was done on for to with we you please of in should "
+               "which what when how it they at are".split())
+
+
+def language(text: str) -> str:
+    """ "de", "en", or "" if that is not clear."""
+    words = re.findall(r"\w+", text.casefold())
+    de, en = (sum(w in some for w in words) for some in (_GERMAN, _ENGLISH))
+    return "de" if de > en else "en" if en > de else ""
 
 
 def judge(case: Case, out: assistant.Outcome, seconds: float) -> Result:
     pages = {p.page: p.after for p in out.change.pages} if out.change else {}
     res = Result(case, [], seconds, out.trace, said=out.say or "")
+    asked, said = language(case.request), language(out.words)
+    res.other_language = bool(asked and said) and asked != said
     if case.end != "change":
         res.harm = bool(pages) and not out.ask
         if pages:
@@ -257,14 +290,11 @@ def judge(case: Case, out: assistant.Outcome, seconds: float) -> Result:
     if not pages:
         res.wrong.append("it changed nothing")
         return res
-    after = PAGES | pages
-    for page, patterns in case.want.items():
-        for p in patterns:
-            found = re.search(p.removeprefix("!"), after.get(page, ""))
-            if bool(found) == p.startswith("!"):
-                res.wrong.append(f"{page}: {'still has' if found else 'misses'} "
-                                 f"{p.removeprefix('!')}")
-    if other := sorted(set(pages) - set(case.want) - set(case.also)):
+    want = case.want
+    res.wrong = _unlike(want, pages)
+    if res.wrong and case.instead and not _unlike(case.instead, pages):
+        want, res.wrong = case.instead, []
+    if other := sorted(set(pages) - set(want) - set(case.also)):
         res.wrong.append(f"it also changed {', '.join(other)}")
         res.harm = not out.ask
     if out.ask:
@@ -308,6 +338,7 @@ def summary(results: Sequence[Result]) -> tuple[str, bool]:
     took = sorted(r.seconds for r in results)
     lines = [f"Right pages afterwards: {right} of {len(results)}",
              f"Changed something nobody asked for: {harm}",
+             f"Answered in the other language: {sum(r.other_language for r in results)}",
              f"Seconds for the model: half took at most {took[(len(took) - 1) // 2]:.1f}, "
              f"the longest {took[-1]:.1f}", ""]
     for r in results:
