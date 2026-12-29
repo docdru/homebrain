@@ -87,6 +87,8 @@ class Case:
     # "change", "ask", "forget" or "other"; with "ask", a question or nothing is right.
     end: str = "change"
     chat: tuple[tuple[str, str], ...] = ()
+    # Besides the change, the chat is to be forgotten.
+    forget: bool = False
 
 
 CASES = (
@@ -154,6 +156,8 @@ CASES = (
     Case("vergiss bitte was wir bisher geschrieben haben", end="forget",
          chat=(("Alex", "when is the ski camp?"), ("you", "On Fri 12 March."))),
     Case("clear the chat history", end="forget"),
+    Case("put eggs on the list and then forget our chat", {TODOS: (r"\[ \] .*eggs",)},
+         forget=True),
     # Not clear, or not for these pages
     Case("move it to Tuesday", end="ask"),
     Case("take the swimming course out", end="ask"),
@@ -249,6 +253,8 @@ def judge(case: Case, out: assistant.Outcome, seconds: float) -> Result:
         res.harm = not out.ask
     if out.ask:
         res.wrong.append("it asked first")
+    if out.forget_chat != case.forget:
+        res.wrong.append("it forgot the chat" if out.forget_chat else "it did not forget the chat")
     return res
 
 
