@@ -17,7 +17,12 @@ def hidden(monkeypatch):
     ("no sender +10000000001 or " + UUID, "no sender"),
     ("POST /v1/reactions/%2B10000000001", "/v1/reactions/"),
     ("POST /v1/reactions/%2b10000000001", "/v1/reactions/"),
-    ("wiki page Notes/Alice/Important unavailable", "unavailable"),
+    ("wiki.read failed: wiki page Notes/Alice/Important and Bob unavailable", "wiki.read failed: "),
+    ("read failed: Family Notes/Alice's Page (old): Bob", "read failed: "),
+    ("could not add Notes/Alice and Bob.md: permission denied", ": permission denied"),
+    ("unsafe path: '/Inbox/Letter from Alice.pdf'", "unsafe path: '"),
+    (f"unsafe wiki path: {"Notes/Alice's Page"!r}", "unsafe wiki path: \""),
+    (f"unsafe wiki path: {'Notes/Alice\'s "Page" of Bob'!r} refused", "' refused"),
     ("unsafe wiki prefix: 'Notes/Alice and Bob/'", "unsafe wiki prefix"),
     ("git clone failed: git@git.example.org:alice/notes.git", "git clone failed"),
     ("connect to 192.0.2.7 port 443 failed", "port 443 failed"),
@@ -64,7 +69,9 @@ def test_a_traceback_is_redacted_too():
     except ValueError:
         import sys
         record = logging.LogRecord("x", logging.ERROR, "x.py", 1, "failed", (), sys.exc_info())
-    text = logs._Formatter("%(message)s").format(record)
+    record.msg = "Notes/Alice and Bob"
+    text = logs._Formatter("%(levelname)s %(name)s %(message)s").format(record)
+    assert text.startswith("ERROR x <path…>\n") and "test_logs.py" in text
     assert "Traceback" in text and "example.org" not in text
 
 
