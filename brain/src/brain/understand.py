@@ -367,6 +367,8 @@ class NewEntry(BaseModel):
 
 class Rework(BaseModel):
     entries: list[NewEntry] = Field(default_factory=list, max_length=MAX_NUMBERS)
+    # They want other texts than the old ones. Otherwise joining must not lose any.
+    reword: bool = False
     leave_out: Numbers = Field(default_factory=list)
     complete: bool = True
 
@@ -381,9 +383,11 @@ entries: one for each new or changed entry:
 - old: the numbers of the entries it replaces, such as [3, 7]. Never none, and no number twice.
 - text: its text, without date, sign or set. When you join entries and they don't say how, keep all
   that the old texts say: name what they share once and separate the rest with "; ", such as
-  "Deadline: ski camp; choir". Keep the language of the old texts, and add nothing that is neither
-  in them nor in the request. At most 110 characters.
+  "Deadline: ski camp (Alps); choir". Names, numbers and what is in brackets stay, however long it
+  gets. Keep the language of the old texts, and add nothing that is neither in them nor in the
+  request.
 - date: YYYY-MM-DD, only if the date changes
+reword: true only if they ask for shorter or other texts. Joining alone is not that.
 leave_out: the numbers of entries that should go, only if they ask for that
 complete: false if they ask for something with the entries that you can't express here, such as
   other times or reminders. Putting whole sets together is done already, so it doesn't count.
@@ -394,7 +398,7 @@ are joined only if they ask for it."""
 async def rework(words: str, entries: Sequence[str], llm: Llm, now: datetime) -> Rework:
     """What the family wants made of these entries. Nothing in it is checked yet."""
     return await _ask(REWORK.format(today=now.strftime("%A %Y-%m-%d")), _numbered(entries, words),
-                      Rework, llm, max_tokens=300 + 60 * len(entries), seconds=REWORK_SECONDS)
+                      Rework, llm, max_tokens=300 + 100 * len(entries), seconds=REWORK_SECONDS)
 
 
 class Which(BaseModel):

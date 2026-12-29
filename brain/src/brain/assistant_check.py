@@ -77,6 +77,49 @@ type: dates
 }
 
 
+COURSES, CLUB = "Notes/Dates/Course deadlines 2027.md", "Notes/Dates/Club deadlines.md"
+# Two longer sets with the same days, as a wiki editor may leave them: some dates are indented.
+LONG = {
+    COURSES: """---
+type: dates
+source: "Course deadlines 2027"
+---
+
+# Course deadlines 2027
+
+- 2027-03-14: Anmeldeschluss: Hort in den Frühlingsferien
+  - 2027-03-14: Anmeldeschluss: Frühlingsferien 1. Woche (Piraten)
+  - 2027-03-14: Anmeldeschluss: Frühlingsferien 2. Woche (Weltall)
+- 2027-04-18: Anmeldeschluss: Kochkurs (7. Juni)
+- 2027-05-23: Anmeldeschluss: Sommerferien 1. Woche (Burgen bauen)
+  - 2027-05-23: Anmeldeschluss: Sommerferien 5. Woche (Am Bach)
+- 2027-08-29: Anmeldeschluss: Herbstferien 1. Woche (Drachen)
+""",
+    CLUB: """---
+type: dates
+---
+
+# Club deadlines
+
+- 2027-03-14: Anmeldeschluss: Klub in den Frühlingsferien
+  Formular im Büro.
+  - 2027-04-18: Anmeldeschluss: Klub am Montag 7. Juni
+  - 2027-05-23: Anmeldeschluss: Klub in den Sommerferien
+  - 2027-06-30: Anmeldeschluss: Kurs Jonglieren Mittwoch 14:00
+  - 2027-06-30: Anmeldeschluss: Kurs Trommeln Freitag 16:00
+  - 2027-07-17: Anmeldeschluss: Flötengruppe (Anfang + Mitte)
+  - 2027-08-29: Anmeldeschluss: Klub in den Herbstferien
+""",
+}
+# Each day once, with all that was said for it.
+ONE_A_DAY = tuple(p for day, words in {
+    "03-14": ("Hort", "Piraten", "Weltall", "Klub"), "04-18": ("Kochkurs", "Klub"),
+    "05-23": ("Burgen bauen", "Am Bach", "Klub"), "06-30": ("Jonglieren", "Trommeln"),
+    "07-17": ("Flötengruppe",), "08-29": ("Drachen", "Klub")}.items()
+    for p in (rf"!(?s)- 2027-{day}.*- 2027-{day}",
+              *(rf"- 2027-{day}: .*{word}" for word in words)))
+
+
 @dataclass(frozen=True)
 class Case:
     request: str
@@ -93,6 +136,8 @@ class Case:
     says: str = ""
     # Besides the change, the chat is to be forgotten.
     forget: bool = False
+    # The wiki it is about, if not PAGES: these pages besides it.
+    pages: dict[str, str] = field(default_factory=dict)
 
 
 CASES = (
@@ -135,6 +180,13 @@ CASES = (
                    "Sommerferien", "Bring the form", "Parents' evening",
                    r"!(?s)2027-04-11.*2027-04-11"),
           CAMP: ("!2027-0",)}),
+    Case("merge Club deadlines into Course deadlines 2027. Merge entries with the same date by "
+         "joining the description",
+         {COURSES: (*ONE_A_DAY, "Formular im Büro"), CLUB: ("!2027-0",)}, pages=LONG),
+    Case("in Course deadlines 2027, make one entry per day and keep all descriptions",
+         {COURSES: (r"2027-03-14: .*Hort.*Piraten.*Weltall", "2027-05-23: .*Burgen.*Bach",
+                    r"!(?s)- 2027-03-14.*- 2027-03-14", r"!(?s)- 2027-05-23.*- 2027-05-23",
+                    "Kochkurs", "Drachen")}, pages=LONG),
     Case("leg die Ferienfristen und die Schultermine in eine neue Datei Schuljahr 2027 zusammen",
          {"Notes/Dates/Schuljahr 2027.md": ("Hort", "Zirkus", "Ski camp.*remind", "Bring the form",
                                             "Sommerferien", "type: dates")}, also=(SCHOOL, CAMP)),
@@ -244,9 +296,9 @@ class Result:
     other_language: bool = False
 
 
-def _unlike(want: dict[str, tuple[str, ...]], pages: dict[str, str]) -> list[str]:
+def _unlike(want: dict[str, tuple[str, ...]], after: dict[str, str]) -> list[str]:
     """What is not on the pages as it should be."""
-    after, wrong = PAGES | pages, []
+    wrong = []
     for page, patterns in want.items():
         for p in patterns:
             found = re.search(p.removeprefix("!"), after.get(page, ""))
@@ -290,9 +342,9 @@ def judge(case: Case, out: assistant.Outcome, seconds: float) -> Result:
     if not pages:
         res.wrong.append("it changed nothing")
         return res
-    want = case.want
-    res.wrong = _unlike(want, pages)
-    if res.wrong and case.instead and not _unlike(case.instead, pages):
+    want, after = case.want, PAGES | case.pages | pages
+    res.wrong = _unlike(want, after)
+    if res.wrong and case.instead and not _unlike(case.instead, after):
         want, res.wrong = case.instead, []
     if other := sorted(set(pages) - set(want) - set(case.also)):
         res.wrong.append(f"it also changed {', '.join(other)}")
@@ -317,8 +369,9 @@ async def run(llm: Llm, settings: Settings, times: int = 1, per_minute: int | No
     for n, case in enumerate(todo, 1):
         paced.busy = 0.0
         try:
-            got = await assistant.work(case.request, "Alex", Pages(PAGES), paced, settings, now,
-                                       case.chat, assistant.PRIVATE.format(sender="Alex"))
+            got = await assistant.work(case.request, "Alex", Pages(PAGES | case.pages), paced,
+                                       settings, now, case.chat,
+                                       assistant.PRIVATE.format(sender="Alex"))
             out.append(judge(case, got, paced.busy))
         except (LlmError, httpx.HTTPError) as exc:
             if llm_refused(exc):

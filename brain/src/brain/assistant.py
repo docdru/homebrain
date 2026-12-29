@@ -130,7 +130,8 @@ Rules:
 - You can't do anything but change these pages. Never say that you did something else.
 
 How lines must look, because other code reads them:
-- Dates are on pages in {dates}, one line each:
+- Dates are on pages in {dates}, one line each, not indented. If one is indented below another, it
+  is still an entry of its own:
   - 2027-01-12: Ski camp
   - 2027-01-12 to 2027-01-16 08:00: Ski camp (remind: 2027-01-11 18:00)
   - 2027-01-14 19:00-21:00: Parents' evening
@@ -265,10 +266,18 @@ def _new_lines(p: changes.Page) -> list[str]:
     return [row for row in p.after.split("\n") if row.strip() and row not in old]
 
 
+def _twice(text: str) -> set[str]:
+    rows = [_plain(row) for row in text.split("\n") if _DATE_LIKE.match(row)]
+    return {row for row in rows if rows.count(row) > 1}
+
+
 def problems(pages: Sequence[changes.Page], settings: Settings, now: datetime) -> list[str]:
     """Lines that other code could not read any more."""
     out = []
     for p in pages:
+        if p.page.startswith(settings.dates_prefix):
+            twice = _twice(p.after) - _twice(p.before)
+            out += [f"{p.page}: this date is there twice: {row}" for row in sorted(twice)]
         for row in _new_lines(p):
             if p.page.startswith(settings.dates_prefix) and _DATE_LIKE.match(row):
                 d = dates.parse_line(row, "")
@@ -329,7 +338,10 @@ def _plain(row: str) -> str:
 
 
 def _row(row: str) -> str:
-    """Without what makes no difference. An indented line belongs to the entry above it."""
+    """Without what makes no difference. An indented line belongs to the entry above it, but a date
+    is always an entry of its own."""
+    if _DATE_LIKE.match(row):
+        return _plain(row)
     return ("  " if row[:1].isspace() else "") + _plain(row)
 
 

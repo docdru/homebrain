@@ -391,3 +391,17 @@ def test_a_reminder_is_as_good_on_its_own_page():
     good = judge(case, after(REMINDERS, line.format(24)), 1)
     assert not good.wrong and not good.harm and good.other_language
     assert judge(case, after(REMINDERS, line.format(25)), 1).harm
+
+
+def test_a_date_must_not_be_there_twice_afterwards(settings):
+    row = "- 2027-04-11: Fair"
+    page = changes.Page(page=SCHOOL, before=f"# S\n\n{row}\n", after=f"# S\n\n{row}\n  {row}\n")
+    assert "there twice" in assistant.problems([page], settings, NOW)[0]
+    assert not assistant.problems([page.model_copy(update={"before": page.after})], settings, NOW)
+
+
+def test_an_indented_date_is_the_same_date_at_the_margin():
+    row = "- 2027-04-11: Fair"
+    page = changes.Page(page=SCHOOL, before=f"- 2027-04-10: A\n  {row}\n",
+                        after=f"- 2027-04-10: A\n{row}\n")
+    assert "Fair" not in assistant.report([page])
