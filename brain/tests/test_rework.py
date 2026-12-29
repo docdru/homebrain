@@ -247,3 +247,30 @@ async def test_a_note_of_a_group_is_no_date(fake):
     text = f"- School\n  - {day(1)}: A\n    note\n- {day(2)}: B\n    - {day(3)}: C\n      note\n"
     assert dates.flat(text) == (f"- School\n  - {day(1)}: A\n    note\n- {day(2)}: B\n"
                                 f"- {day(3)}: C\n  note\n")
+
+
+@pytest.mark.parametrize("indent", [" ", "  ", "\t"])
+async def test_a_page_with_all_dates_indented_looks_flat_and_is(fake, say, ask, indent):  # noqa: F811
+    """In the wiki nobody sees that every line is indented."""
+    for page in (CAMP, SCHOOL):
+        rows = fake.pages[page].split("\n")
+        fake.pages[page] = "\n".join(indent + r if r[:1] in {"-", " "} and r != "---" else r
+                                     for r in rows)
+    before = dict(fake.pages)
+    reply = await ask("Merge Camp into School dates, join the same dates", "Camp", "School dates",
+                      new=JOIN)
+    assert "leaves 6 dates" in reply
+    await say("yes")
+    page = fake.pages[SCHOOL]
+    assert page.count("\n- ") == 6 and page.count("week 1") == page.count("week 2") == 1
+    assert "\n  Bring the form.\n" in page and "\n  At the office.\n" in page
+    assert f"{indent}- " not in page
+    await say("undo")
+    assert fake.pages == before
+
+
+def test_a_date_added_to_an_indented_page_is_not_a_parent():
+    text = f"# S\n\n  - {day(1)}: A\n    note\n  - {day(3)}: C\n"
+    new = dates.parse_line(f"- {day(2)}: B", "")
+    assert dates._adding(text, [new], dates.exactly).text == (
+        f"# S\n\n- {day(1)}: A\n  note\n- {day(2)}: B\n- {day(3)}: C\n")

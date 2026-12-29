@@ -382,10 +382,11 @@ class _Added:
 
 def _adding(text: str, new: list[Saved], same: Callable[[Saved], object],
             resign: bool = False) -> _Added:
-    """The page with these dates too. No line is moved or removed; the only changes to one are a
-    reminder that the same date brings along, and its sign if the deadline is now on the todo list
-    or, with `resign`, if the family just said what kind it is."""
-    rows = text.rstrip("\n").split("\n")
+    """The page with these dates too, all of them at the margin. No line is moved up, down or
+    removed; the only changes to one are a reminder that the same date brings along, and its sign
+    if the deadline is now on the todo list or, with `resign`, if the family just said what kind it
+    is."""
+    rows = flat(text).rstrip("\n").split("\n")
     out = _Added("")
     for d in sorted(new, key=lambda d: d.line):
         there = [(i, old) for i, row in enumerate(rows) if (old := parse_line(row, ""))]
@@ -424,22 +425,31 @@ def notes_below(rows: list[str], i: int) -> list[str]:
     return rows[i + 1:end]
 
 
+ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
+
+
 def flat(text: str) -> str:
-    """The page with no date indented below another one, as a wiki editor may leave them. The notes
-    below such a date move along."""
+    """The page with its dates at the margin, and the notes below them moved along. A wiki editor
+    may indent all of them, which looks the same in the wiki, or some below another one. Only the
+    dates below an entry that is no date, such as "- School", stay below it."""
     out: list[str] = []
-    in_date, indent = False, 0  # below a date at the margin; how much this entry moves left
-    for row in text.split("\n"):
-        own = len(row) - len(row.lstrip())
-        is_date = bool(parse_line(row, ""))
+    rows = text.split("\n")
+    indent = 0  # how much the entry moves left
+    for i, row in enumerate(rows):
+        own = _indent(row)
+        if parse_line(row, ""):
+            above = next((r for r in reversed(rows[:i]) if r.strip() and _indent(r) < own), "")
+            indent = 0 if ITEM.match(above) and not parse_line(above, "") else own
+            out.append(row[indent:])
+            continue
         if row.strip() and not own:
-            in_date, indent = is_date, 0
-        elif is_date:
-            indent = own if in_date else 0
-        # A note stays indented, however it was.
-        cut = own if is_date and indent else min(indent, max(own - 2, 0))
-        out.append(row[cut:])
+            indent = 0
+        out.append(row[min(indent, max(own - 2, 0)):])  # a note stays indented, however it was
     return "\n".join(out)
+
+
+def _indent(row: str) -> int:
+    return len(row) - len(row.lstrip())
 
 
 def with_notes(text: str, d: Saved, below: list[str]) -> str:
