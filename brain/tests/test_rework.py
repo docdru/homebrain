@@ -6,7 +6,7 @@ import pytest
 from test_dates import day, msg, say  # noqa: F401 - say is a fixture
 from test_wishes import TODOS, wants
 
-from brain import rework
+from brain import dates, rework
 
 CAMP, SCHOOL = "Notes/Dates/Camp.md", "Notes/Dates/School dates.md"
 
@@ -147,7 +147,7 @@ async def test_a_merge_goes_on_without_a_proposal(fake, say):  # noqa: F811
 async def test_the_short_command_with_more_to_say(fake, say):  # noqa: F811
     fake.llm_replies = ['{"numbers": [1, 2]}', '{"entries": [{"old": [1, 2], "text": "Both"}]}']
     reply = await say("merge dates Camp into School dates and join the same date")
-    assert "Both" in reply and "instead of:" in reply
+    assert "Deadline: day care; week 1" in reply and "instead of:" not in reply
     assert "now has 7 dates" in await say("yes")
 
 
@@ -194,3 +194,83 @@ async def test_only_a_question_of_its_own_is_answered(fake, ask, end, words, ans
     await ask(f"In Camp, can you join the same dates{end}", "Camp", do="rework_set",
               new=[(["week 1"], "First")], also=[("answer", words)])
     assert (len(fake.llm_calls) > 2) is answered
+
+
+async def test_indented_dates_are_entries_and_not_notes(fake, say, ask):  # noqa: F811
+    """A wiki editor can leave dates indented below another one."""
+    fake.pages[CAMP] = (f"---\ntype: dates\n---\n\n# Camp\n\n- {day(10)}: Deadline: day club\n"
+                        f"  Form at the desk.\n  - {day(20)}: Deadline: Monday club\n"
+                        f"    Ring twice.\n  - {day(30)}: Deadline: choir (class 1)\n")
+    fake.pages[SCHOOL] = (f"---\ntype: dates\n---\n\n# School dates\n\n- {day(10)}: Deadline: "
+                          f"week 1 (Pirates)\n  - {day(10)}: Deadline: week 2 (Space)\n"
+                          f"- {day(20)}: Deadline: training\n")
+    before = dict(fake.pages)
+    reply = await ask("Merge Camp into School dates, join the same dates", "Camp", "School dates",
+                      new=[(["week 1", "week 2", "day club"], "Deadline: week 1; 2; day club"),
+                           (["Monday", "training"], "Deadline: Monday club; training")])
+    assert "Together that is 6 dates" in reply and "leaves 3 dates" in reply
+    assert "instead of" not in reply
+    await say("yes")
+    assert fake.pages[SCHOOL].split("# School dates\n\n")[1] == (
+        f"- {day(10)}: Deadline: day club; week 1 (Pirates); week 2 (Space)\n"
+        f"  Form at the desk.\n"
+        f"- {day(20)}: Deadline: Monday club; training\n  Ring twice.\n"
+        f"- {day(30)}: Deadline: choir (class 1)\n")
+    assert "Deadline" not in fake.pages[CAMP]
+    await say("undo")
+    assert fake.pages == before
+
+
+async def test_other_texts_only_if_they_ask(fake, ask):
+    new = [(["choir", "Fair"], "Choir")]
+    fake.pages[SCHOOL] = fake.pages[SCHOOL].replace("☑ ", "")
+    reply = await ask("one entry a day", "School dates", do="rework_set", new=new)
+    assert "Deadline: choir; Fair" in reply and "instead of" not in reply
+    reply = await ask("one entry a day, only the choir", "School dates", do="rework_set", new=new,
+                      reword=True)
+    assert ": Choir\n  instead of:" in reply
+
+
+async def test_a_long_merge_is_done_in_one_go(fake, say, ask):  # noqa: F811
+    for page, name in ((CAMP, "Camp"), (SCHOOL, "School")):
+        fake.pages[page] = "# X\n\n" + "".join(
+            f"- {day(50 + i)}: {name} {i}: {'long ' * 10}end\n" for i in range(30))
+    reply = await ask("Merge Camp into School dates, join the same dates", "Camp", "School dates",
+                      new=[([f"Camp {i}:", f"School {i}:"], "") for i in range(30)])
+    assert "leaves 30 dates" in reply and "every word kept" in reply and "not fit" not in reply
+    await say("yes")
+    page = fake.pages[SCHOOL]
+    assert page.count("\n- ") == 30 and page.count("Camp ") == page.count("School ") == 30
+
+
+async def test_a_note_of_a_group_is_no_date(fake):
+    text = f"- School\n  - {day(1)}: A\n    note\n- {day(2)}: B\n    - {day(3)}: C\n      note\n"
+    assert dates.flat(text) == (f"- School\n  - {day(1)}: A\n    note\n- {day(2)}: B\n"
+                                f"- {day(3)}: C\n  note\n")
+
+
+@pytest.mark.parametrize("indent", [" ", "  ", "\t"])
+async def test_a_page_with_all_dates_indented_looks_flat_and_is(fake, say, ask, indent):  # noqa: F811
+    """In the wiki nobody sees that every line is indented."""
+    for page in (CAMP, SCHOOL):
+        rows = fake.pages[page].split("\n")
+        fake.pages[page] = "\n".join(indent + r if r[:1] in {"-", " "} and r != "---" else r
+                                     for r in rows)
+    before = dict(fake.pages)
+    reply = await ask("Merge Camp into School dates, join the same dates", "Camp", "School dates",
+                      new=JOIN)
+    assert "leaves 6 dates" in reply
+    await say("yes")
+    page = fake.pages[SCHOOL]
+    assert page.count("\n- ") == 6 and page.count("week 1") == page.count("week 2") == 1
+    assert "\n  Bring the form.\n" in page and "\n  At the office.\n" in page
+    assert f"{indent}- " not in page
+    await say("undo")
+    assert fake.pages == before
+
+
+def test_a_date_added_to_an_indented_page_is_not_a_parent():
+    text = f"# S\n\n  - {day(1)}: A\n    note\n  - {day(3)}: C\n"
+    new = dates.parse_line(f"- {day(2)}: B", "")
+    assert dates._adding(text, [new], dates.exactly).text == (
+        f"# S\n\n- {day(1)}: A\n  note\n- {day(2)}: B\n- {day(3)}: C\n")

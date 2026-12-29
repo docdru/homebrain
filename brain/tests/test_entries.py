@@ -396,6 +396,14 @@ async def test_notes_below_a_date_move_with_it(fake, say, change):  # noqa: F811
     assert "Bring the form." in await change("take the concert out", "concert", op="remove")
 
 
+async def test_a_date_indented_below_another_one_stays(fake, say, change):  # noqa: F811
+    fake.pages[OPTIONAL] += f"  Bring the form.\n  - {day(33)}: Fair\n"
+    await change("take the concert out", "concert", op="remove")
+    await say("yes")
+    page = fake.pages[OPTIONAL]
+    assert f"- {day(33)}: Fair" in page and "concert" not in page and "form" not in page
+
+
 async def test_a_yes_and_what_was_saved_before_it_are_one_undo(fake, say):  # noqa: F811
     before = dict(fake.pages)
     fake.understood = [wants(("fact", "Kim likes tea"), ("todo", "bread"))] * 2

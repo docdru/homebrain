@@ -198,13 +198,13 @@ class Offer(BaseModel):
 # --- lines and pages ----------------------------------------------------------------------
 
 
-def clean(text: str) -> str:
+def clean(text: str, limit: int = 120) -> str:
     """Text from a file made safe for one wiki line: no links, markup, mentions or 'remind:'."""
-    flat = re.sub(r"[\[\]<>`|]", " ", todo_mod.one_line(text, 200))
+    flat = re.sub(r"[\[\]<>`|]", " ", todo_mod.one_line(text, max(200, limit)))
     flat = re.sub(r"\(\s*remind:", "(", flat, flags=re.IGNORECASE)
     while m := SIGN.match(flat):  # only the brain and the family say what kind a date is
         flat = flat[m.end():]
-    return todo_mod.one_line(people.to_wiki(flat, {}), 120)
+    return todo_mod.one_line(people.to_wiki(flat, {}), limit)
 
 
 def from_shared(d: SharedDate, settings: Settings) -> Saved:
@@ -382,10 +382,11 @@ class _Added:
 
 def _adding(text: str, new: list[Saved], same: Callable[[Saved], object],
             resign: bool = False) -> _Added:
-    """The page with these dates too. No line is moved or removed; the only changes to one are a
-    reminder that the same date brings along, and its sign if the deadline is now on the todo list
-    or, with `resign`, if the family just said what kind it is."""
-    rows = text.rstrip("\n").split("\n")
+    """The page with these dates too, all of them at the margin. No line is moved up, down or
+    removed; the only changes to one are a reminder that the same date brings along, and its sign
+    if the deadline is now on the todo list or, with `resign`, if the family just said what kind it
+    is."""
+    rows = flat(text).rstrip("\n").split("\n")
     out = _Added("")
     for d in sorted(new, key=lambda d: d.line):
         there = [(i, old) for i, row in enumerate(rows) if (old := parse_line(row, ""))]
@@ -415,11 +416,40 @@ def _adding(text: str, new: list[Saved], same: Callable[[Saved], object],
 
 
 def notes_below(rows: list[str], i: int) -> list[str]:
-    """The indented lines below an entry, which belong to it."""
+    """The indented lines below an entry, which belong to it. An indented date does not: it is an
+    entry of its own."""
     end = i + 1
-    while end < len(rows) and rows[end].strip() and rows[end][0].isspace():
+    while (end < len(rows) and rows[end].strip() and rows[end][0].isspace()
+           and not parse_line(rows[end], "")):
         end += 1
     return rows[i + 1:end]
+
+
+ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
+
+
+def flat(text: str) -> str:
+    """The page with its dates at the margin, and the notes below them moved along. A wiki editor
+    may indent all of them, which looks the same in the wiki, or some below another one. Only the
+    dates below an entry that is no date, such as "- School", stay below it."""
+    out: list[str] = []
+    rows = text.split("\n")
+    indent = 0  # how much the entry moves left
+    for i, row in enumerate(rows):
+        own = _indent(row)
+        if parse_line(row, ""):
+            above = next((r for r in reversed(rows[:i]) if r.strip() and _indent(r) < own), "")
+            indent = 0 if ITEM.match(above) and not parse_line(above, "") else own
+            out.append(row[indent:])
+            continue
+        if row.strip() and not own:
+            indent = 0
+        out.append(row[min(indent, max(own - 2, 0)):])  # a note stays indented, however it was
+    return "\n".join(out)
+
+
+def _indent(row: str) -> int:
+    return len(row) - len(row.lstrip())
 
 
 def with_notes(text: str, d: Saved, below: list[str]) -> str:
@@ -540,6 +570,8 @@ def merging(source: DateSet, target: DateSet, msg: InboundMessage, now: datetime
                 "another set into it."), None
     # What was optional because of its page stays optional.
     ideas = source.quiet and not target.quiet
+    before = target.text, source.text
+    target, source = (replace(s, text=flat(s.text)) for s in (target, source))
     moved = [replace(d, sign=d.sign or IDEA) if ideas else d for d in source.dates]
     added = _into(target, moved, [x for x in (source.source, *source.merged) if x])
     note = (f"{todo_mod.one_line(msg.sender, 40)} moved these dates to {target.name} on "
@@ -553,8 +585,8 @@ def merging(source: DateSet, target: DateSet, msg: InboundMessage, now: datetime
             rest.append(rows[0])
         del rows[:1 + len(below)]
     emptied = _head(_head("\n".join(rest), "source", None), "merged", None)
-    pages = [changes.Page(page=target.page, before=target.text, after=added.text),
-             changes.Page(page=source.page, before=source.text,
+    pages = [changes.Page(page=target.page, before=before[0], after=added.text),
+             changes.Page(page=source.page, before=before[1],
                           after=f"{emptied.rstrip()}\n\n{note}\n")]
     total = len(target.dates) + len(added.new)
     change = changes.Change(

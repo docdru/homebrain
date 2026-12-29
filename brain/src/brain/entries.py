@@ -287,10 +287,11 @@ class _Pages:
         return self.rows.setdefault(page, list(self.before[page].split("\n")))
 
     def remove(self, page: str, i: int) -> list[str]:
-        """Also takes the indented lines below, which belong to the entry."""
+        """Also takes the indented lines below, which belong to the entry unless they are dates."""
         rows = self.of(page)
         end = i + 1
-        while end < len(rows) and (row := rows[end]) and row.strip() and row[0].isspace():
+        while end < len(rows) and (row := rows[end]) and row.strip() and (
+                row[0].isspace() and not dates.parse_line(row, "")):
             end += 1
         gone = [r for r in rows[i:end] if r is not None]
         rows[i:end] = [None] * (end - i)

@@ -4,8 +4,12 @@ Here the model gets room and code sets the limits. The model sees the entries of
 family named and the whole request, and proposes what the new entries are, each with the numbers
 of the old ones it replaces. Code decides what may come of that:
 
-- only pages of saved dates change, and only after a "yes" to every new and left out line; what
-  doesn't fit in one message stays as it is, and the answer says so
+- only pages of saved dates change, and only after a "yes"
+- joining entries keeps all their words unless the family wants other texts; if the proposal loses
+  some, code joins the texts itself
+- every line that says something else than before, or goes, is shown first; if they don't all fit in
+  one message, the rest stay as they are and the answer says so. Joined entries that keep every
+  word are done anyway, and named by their day if there is no room for them
 - an entry the model doesn't mention stays; one it makes up, or uses twice, is not used
 - times, reminders, notes below an entry and what kind it is come from the old entries
 
@@ -33,7 +37,10 @@ log = logging.getLogger(__name__)
 # In the short command "merge dates A into B", what sounds like more than two names.
 MORE = re.compile(r"\b(?:same|join|combine|gleiche[nmrs]?|zusammenfassen)\b", re.IGNORECASE)
 # How much of the question the new lines may take. The rest of it is short.
-MAX_SHOWN = 1900
+MAX_SHOWN = 1600
+MAX_DAYS = 8
+# A joined entry can be longer than one from a document.
+MAX_TITLE = 500
 MAX_ENTRIES = 120
 MAX_AHEAD = timedelta(days=550)
 NOT_WORKED_OUT = "I could not work out what should happen to the single entries, so they all stay."
@@ -51,6 +58,8 @@ class _Result:
     out: list[str] = field(default_factory=list)
     # How many changes would not fit in the question.
     left: int = 0
+    # Joined entries that keep every word and are not in `shown`: the day, and how many they were.
+    joined: list[tuple[date, int]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -71,9 +80,30 @@ def _when(d: Saved) -> tuple:
     return d.day, d.last, d.at, d.until
 
 
-def _new(c: NewEntry, old: list[Saved], now: datetime) -> Saved | None:
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"\w+", text.casefold()))
+
+
+def _join(old: list[Saved]) -> str:
+    """The texts of these entries as one, with what they all start with ("Deadline: ") once."""
+    titles = list({d.title.casefold(): d.title for d in old}.values())
+    start = titles[0].partition(": ")[0] + ": "
+    if len(titles) > 1 and all(t.casefold().startswith(start.casefold()) for t in titles):
+        return start + "; ".join(t[len(start):] for t in titles)
+    return "; ".join(titles)
+
+
+def _title(c: NewEntry, old: list[Saved], reword: bool) -> str:
+    whole = _join(old)
+    title = dates.clean(c.text, MAX_TITLE) if c.text else whole
+    if len(old) > 1 and not reword and _words(whole) - _words(title):
+        return whole  # nobody asked to lose any of it
+    return title
+
+
+def _new(c: NewEntry, old: list[Saved], now: datetime, reword: bool) -> Saved | None:
     """The new entry, or None if it can't be used."""
-    title = dates.clean(c.text) if c.text else old[0].title
+    title = _title(c, old, reword)
     base, keep = old[0], old
     if c.date:
         try:
@@ -102,6 +132,9 @@ def _new(c: NewEntry, old: list[Saved], now: datetime) -> Saved | None:
 def _seen(old: list[Saved], new: Saved) -> bool:
     """Whether the new line shows everything that the old ones said."""
     text = new.title.casefold()
+    if len(old) > 1:
+        return all(_when(d) == _when(new) for d in old) and (
+            {w for d in old for w in _words(d.title)} == _words(text))
     return all(_when(d) == _when(new) and all(
         p in text for p in d.title.casefold().split(": ", 1)) for d in old)
 
@@ -116,7 +149,7 @@ class _Page:
         """The notes below an entry."""
         end = i + 1
         while end < len(self.rows) and (row := self.rows[end]) and row.strip() and (
-                row[0].isspace()):
+                row[0].isspace() and not parse_line(row, "")):
             end += 1
         return [r for r in self.rows[i + 1:end] if r is not None]
 
@@ -134,6 +167,7 @@ class _Page:
 def _carry_out(plan: Rework, text: str, listed: list[tuple[int, Saved]], settings: Settings,
                now: datetime) -> _Result:
     page = _Page(text)
+    todo: list[tuple[list[int], Saved, str, bool]] = []
     res = _Result(text)
     used: set[int] = set()
     size, partly, kinds, on_list = 0, not plan.complete, False, False
@@ -141,10 +175,11 @@ def _carry_out(plan: Rework, text: str, listed: list[tuple[int, Saved]], setting
 
     def fits(shown: str) -> bool:
         nonlocal size
-        size += len(to_display(shown, settings.people)) + 1
-        if size > MAX_SHOWN:
-            res.left += 1
-        return size <= MAX_SHOWN
+        more = len(to_display(shown, settings.people)) + 1
+        if size + more > MAX_SHOWN:
+            return False
+        size += more
+        return True
 
     for c in plan.entries:
         numbers = sorted(set(c.old))
@@ -155,21 +190,32 @@ def _carry_out(plan: Rework, text: str, listed: list[tuple[int, Saved]], setting
         if len({d.sign == TAKEN for d in old}) > 1:
             apart.append(old[0].day)
             continue
-        new = _new(c, old, now)
+        new = _new(c, old, now, plan.reword)
         if not new:
             partly = True
             continue
         used |= set(numbers)
         if len(old) == 1 and new == old[0]:
             continue
+        seen = _seen(old, new)
         shown = f"• {_show(new)}"
-        if not _seen(old, new):
+        if not seen:
             shown += f"\n  instead of: {' | '.join(_show(d) for d in old)}"
-        if not fits(shown):
+        todo.append((numbers, new, shown, seen and len(old) > 1))
+    # What needs a look gets the room first.
+    fit = {id(t) for t in sorted(todo, key=lambda t: t[3]) if fits(t[2])}
+    for t in todo:
+        numbers, new, shown, keeps_all = t
+        old = [listed[n - 1][1] for n in numbers]
+        if id(t) in fit:
+            res.shown.append(shown)
+        elif keeps_all:
+            res.joined.append((new.day, len(old)))
+        else:
+            res.left += 1
             continue
         below = [b for n in numbers for b in page.take(listed[n - 1][0])]
         page.rows[listed[numbers[0] - 1][0]] = "\n".join([new.line, *dict.fromkeys(below)])
-        res.shown.append(shown)
         kinds = kinds or len({d.sign for d in old}) > 1
         on_list = on_list or new.sign == TAKEN
     for n in dict.fromkeys(plan.leave_out):
@@ -183,6 +229,13 @@ def _carry_out(plan: Rework, text: str, listed: list[tuple[int, Saved]], setting
             page.take(i)
             res.out.append(shown)
             on_list = on_list or d.sign == TAKEN
+        else:
+            res.left += 1
+    if res.joined:
+        days = [f"{fmt(day)} ({n})" for day, n in res.joined]
+        res.notes.append(
+            "Joined in the same way, with every word kept: " + ", ".join(days[:MAX_DAYS])
+            + (f" and {len(days) - MAX_DAYS} more" if len(days) > MAX_DAYS else "") + ".")
     if apart:
         res.notes.append(f"I keep entries on {', '.join(map(fmt, sorted(set(apart))))} apart, "
                          f"because only some of them are on the todo list ({TAKEN}).")
@@ -193,7 +246,8 @@ def _carry_out(plan: Rework, text: str, listed: list[tuple[int, Saved]], setting
         res.notes.append(f"The todos for the ones with {TAKEN} stay as they are.")
     if res.left:
         res.notes.append(f"{count(res.left, 'more change does', 'more changes do')} not fit in "
-                         "this message, so those entries stay for now. Ask me again for the rest.")
+                         "this message, so those entries stay for now. After your \"yes\", ask me "
+                         "again for the rest.")
     if partly:
         res.notes.append(PART)
     res.text = page.text
@@ -266,7 +320,7 @@ async def _merge(words: str, source: DateSet, target: DateSet, msg: InboundMessa
 
 async def _change(words: str, here: DateSet, llm: Llm, settings: Settings, now: datetime
                   ) -> tuple[str, changes.Change | None]:
-    res = await _work_out(words, here.text, {}, here.name, llm, settings, now)
+    res = await _work_out(words, dates.flat(here.text), {}, here.name, llm, settings, now)
     if not res.lines:
         return "\n".join([f"I found nothing to change in {here.name}.", *res.notes]), None
     total = len(dates.parse_page(here.page, res.text).dates)
