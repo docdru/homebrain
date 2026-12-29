@@ -260,11 +260,10 @@ NO_ANSWER = re.compile(
 MAX_NO_ANSWER = 200
 
 
-# What a turn of the history can hold. The free steps need his own lists for a follow-up, and he
-# sees them there as they were sent; prompts for an answer get only the start. Only a pasted text
-# can be longer than one message.
+# How much of a turn prompts for an answer get. The free steps need his own lists and what was
+# pasted for a follow-up, so for them nothing is cut here: the gateway limits what comes in, and a
+# reply is one message.
 TURN_CHARS = 500
-FREE_TURN_CHARS = 4 * changes.MAX_REPLY
 
 
 def earlier(history: list[dict[str, str]]) -> str:
@@ -297,7 +296,8 @@ def _asks(reply: str) -> bool:
 
 
 def remember(store: Store, msg: InboundMessage, reply: str, now: datetime,
-             limit: int = TURN_CHARS) -> None:
+             whole: bool = False) -> None:
+    limit = None if whole else TURN_CHARS
     turns = recent(store, msg, now)
     turns += [{"t": now.timestamp(), "who": msg.sender, "text": msg.text[:limit]},
               {"t": now.timestamp(), "who": "you", "text": reply[:limit],
@@ -329,7 +329,7 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
         # Also after a short command: "the second one is done" goes on from "todos".
         # As the runner sends it.
         reply = changes.fit([reply], settings.people)
-        remember(store, msg, reply, datetime.now(settings.tz), FREE_TURN_CHARS)
+        remember(store, msg, reply, datetime.now(settings.tz), whole=True)
     return reply
 
 

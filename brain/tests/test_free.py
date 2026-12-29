@@ -121,6 +121,18 @@ async def test_a_long_question_is_still_open(fake, say, store):
     assert "Number 54" in prompts(fake)[-1] and "Or?" in prompts(fake)[-1]
 
 
+@pytest.mark.parametrize("size", [17_000, 20_000])
+async def test_a_long_pasted_message_is_known_to_its_end(fake, say, size):
+    # 20,000 characters is the most that the gateway passes on.
+    text = "What do you think of this? ".ljust(size - 13, "x") + " the last one"
+    fake.understood = [wants(("answer", "")), wants(("change_entry", "add the last one"))]
+    fake.llm_replies = ["Nice."]
+    assert len(text) == size and await say(text) == "Nice."
+    fake.llm_replies = [step("ask", say="Where?")]
+    await say("add the last one to the todos")
+    assert text in prompts(fake)[-1]
+
+
 async def test_a_question_before_an_answer_is_still_open(fake, say):
     fake.understood = [wants(("change_entry", "move the camp"), ("answer", "when is the concert"))]
     fake.llm_replies = [step("ask", say="To which day?"), "On Monday."]
@@ -206,7 +218,7 @@ async def test_only_in_private_chats_and_only_if_switched_on(fake, say, gw, llm,
 async def test_long_replies_are_kept_whole_for_the_free_steps_only(on, store):
     from datetime import datetime
     now = datetime.now(on.tz)
-    chat.remember(store, msg("x"), "y" * 3900, now, chat.FREE_TURN_CHARS)
+    chat.remember(store, msg("x"), "y" * 3900, now, whole=True)
     history = recent(store, msg("x"), now)
     assert len(history[-1]["text"]) == 3900 and len(chat.earlier(history)) < 700
 
