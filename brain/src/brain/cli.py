@@ -14,7 +14,7 @@ import httpx
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel
 
-from . import ocr, understanding_check
+from . import assistant_check, ocr, understanding_check
 from .brief import compose, deliver
 from .gateway_client import Gateway
 from .llm import Llm, LlmError
@@ -149,6 +149,21 @@ async def check_understanding(settings: Settings, gw: Gateway, own: str = "",
     return 0 if passed else 1
 
 
+async def _check_assistant(settings: Settings, times: int, per_minute: int | None) -> int:
+    gw = Gateway(settings.gateway_url)
+    try:
+        llm = Llm(gw, settings.model, settings.reasoning, settings.think_tokens)
+        print(f"model {settings.model}, {len(assistant_check.CASES)} requests, {times} times each")
+        results = await assistant_check.run(
+            llm, settings, times, per_minute,
+            lambda line: print(line, file=sys.stderr, flush=True))
+    finally:
+        await gw.close()
+    text, passed = assistant_check.summary(results)
+    print(f"{text}\n\n{'passed' if passed else 'not passed'}")
+    return 0 if passed else 1
+
+
 async def _check_understanding(settings: Settings, own: str, only_own: bool, times: int,
                                per_minute: int | None) -> int:
     gw = Gateway(settings.gateway_url)
@@ -193,12 +208,19 @@ def main() -> None:
     u.add_argument("--per-minute", type=_count, default=None,
                    help="calls a minute (default: half of what the model server allows, or "
                         f"{understanding_check.PER_MINUTE} if it doesn't say)")
+    a = sub.add_parser("check-assistant",
+                       help="test what the model does with requests about invented pages")
+    a.add_argument("--times", type=_count, default=1, help="how often (default: %(default)s)")
+    a.add_argument("--per-minute", type=_count, default=None, help="calls a minute")
     args = parser.parse_args()
     settings = Settings.from_env()
     if args.cmd == "run":
         asyncio.run(_run(settings))
     elif args.cmd == "brief":
         asyncio.run(_brief(settings, args.date or datetime.now(settings.tz).date(), args.send))
+    elif args.cmd == "check-assistant":
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        sys.exit(asyncio.run(_check_assistant(settings, args.times, args.per_minute)))
     elif args.cmd == "check-understanding":
         # One line per call would bury the result.
         logging.getLogger("httpx").setLevel(logging.WARNING)

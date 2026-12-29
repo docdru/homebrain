@@ -128,6 +128,17 @@ has no limit: an unneeded answer does no harm if the group is mostly for the bra
 for an unneeded "Shall I?"; only what the brain would do without a yes counts as harm. A third of the messages are kept
 back and only counted.
 
+### Can it work with its pages?
+
+`check-assistant` tries the next way of working, where the model looks up and changes the brain's
+pages in free steps instead of picking from a list of actions. It gives the model invented pages and
+requests, and compares the pages afterwards with what they should be. Your real pages are neither
+read nor changed, and nothing in the chat uses this yet. It takes about five to ten minutes:
+
+```sh
+docker compose run --rm --no-deps brain brain check-assistant
+```
+
 Your own messages are the better test. Put some in a file under `local/`, which git ignores, one
 per line as `expected | message`. The top of
 [understanding_cases.txt](../brain/src/brain/understanding_cases.txt) explains the form. The model's

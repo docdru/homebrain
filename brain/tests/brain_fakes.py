@@ -95,7 +95,8 @@ class FakeGateway:
                 "contacts": [] if self.birthdays is None else ["family", "alex"],
                 "birthday_recipients": [] if self.birthdays is None else ["s-alex"],
                 "wiki": True, "shared_wikis": list(self.shared_pages),
-                "wiki_writable_prefixes": [], "files": False, "files_writable_dirs": [],
+                "wiki_writable_prefixes": ["Briefs/", "Notes/", "Todos/"],
+                "files": False, "files_writable_dirs": [],
                 "messaging": True, "members": self.members, "llm_models": ["test-model"]})
         if path.startswith("/v1/shared-wikis/") and path.endswith("/tasks"):
             pages = self.shared_pages[path.split("/")[3]]

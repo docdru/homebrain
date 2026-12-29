@@ -1,0 +1,313 @@
+"""Requests about the brain's own pages, done in free steps (assistant.py)."""
+
+import json
+import re
+from dataclasses import replace
+
+import pytest
+from brain.assistant import Edit, difference, lost, problems, report
+from brain.assistant_check import CAMP, CASES, NOTES, PAGES, REMINDERS, SCHOOL, TODOS, Pages, judge
+from brain.understanding_check import NOW
+
+from brain import assistant, changes
+
+
+def step(do: str, **more) -> str:
+    return json.dumps({"do": do, **more})
+
+
+def edit(page: str, *edits: tuple, **more) -> str:
+    return step("change", changes=[{"page": page, "edits": [
+        dict(zip(("op", "line", "text", "to"), e, strict=False)) for e in edits]}], **more)
+
+
+FITS, NOT = '{"fits": true}', '{"fits": false, "wrong": "The camp is gone."}'
+DONE = step("done", say="Done.")
+
+
+@pytest.fixture
+def work(fake, llm, settings):
+    async def _work(request: str, *replies: str, **more) -> assistant.Outcome:
+        fake.llm_replies = list(replies)
+        s = replace(settings, people={"Alex": "alex"}, todo_pages=[TODOS])
+        out = await assistant.work(request, "Alex", Pages(PAGES), llm, s, NOW, **more)
+        assert fake.llm_replies == []
+        return out
+    return _work
+
+
+def line(page: str, words: str) -> int:
+    return next(n for n, r in enumerate(PAGES[page].split("\n"), 1) if words in r)
+
+
+async def test_adding_needs_no_check(fake, work):
+    out = await work("put milk on the list", edit(TODOS, ("add", -1, "- [ ] milk")), DONE)
+    assert not out.ask and out.change.pages[0].after.endswith("- [ ] milk\n")
+    assert out.say == "Done.\n\nTodos/Family:\n+ - [ ] milk" and '"undo"' in out.change.done
+    first = fake.llm_calls[0]["messages"][1]["content"]
+    assert "Your pages:" in first and "3: - [ ] milk money" in first  # there from the start
+
+
+async def test_joining_entries_of_two_pages(work):
+    old = line(SCHOOL, "Hort")
+    out = await work(
+        "merge them", step("look", pages=[SCHOOL, CAMP.removesuffix(".md")]),
+        step("change", changes=[
+            {"page": SCHOOL, "edits": [
+                {"op": "replace", "line": old, "text": "- 2027-04-11: ⏳ Anmeldeschluss: Hort in "
+                 "den Osterferien; Osterferien 1. Woche (Zirkus)"},
+                {"op": "add", "line": -1, "text": "- 2027-05-09: ⏳ Anmeldeschluss: Pfingstferien "
+                 "(Boote)\n- 2027-06-20: ⏳ Anmeldeschluss: Sommerferien (Wald)"}]},
+            {"page": CAMP, "edits": [{"op": "replace", "line": line(CAMP, "Zirkus"),
+                                      "to": line(CAMP, "Wald"),
+                                      "text": "Moved to School dates."}]}]),
+        DONE, FITS)
+    assert not out.ask and [p.page for p in out.change.pages] == [SCHOOL, CAMP]
+    assert "Osterferien | - 2027-04-11: ⏳ Anmeldeschluss: Osterferien 1. Woche (Zirkus) → " \
+        in out.say
+    assert out.say.count("moved to Notes/Dates/School dates: - 2027-0") == 2
+    assert "−" not in out.say
+    assert lost(out.change.pages) == 0
+    case = next(c for c in CASES if c.request.startswith("Merge"))
+    assert judge(case, out, 1).wrong == []
+
+
+async def test_unreadable_lines_go_back_to_the_model(fake, work):
+    n = line(REMINDERS, "Dentist")
+    out = await work(
+        "dentist at 9", edit(REMINDERS, ("replace", n, "- [ ] Dentist (Alex) due: Tuesday")), DONE,
+        edit(REMINDERS, ("replace", n, "- [ ] Dentist (Alex) due: 2027-03-02 at: 09:00")), DONE,
+        FITS)
+    assert "Other code can't read" in fake.llm_calls[2]["messages"][1]["content"]
+    assert "at: 09:00" in out.change.pages[0].after and not out.ask
+
+
+async def test_the_second_look_is_heard_once_then_the_family_decides(fake, work):
+    bad = edit(SCHOOL, ("delete", line(SCHOOL, "Ski camp")))
+    out = await work("take the open day out", bad, DONE, NOT, DONE, NOT)
+    assert "The camp is gone." in fake.llm_calls[3]["messages"][1]["content"]
+    assert out.ask and "I'm not sure about this: The camp is gone." in out.say
+
+
+async def test_a_lot_that_is_lost_is_asked_first(work, fake, llm, settings):
+    many = PAGES | {SCHOOL: PAGES[SCHOOL] + "".join(
+        f"- 2027-08-{d:02}: {name} fair\n" for d, name in enumerate(
+            "Apple Pear Plum Cherry Fig Date Grape Lemon Lime Melon Peach".split(), 1))}
+    fake.llm_replies = [step("change", changes=[{"page": SCHOOL, "whole": "# School dates"}]),
+                        DONE, FITS]
+    out = await assistant.work("empty it", "Alex", Pages(many), llm, settings, NOW)
+    assert out.ask and "lines would be gone" in out.say
+
+
+@pytest.mark.parametrize(("page", "why"), [
+    ("Private/Diary.md", "can't write"), ("Briefs/2027-03-01.md", "can't write"),
+    ("Notes/../Private/Diary.md", "can't write")])
+async def test_other_pages_can_not_be_written(fake, work, page, why):
+    out = await work("x", step("change", changes=[{"page": page, "whole": "hello"}]), DONE)
+    assert out.change is None and why in fake.llm_calls[1]["messages"][1]["content"]
+
+
+async def test_asking_and_leaving_it_to_others(work):
+    out = await work("move it", step("ask", say="Move what?"))
+    assert (out.say, out.change) == ("Move what?", None)
+    assert (await work("hello", step("other"))).say is None
+    out = await work("clear the chat", step("forget_chat"), step("done"))
+    assert out.forget_chat and out.change is None and out.say == assistant.FORGOTTEN
+    out = await work("clear the chat. when is the camp?", step("forget_chat"), step("other"))
+    assert out.forget_chat and out.say is None
+
+
+@pytest.mark.parametrize("forget_first", [True, False])
+async def test_forgetting_the_chat_and_a_change(work, forget_first):
+    steps = [step("forget_chat"), edit(TODOS, ("add", -1, "- [ ] eggs"))]
+    out = await work("eggs, and forget the chat", *(steps if forget_first else steps[::-1]), DONE)
+    assert out.forget_chat and out.change.pages[0].after.endswith("- [ ] eggs\n")
+    assert assistant.FORGOTTEN in out.say and "+ - [ ] eggs" in out.say
+
+
+async def test_searching_and_the_chat_before(fake, work):
+    out = await work("and the ladder?", step("search", words="ladder"),
+                     step("done", say="Nothing to do."), chat=[("you", "It is in the attic.")])
+    assert out.change is None
+    assert "you: It is in the attic." in fake.llm_calls[0]["messages"][1]["content"]
+    assert f"{NOTES}, line 3:" in fake.llm_calls[1]["messages"][1]["content"]
+
+
+async def test_it_ends_after_some_steps(work):
+    out = await work("x", *[step("search", words="ladder")] * assistant.MAX_STEPS)
+    assert "too many steps" in out.say and out.change is None
+
+
+async def test_what_it_did_is_written_and_undone(fake, gw, llm, settings, store):
+    from test_dates import msg
+    fake.pages = dict(PAGES)
+    fake.llm_replies = [edit(TODOS, ("add", -1, "- [ ] milk")), DONE]
+    out = await assistant.work("milk", "Alex", gw, llm, replace(settings, todo_pages=[TODOS]), NOW)
+    assert fake.pages == PAGES
+    assert "undo" in await changes.carry_out(out.change, msg("x"), gw, store, NOW)
+    assert fake.pages[TODOS].endswith("- [ ] milk\n")
+    await changes.undo(msg("undo"), gw, store, NOW)
+    assert fake.pages == PAGES
+
+
+def test_edits_use_the_numbers_the_model_saw():
+    text = "a\nb\nc\nd\n"
+    got = assistant._edited(text, [
+        Edit(op="add", line=0, text="top"), Edit(op="replace", line=2, to=3, text="B\nC\nX"),
+        Edit(op="add", line=3, text="below"), Edit(op="add", line=-1, text="end")])
+    assert got == "top\na\nB\nC\nX\nbelow\nd\nend\n"
+    assert assistant._edited(text, [Edit(op="delete", line=1, to=4)]) == ""
+    for bad in (Edit(op="delete", line=5), Edit(op="add", line=9, text="x"),
+                Edit(op="add", line=1), Edit(op="replace", line=3, to=2, text="x")):
+        with pytest.raises(ValueError):
+            assistant._edited(text, [bad])
+    with pytest.raises(ValueError, match="twice"):
+        assistant._edited(text, [Edit(op="delete", line=1, to=2), Edit(op="delete", line=2)])
+
+
+@pytest.mark.parametrize(("page", "row", "bad"), [
+    (SCHOOL, "- 2027-05-08 14:00: Fair", False), (SCHOOL, "- 8.5.2027: Fair", True),
+    (SCHOOL, "- 2027-05-08: Fair (remind: Friday)", True), (SCHOOL, "- a list entry", False),
+    (REMINDERS, "- [ ] Cake due: 2027-03-05 at: 17:00", False), (REMINDERS, "- [ ] Cake", True),
+    (REMINDERS, "- [ ] Cake due: 2027-02-05", True), (TODOS, "- [ ] Cake", False),
+    (TODOS, "- [ ] Cake due: Friday", True),
+    (REMINDERS, "- [ ] Cake due: 2027-03-05 at: 5pm", True)])
+def test_what_other_code_can_not_read(settings, page, row, bad):
+    p = changes.Page(page=page, before="", after=f"{row}\n")
+    assert bool(problems([p], settings, NOW)) is bad
+
+
+def test_the_report_is_the_real_difference():
+    before = "# T\n\n- 2027-01-01: one\n- 2027-01-02: two\n- 2027-01-03: three\n"
+    after = "# T\n\n- 2027-01-03: three\n- 2027-01-05: two\n- 2027-01-09: new thing\n"
+    pages = [changes.Page(page="Notes/T.md", before=before, after=after)]
+    assert report(pages) == ("Notes/T:\n• - 2027-01-02: two → - 2027-01-05: two\n"
+                             "+ - 2027-01-09: new thing\n− - 2027-01-01: one")
+    assert lost(pages) == 1 and difference(pages)[0].moved == {}
+    assert "more changes" in report(pages, room=60)
+
+
+def test_the_cases_are_sound():
+    for c in CASES:
+        assert (c.end == "change") == bool(c.want), c
+        # Without any change, every case fails.
+        assert not c.want or any(
+            bool(re.search(p.removeprefix("!"), PAGES.get(page, ""))) == p.startswith("!")
+            for page, ps in c.want.items() for p in ps), c
+
+
+async def test_the_check_runs_and_reports(fake, llm, settings, monkeypatch):
+    from brain import assistant_check, understanding_check
+    monkeypatch.setattr(understanding_check, "PER_MINUTE", 1_000_000)
+    monkeypatch.setattr(assistant_check, "Pace", lambda llm, n: understanding_check.Pace(
+        llm, 1_000_000))
+    fake.llm_replies = [edit(TODOS, ("add", -1, "- [ ] milk and bread")), DONE, step("other")]
+    cases = [c for c in CASES if c.request in {"put milk and bread on the list",
+                                               "when is the ski camp?"}]
+    text, passed = assistant_check.summary(await assistant_check.run(
+        llm, settings, cases=cases))
+    assert passed and "2 of 2" in text
+
+
+def page(name: str, before: str, after: str) -> changes.Page:
+    return changes.Page(page=f"Notes/{name}.md", before=before, after=after)
+
+
+HEAD = "---\ntype: dates\n---\n\n# Camp\n\n- 2027-01-01: one\n"
+
+
+@pytest.mark.parametrize(("before", "after", "shown"), [
+    (HEAD, HEAD.replace("dates", "notes"), "• type: dates → type: notes"),
+    (HEAD, HEAD.replace("# Camp", "# Something else"), "• # Camp → # Something else"),
+    (HEAD, HEAD.replace("dates\n", "dates\nbrief: no\n"), "+ brief: no"),
+    (HEAD, HEAD.replace("---\n\n", "\n\n"), "− ---"),
+    ("- a b\n  Bring it.\n- c d\n", "- a b\n- c d\n  Bring it.\n",
+     "↕ now below - c d:   Bring it."),
+    ("- a b\n  Bring it.\n", "- a b\nBring it.\n", "•   Bring it. → Bring it."),
+    ("# A\n- one\n# B\n- two\n", "# A\n# B\n- two\n- one\n", "↕ now below # B: - one"),
+    ("- one\n- two\n", "- two\n- one\n", "↕ some lines are in another order"),
+    ("- one\n", "- one\n\n", "only spaces or empty lines")])
+async def test_nothing_changes_unseen(fake, llm, before, after, shown):
+    pages = [page("Camp", before, after)]
+    assert report(pages) == f"Notes/Camp:\n{shown}" and lost(pages) == ("−" in shown)
+    assert not assistant.only_adds(pages) or shown.startswith("only")
+    fake.llm_replies = [FITS]
+    await assistant.check("x", pages, llm)
+    assert shown in fake.llm_calls[0]["messages"][1]["content"]
+
+
+def test_what_belongs_to_a_changed_entry_is_not_named_again():
+    pages = [page("Camp", f"{HEAD}  Bring it.\n", HEAD.replace("# Camp", "# Tents").replace(
+        "01: one", "02: one") + "  Bring it.\n")]
+    assert "↕" not in report(pages) and "Bring" not in report(pages)
+
+
+def test_a_new_page_and_a_moved_line_are_named():
+    pages = [page("A", HEAD, HEAD.replace("- 2027-01-01: one\n", "")),
+             page("B", "", HEAD.replace("# Camp", "# B"))]
+    assert report(pages) == "Notes/A:\nmoved to Notes/B: - 2027-01-01: one\n\n" \
+                            "Notes/B (new page):\n1 line came from Notes/A"
+
+
+async def test_too_many_changes_to_check_are_asked(fake, llm, monkeypatch):
+    monkeypatch.setattr(assistant, "MAX_SHOWN", 10)
+    assert not (await assistant.check("x", [page("A", "- one\n", "- two\n")], llm)).fits
+    assert not fake.llm_calls
+
+
+ONE, TWO = "- 2027-01-01: ski camp", "- 2027-02-02: choir evening"
+
+
+@pytest.mark.parametrize("pages", [
+    # The source grows and the target shrinks, so their sizes say nothing.
+    [page("A", f"# A\n{ONE}\n", f"# A\n{'- long new line ' * 9}\n"),
+     page("B", f"# B\n{'- old ' * 30}\n", f"# B\n{ONE}\n")],
+    # Each gets a line from the other.
+    [page("A", f"# A\n{ONE}\n", f"# A\n{TWO}\n"), page("B", f"# B\n{TWO}\n", f"# B\n{ONE}\n")],
+    # Joined into a line of another page.
+    [page("A", f"# A\n{ONE}\n{TWO}\n", f"# A\n{TWO}\n"),
+     page("B", "# B\n- 2027-01-01: fair\n", "# B\n- 2027-01-01: fair; ski camp\n")]])
+@pytest.mark.parametrize("works", range(4))
+async def test_half_of_a_move_loses_nothing(fake, gw, store, monkeypatch, pages, works):
+    from test_dates import msg
+    before = {p.page: p.before for p in pages}
+    fake.pages = dict(before)
+    change = changes.Change(t=NOW.timestamp(), pages=assistant.in_order(pages), message="x",
+                            done="Done.")
+    write, count = gw.wiki_write, iter(range(9))
+
+    async def failing(*args, **more):
+        if next(count) >= works:
+            raise RuntimeError("no connection")
+        return await write(*args, **more)
+    monkeypatch.setattr(gw, "wiki_write", failing)
+    if works:
+        said = await changes.carry_out(change, msg("x"), gw, store, NOW)
+        assert ("Only half" in said) is (works < len(change.pages))
+    else:
+        with pytest.raises(RuntimeError):
+            await changes.carry_out(change, msg("x"), gw, store, NOW)
+    everything = "".join(fake.pages.values())
+    assert "ski camp" in everything and "choir" in everything or TWO not in "".join(before.values())
+    if works >= len(change.pages):
+        assert fake.pages == {p.page: p.after for p in pages}
+    monkeypatch.setattr(gw, "wiki_write", write)
+    if works:
+        await changes.undo(msg("undo"), gw, store, NOW)
+    assert fake.pages == before
+
+
+async def test_both_pages_of_a_move_say_what_happened(fake, llm):
+    moved = [page("A", f"# A\n{ONE}\n", "# A\n"), page("B", "# B\n", f"# B\n{ONE}\n")]
+    into = [page("A", f"# A\n{ONE}\n", "# A\n"),
+            page("B", "# B\n- 2027-01-01: fair\n", "# B\n- 2027-01-01: fair; ski camp\n")]
+    assert report(moved) == (f"Notes/A:\nmoved to Notes/B: {ONE}\n\n"
+                             "Notes/B:\n1 line came from Notes/A")
+    assert report(into) == (f"Notes/A:\nnow in a line of Notes/B: {ONE}\n\nNotes/B:\n"
+                            f"• {ONE} | - 2027-01-01: fair → - 2027-01-01: fair; ski camp")
+    fake.llm_replies = [FITS, FITS]
+    for pages in (moved, into):
+        assert not assistant.only_adds(pages)
+        await assistant.check("x", pages, llm)
+    assert "only spaces" not in str(fake.llm_calls)
+    assert "came from Notes/A" in fake.llm_calls[0]["messages"][1]["content"]
