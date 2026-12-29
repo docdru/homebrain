@@ -330,7 +330,7 @@ images = { gateway = "ghcr.io/docdru/homebrain-gateway", brain = "ghcr.io/docdru
 backup = ["data/brain/brain.sqlite"]
 ```
 
-- Leave `health_url` out: nothing here has a port on the server, and both images check themselves.
+- Leave `health_url` out: nothing here has a port on the server, and both images check themselves. The brain counts as healthy after its first full round of work.
 - Leave `signal` out of `services`: its log shows phone numbers, and tap-deploy can't update it.
 - `.env` must not set `COMPOSE_FILE`, or Compose ignores the file in which tap-deploy pins the
   version.

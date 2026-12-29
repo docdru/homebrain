@@ -1,26 +1,30 @@
-# Builds, pushes and signs both images, for tags like v1.2.3 only, so the signature names the exact
-# version. Based on docdru/tap-deploy, which installs an update only if both are signed.
+# Builds, signs and publishes both images, for tags like v1.2.3 only, so the signature names the
+# exact version. Based on docdru/tap-deploy, which installs an update only if both are signed.
+# An image gets its tags last: until both are built and signed, nothing points to either.
 name: release
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+'] # GitHub's own patterns: + is "one or more", . is a dot
 
 permissions: {}
 
+concurrency: release
+
 jobs:
-  image:
+  images:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
       id-token: write
-    strategy:
-      fail-fast: false
-      matrix:
-        app: [gateway, brain]
     steps:
+      - name: Version
+        id: version
+        run: |
+          [[ "$GITHUB_REF" =~ ^refs/tags/v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -34,17 +38,36 @@ jobs:
       - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
-          images: ghcr.io/${{ github.repository }}-${{ matrix.app }}
+          images: ghcr.io/${{ github.repository }}
           tags: type=semver,pattern={{version}}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        id: build
+      - name: Build gateway
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: gateway
         with:
           context: .
-          file: ${{ matrix.app }}/Dockerfile
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          file: gateway/Dockerfile
           labels: ${{ steps.meta.outputs.labels }}
-      - name: Sign
+          outputs: type=image,name=ghcr.io/${{ github.repository }}-gateway,push-by-digest=true,name-canonical=true,push=true
+      - name: Build brain
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: brain
+        with:
+          context: .
+          file: brain/Dockerfile
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=ghcr.io/${{ github.repository }}-brain,push-by-digest=true,name-canonical=true,push=true
+      - name: Sign both, then tag both
         env:
-          IMAGE: ghcr.io/${{ github.repository }}-${{ matrix.app }}@${{ steps.build.outputs.digest }}
-        run: cosign sign --yes "${IMAGE,,}"
+          GATEWAY: ghcr.io/${{ github.repository }}-gateway@${{ steps.gateway.outputs.digest }}
+          BRAIN: ghcr.io/${{ github.repository }}-brain@${{ steps.brain.outputs.digest }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          images=("${GATEWAY,,}" "${BRAIN,,}")
+          for image in "${images[@]}"; do cosign sign --yes "$image"; done
+          for tag in "$VERSION" latest; do
+            for image in "${images[@]}"; do
+              docker buildx imagetools create -t "${image%@*}:$tag" "$image"
+              # The signature is for this digest, so the tag must lead to exactly it.
+              test "$(docker buildx imagetools inspect "${image%@*}:$tag" --format '{{.Manifest.Digest}}')" = "${image#*@}"
+            done
+          done

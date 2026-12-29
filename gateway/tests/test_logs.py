@@ -16,6 +16,9 @@ def hidden(monkeypatch):
     ("error '401' for url 'https://cal.example.org/dav/alice'", "error '401' for url"),
     ("no sender +10000000001 or " + UUID, "no sender"),
     ("POST /v1/reactions/%2B10000000001", "/v1/reactions/"),
+    ("POST /v1/reactions/%2b10000000001", "/v1/reactions/"),
+    ("wiki page Notes/Alice/Important unavailable", "unavailable"),
+    ("unsafe wiki prefix: 'Notes/Alice and Bob/'", "unsafe wiki prefix"),
     ("git clone failed: git@git.example.org:alice/notes.git", "git clone failed"),
     ("connect to 192.0.2.7 port 443 failed", "port 443 failed"),
     ("CONFLICT (content): Merge conflict in Notes/Alice and Bob.md", "CONFLICT (content)"),
@@ -29,6 +32,10 @@ def test_private_details_are_taken_out(line, left):
 
 
 def test_what_explains_a_failure_stays():
+    for line in ("secrets/forgejo is wrong for refs/heads/main",
+                 'File "/app/.venv/lib/python3.13/site-packages/brain/cli.py", line 3',
+                 "expected text/html"):
+        assert logs.redact(line) == line
     for line in ("wiki.read failed: login failed (check secrets/forgejo, access.yaml)",
                  "listening on http://signal is not said, 0.0.0.0:8000 is",
                  ):
