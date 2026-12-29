@@ -130,10 +130,15 @@ async def situation(msg: InboundMessage, earlier: list[str], gw: Gateway, settin
         heard=audience.recent(store, now) if msg.in_group else ())
 
 
+def vague(words: str) -> bool:
+    """ "that": it says nothing without what was said before."""
+    return all(w in _VAGUE for w in re.findall(r"\w+", words.casefold()))
+
+
 def _to_save(action: Action, text: str, alone: bool) -> tuple[str, bool]:
     """The words to save as they are in the message, and whether that is certain."""
     words = action.words.strip()
-    if all(w in _VAGUE for w in re.findall(r"\w+", words.casefold())):
+    if vague(words):
         return "", False
     m = re.search(r"\s+".join(re.escape(w) for w in words.split()), text, re.IGNORECASE)
     if not m:
@@ -202,7 +207,7 @@ async def carry_out(got: Understood, text: str, where: Situation, msg: InboundMe
             shown = changes.ask(store, msg, change, shown, settings.people, follows=bool(saved))
         if change and shown != changes.TOO_LONG:
             out.question = shown
-            if change.reworked and not _asks_too(actions):
+            if change.reworked and not asks_too(actions):
                 out.answer = False  # "join them …" was taken for a question of its own
         else:
             out.done.append(shown)
@@ -216,7 +221,7 @@ async def carry_out(got: Understood, text: str, where: Situation, msg: InboundMe
 
 
 # Asking for an answer: "when is …", "tell me about …", "is the party in there"
-_ASKS = re.compile(r"\b(?:who|what|when|where|which|why|how|tell|show|say|explain|list|find|check|"
+ASKS = re.compile(r"\b(?:who|what|when|where|which|why|how|tell|show|say|explain|list|find|check|"
                    r"wer|was|wann|wo|wohin|woher|welche[rsnm]?|warum|wieso|wie|wieviele?|sage?|"
                    r"zeige?|nenne?|erkläre?|such|suche|schau|prüfe?)\b|"
                    r"^(?:is|are|do|does|did|has|have|ist|sind|hat|haben|gibt)\b", re.IGNORECASE)
@@ -226,12 +231,12 @@ _CHANGES = re.compile(r"\b(?:merg|join|combin|shorten|reword|renam|leav|remov|de
                       r"lösch|behalt|verschieb|mach)\w*", re.IGNORECASE)
 
 
-def _asks_too(actions: list[Action]) -> bool:
+def asks_too(actions: list[Action]) -> bool:
     """Whether there is something to answer beside a change of a set of dates. The model said so;
     only if its words are clearly one more thing to do with the entries ("join those on the same
     date"), they belong to the change."""
     words = next((a.words.strip() for a in actions if a.do == "answer"), None)
-    return words is not None and (bool(_ASKS.search(words)) or not _CHANGES.search(words))
+    return words is not None and (bool(ASKS.search(words)) or not _CHANGES.search(words))
 
 
 def _keep_undo(before: list[changes.Page], saved: list[changes.Page], msg: InboundMessage,
