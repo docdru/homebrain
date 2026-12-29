@@ -27,12 +27,14 @@ from .understand import (
     HARMLESS,
     EntryChange,
     ListReply,
+    Rework,
     Situation,
     Understood,
     entry_change,
     from_message,
     list_reply,
     may,
+    rework,
     said,
     understand,
     which,
@@ -66,7 +68,7 @@ MAX_SECONDS = 2.5
 @dataclass(frozen=True)
 class Case:
     text: str
-    # understand, replies, changes, reminders or which
+    # understand, replies, changes, rework, reminders or which
     kind: str
     # The answers that are fine.
     expected: tuple[str, ...]
@@ -217,6 +219,17 @@ def _change_text(c: EntryChange) -> str:
     return " ".join(out)
 
 
+def _rework_text(r: Rework) -> str:
+    """Which entries are joined, changed or left out. Not the texts: many can be right."""
+    out = []
+    for e in sorted(r.entries, key=lambda e: sorted(e.old)):
+        numbers = sorted(set(e.old))
+        out.append(("join " if len(numbers) > 1 else "text ") + " ".join(map(str, numbers))
+                   + (f" date={e.date}" if e.date else ""))
+    out += [f"out {' '.join(map(str, sorted(set(r.leave_out))))}"] if r.leave_out else []
+    return ", ".join(out + ([] if r.complete else ["partly"])) or "none"
+
+
 async def _try(case: Case, llm: Llm) -> Result:
     start = time.monotonic()
 
@@ -235,6 +248,8 @@ async def _try(case: Case, llm: Llm) -> Result:
             got = _reply_text(await list_reply(case.text, case.entries, llm), len(case.entries))
         elif case.kind == "changes":
             got = _change_text(await entry_change(case.text, case.entries, llm, NOW))
+        elif case.kind == "rework":
+            got = _rework_text(await rework(case.text, case.entries, llm, NOW))
         elif case.kind == "which":
             got = " ".join(map(str, sorted(await which(case.text, case.entries, llm)))) or "none"
         elif case.kind == "reminders":

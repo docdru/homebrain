@@ -1,0 +1,278 @@
+"""Changing the entries of a set of dates freely: join them, reword them, leave some out.
+
+Here the model gets room and code sets the limits. The model sees the entries of the sets the
+family named and the whole request, and proposes what the new entries are, each with the numbers
+of the old ones it replaces. Code decides what may come of that:
+
+- only pages of saved dates change, and only after a "yes" to every new and left out line; what
+  doesn't fit in one message stays as it is, and the answer says so
+- an entry the model doesn't mention stays; one it makes up, or uses twice, is not used
+- times, reminders, notes below an entry and what kind it is come from the old entries
+
+Titles can be from somebody else's document. The worst one can do here is a wrong proposal, which
+the family sees.
+"""
+
+import logging
+import re
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta
+
+from homebrain_contracts import InboundMessage
+
+from . import changes, dates
+from .dates import IDEA, OPEN, TAKEN, DateSet, Saved, count, fmt, parse_line
+from .gateway_client import Gateway
+from .llm import Llm, LlmError
+from .people import to_display
+from .settings import Settings
+from .understand import NewEntry, Rework, rework, which
+
+log = logging.getLogger(__name__)
+
+# In the short command "merge dates A into B", what sounds like more than two names.
+MORE = re.compile(r"\b(?:same|join|combine|gleiche[nmrs]?|zusammenfassen)\b", re.IGNORECASE)
+# How much of the question the new lines may take. The rest of it is short.
+MAX_SHOWN = 1900
+MAX_ENTRIES = 120
+MAX_AHEAD = timedelta(days=550)
+NOT_WORKED_OUT = "I could not work out what should happen to the single entries, so they all stay."
+PART = ("I could not do everything you asked with the entries. What I would do is only what you "
+        "see here.")
+WAITING = ("The dates I showed you before are not saved yet. Tell me which set to add them to, if "
+           "you want to keep them.")
+
+
+@dataclass
+class _Result:
+    text: str
+    # The new entries and the ones that go, as the family sees them.
+    shown: list[str] = field(default_factory=list)
+    out: list[str] = field(default_factory=list)
+    # How many changes would not fit in the question.
+    left: int = 0
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def lines(self) -> list[str]:
+        return [*self.shown, *(["Left out:", *self.out] if self.out else [])]
+
+
+def _show(d: Saved) -> str:
+    when = fmt(d.day) + (f" to {fmt(d.last)}" if d.last > d.day else "")
+    if d.at:
+        when += f" {d.at:%H:%M}" + (f"–{d.until:%H:%M}" if d.until else "")
+    remind = ", ".join(f"{r:%a %d %b %H:%M}" for r in d.reminders)
+    return f"{d.sign} {when}: {d.title}".strip() + (
+        f" (reminder: {remind})" if remind and d.sign != TAKEN else "")
+
+
+def _when(d: Saved) -> tuple:
+    return d.day, d.last, d.at, d.until
+
+
+def _new(c: NewEntry, old: list[Saved], now: datetime) -> Saved | None:
+    """The new entry, or None if it can't be used."""
+    title = dates.clean(c.text) if c.text else old[0].title
+    base, keep = old[0], old
+    if c.date:
+        try:
+            day = date.fromisoformat(c.date)
+        except ValueError:
+            return None
+        base = next((d for d in old if d.day == day), base)
+        if day != base.day:
+            if not now.date() <= day <= now.date() + MAX_AHEAD:
+                return None
+            moved = day - base.day
+            # On another day, only the reminders of the entry it comes from make sense.
+            base = replace(base, day=day, last=base.last + moved,
+                           reminders=tuple(at for r in base.reminders
+                                           if (at := r + moved) > now.replace(tzinfo=None)))
+            keep = [base]
+    signs = {d.sign for d in old}
+    sign = next(s for s in ("", OPEN, IDEA, TAKEN) if s in signs)
+    reminders = base.reminders if len(old) == 1 else tuple(sorted(
+        {r for d in keep for r in d.reminders if r > now.replace(tzinfo=None)}))
+    new = replace(base, title=title, sign=sign, reminders=reminders)
+    back = parse_line(new.line, base.group)
+    return new if title and back and (back.title, back.day) == (new.title, new.day) else None
+
+
+def _seen(old: list[Saved], new: Saved) -> bool:
+    """Whether the new line shows everything that the old ones said."""
+    text = new.title.casefold()
+    return all(_when(d) == _when(new) and all(
+        p in text for p in d.title.casefold().split(": ", 1)) for d in old)
+
+
+class _Page:
+    """The rows of a page while entries change. Numbers of rows stay."""
+
+    def __init__(self, text: str) -> None:
+        self.rows: list[str | None] = list(text.split("\n"))
+
+    def below(self, i: int) -> list[str]:
+        """The notes below an entry."""
+        end = i + 1
+        while end < len(self.rows) and (row := self.rows[end]) and row.strip() and (
+                row[0].isspace()):
+            end += 1
+        return [r for r in self.rows[i + 1:end] if r is not None]
+
+    def take(self, i: int) -> list[str]:
+        """Remove an entry; returns the notes below it."""
+        below = self.below(i)
+        self.rows[i:i + 1 + len(below)] = [None] * (1 + len(below))
+        return below
+
+    @property
+    def text(self) -> str:
+        return "\n".join(r for r in self.rows if r is not None)
+
+
+def _carry_out(plan: Rework, text: str, listed: list[tuple[int, Saved]], settings: Settings,
+               now: datetime) -> _Result:
+    page = _Page(text)
+    res = _Result(text)
+    used: set[int] = set()
+    size, partly, kinds, on_list = 0, not plan.complete, False, False
+    apart: list[date] = []
+
+    def fits(shown: str) -> bool:
+        nonlocal size
+        size += len(to_display(shown, settings.people)) + 1
+        if size > MAX_SHOWN:
+            res.left += 1
+        return size <= MAX_SHOWN
+
+    for c in plan.entries:
+        numbers = sorted(set(c.old))
+        if not numbers or used & set(numbers) or not all(1 <= n <= len(listed) for n in numbers):
+            partly = True
+            continue
+        old = [listed[n - 1][1] for n in numbers]
+        if len({d.sign == TAKEN for d in old}) > 1:
+            apart.append(old[0].day)
+            continue
+        new = _new(c, old, now)
+        if not new:
+            partly = True
+            continue
+        used |= set(numbers)
+        if len(old) == 1 and new == old[0]:
+            continue
+        shown = f"• {_show(new)}"
+        if not _seen(old, new):
+            shown += f"\n  instead of: {' | '.join(_show(d) for d in old)}"
+        if not fits(shown):
+            continue
+        below = [b for n in numbers for b in page.take(listed[n - 1][0])]
+        page.rows[listed[numbers[0] - 1][0]] = "\n".join([new.line, *dict.fromkeys(below)])
+        res.shown.append(shown)
+        kinds = kinds or len({d.sign for d in old}) > 1
+        on_list = on_list or new.sign == TAKEN
+    for n in dict.fromkeys(plan.leave_out):
+        if n in used or not 1 <= n <= len(listed):
+            partly = True
+            continue
+        used.add(n)
+        i, d = listed[n - 1]
+        shown = "\n".join([f"• {_show(d)}", *(f"  {b.strip()}" for b in page.below(i))])
+        if fits(shown):
+            page.take(i)
+            res.out.append(shown)
+            on_list = on_list or d.sign == TAKEN
+    if apart:
+        res.notes.append(f"I keep entries on {', '.join(map(fmt, sorted(set(apart))))} apart, "
+                         f"because only some of them are on the todo list ({TAKEN}).")
+    if kinds:
+        res.notes.append("Where the old ones were of different kinds, the new one is important "
+                         f"(no sign) if one of them was, or else an open deadline ({OPEN}).")
+    if on_list:
+        res.notes.append(f"The todos for the ones with {TAKEN} stay as they are.")
+    if res.left:
+        res.notes.append(f"{count(res.left, 'more change does', 'more changes do')} not fit in "
+                         "this message, so those entries stay for now. Ask me again for the rest.")
+    if partly:
+        res.notes.append(PART)
+    res.text = page.text
+    return res
+
+
+async def _work_out(words: str, text: str, names: dict[tuple, str], group: str, llm: Llm,
+                    settings: Settings, now: datetime) -> _Result:
+    """What becomes of the entries on this page. `names`: which set an entry is from."""
+    listed = sorted(((i, d) for i, row in enumerate(text.split("\n"))
+                     if (d := parse_line(row, group)) and d.last >= now.date()),
+                    key=lambda e: (e[1].day, e[1].at is not None, e[1].at or 0, e[0]))
+    if not listed:
+        return _Result(text)
+    if len(listed) > MAX_ENTRIES:
+        return _Result(text, notes=[f"With {len(listed)} entries to come I can't change single "
+                                    "ones in one go."])
+    try:
+        plan = await rework(words, [
+            f"{_show(replace(d, reminders=()))} [{names.get(dates.exactly(d), group)}]"
+            for _, d in listed], llm, now)
+    except LlmError:
+        log.warning("no usable proposal for the entries of a set")
+        return _Result(text, notes=[NOT_WORKED_OUT])
+    return _carry_out(plan, text, listed, settings, now)
+
+
+async def said(words: str, msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
+               now: datetime, merge: bool) -> tuple[str, changes.Change | None]:
+    """Merging two sets, or changing the entries of one, or both, in free wording: what to say,
+    and the change to ask about. The first set they name goes into the second."""
+    sets = [s for s in await dates.load(gw, settings) if s.dates]
+    if not sets:
+        return dates.known(sets), None
+    found = [sets[n - 1] for n in dict.fromkeys(await which(words, [s.name for s in sets], llm))]
+    if len(found) > 2:
+        return "Please name at most two sets at a time.", None
+    if len(found) == 2:
+        return await _merge(words, found[0], found[1], msg, llm, settings, now)
+    if not found:
+        return f"Which {'two sets' if merge else 'set'} do you mean? {dates.known(sets)}", None
+    if merge:
+        return (f"Which set should I merge with {found[0].name}? {dates.known(sets)} To change "
+                f'only this one, say "change the entries in {found[0].name}: …".'), None
+    return await _change(words, found[0], llm, settings, now)
+
+
+async def _merge(words: str, source: DateSet, target: DateSet, msg: InboundMessage, llm: Llm,
+                 settings: Settings, now: datetime) -> tuple[str, changes.Change | None]:
+    plain, change = dates.merging(source, target, msg, now)
+    if not change:
+        return plain, None
+    page = change.pages[0]
+    names = {dates.exactly(d): s.name for s in (source, target) for d in s.dates}
+    res = await _work_out(words, page.after, names, target.name, llm, settings, now)
+    if not res.lines:
+        rows = plain.split("\n")
+        return "\n".join([*rows[:-1], *res.notes, rows[-1]]), change
+    total = len(dates.parse_page(target.page, res.text).dates)
+    short, _ = dates.merging(source, target, msg, now, alike=False)
+    return "\n".join([
+        short.removesuffix(changes.SHALL_I).rstrip(),
+        f"Then I change these, which leaves {count(total)}:", *res.lines, *res.notes,
+        changes.SHALL_I]), change.model_copy(update={
+            "pages": [page.model_copy(update={"after": res.text}), *change.pages[1:]],
+            "reworked": True,
+            "done": f"Done. {target.where} now has {count(total)}, and {source.name} is empty. "
+                    f'"undo" takes it back for {changes.UNDO_MINUTES} minutes.'})
+
+
+async def _change(words: str, here: DateSet, llm: Llm, settings: Settings, now: datetime
+                  ) -> tuple[str, changes.Change | None]:
+    res = await _work_out(words, here.text, {}, here.name, llm, settings, now)
+    if not res.lines:
+        return "\n".join([f"I found nothing to change in {here.name}.", *res.notes]), None
+    total = len(dates.parse_page(here.page, res.text).dates)
+    return "\n".join([
+        f"I would change {here.name}, from {count(len(here.dates))} to {total}:", *res.lines,
+        *res.notes, changes.SHALL_I]), changes.Change(
+            t=now.timestamp(), reworked=True, message=f"Change dates: {here.name}"[:100],
+            pages=[changes.Page(page=here.page, before=here.text, after=res.text)],
+            done=f'Done. {here.where} now has {count(total)}. "undo" takes it back.')

@@ -56,6 +56,8 @@ class Change(BaseModel):
     answer_all: bool | None = None
     # When something else from the same message was saved at once. "undo" then takes back both.
     follows: float | None = None
+    # The model proposed new entries from the whole message (rework.py).
+    reworked: bool = False
 
 
 def quote(text: str, limit: int = 300) -> str:
