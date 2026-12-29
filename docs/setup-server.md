@@ -133,11 +133,18 @@ back and only counted.
 `check-assistant` tries the next way of working, where the model looks up and changes the brain's
 pages in free steps instead of picking from a list of actions. It gives the model invented pages and
 requests, and compares the pages afterwards with what they should be. Your real pages are neither
-read nor changed, and nothing in the chat uses this yet. It takes about five to ten minutes:
+read nor changed. It takes about five to ten minutes:
 
 ```sh
 docker compose run --rm --no-deps brain brain check-assistant
 ```
+
+If it ends with `passed`, you can switch this on for private chats: set `BRAIN_FREE_STEPS=private` in
+`.env` and run `docker compose up -d brain`. `off` is the way back. Simple requests and questions stay
+as fast as before. Everything else takes some model calls more, up to two minutes. The brain then
+changes its pages at once, says exactly what changed, and `undo` takes it back; it asks first if a
+request is unclear or a lot would be lost. It keeps the last messages of a private chat for half an
+hour, for follow-ups, until you ask it to forget them. The group chat stays as it is.
 
 Your own messages are the better test. Put some in a file under `local/`, which git ignores, one
 per line as `expected | message`. The top of
