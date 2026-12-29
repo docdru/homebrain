@@ -13,7 +13,8 @@ It asks first if the request is unclear, if a lot would be lost, or if the secon
 objects. Only pages the gateway lets the brain write can change. The steps are plain JSON and not
 the model server's tool calls, which are less reliable.
 
-The chat does not use this yet: "brain check-assistant" tries it with invented pages.
+Private chats use it if BRAIN_FREE_STEPS says so (free.py). "brain check-assistant" tries it with
+invented pages.
 """
 
 import difflib
@@ -585,19 +586,30 @@ async def check(request: str, pages: Sequence[changes.Page], llm: Llm) -> Verdic
         max_tokens=200)
 
 
+# Beside the message, about where it is written.
+PRIVATE = ("This is a private chat with {sender}. The whole family can read your pages, and "
+           "reminders are posted in the family group. So don't write down on your own what "
+           "sounds like a secret or a surprise.")
+ANSWERED = ("Questions in the message are answered by somebody else, and what they only want to "
+            "see is shown. Do the rest.")
+
 FORGOTTEN = ("I have forgotten what we wrote here before. My notes, todos and reminders are still "
              "there.")
 
 
 async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settings,
-               now: datetime, chat: Sequence[tuple[str, str]] = ()) -> Outcome:
+               now: datetime, chat: Sequence[tuple[str, str]] = (), about: str = ""
+               ) -> Outcome:
     """Work out what this request changes. Nothing is written here. `chat`: the last messages,
-    (who, text), also the brain's own. Raises LlmError if the model gives no usable step."""
+    (who, text), also the brain's own. `about`: what else to know about this chat. Raises LlmError
+    if the model gives no usable step."""
     copies = Copies(wiki, (await wiki.capabilities()).wiki_writable_prefixes)
     system = _system(settings, now)
     talk = [await _start(request, copies, settings)]
     if chat:
         talk.append("The chat before:\n" + "\n".join(f"{who}: {text}" for who, text in chat))
+    if about:
+        talk.append(about)
     talk.append(f"{sender} writes to you now:\n<message>\n{request}\n</message>")
     objected, trace, forget = "", [], False
     for n in range(1, MAX_STEPS + 1):
@@ -649,7 +661,11 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
             continue
         much = lost(pages)
         ask = not verdict.fits or much > MAX_LOST
-        said = [FORGOTTEN if forget else "", step.say.strip(), report(pages)]
+        done = "\n\n".join(filter(None, [
+            FORGOTTEN if forget and not ask else "", step.say.strip(), report(pages)]))
+        # A "yes" is to all of it, so nothing is left out then; `changes.ask` limits it.
+        said = [FORGOTTEN if forget else "", "I would change this:", report(pages, 10**6)
+                ] if ask else [done]
         if not verdict.fits:
             said.append(f"I'm not sure about this: {verdict.wrong}")
         if much > MAX_LOST:
@@ -657,7 +673,7 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
         text = "\n\n".join(filter(None, said))
         return Outcome(text, changes.Change(
             t=now.timestamp(), pages=in_order(pages), message=f"{sender}: {_plain(request)}"[:100],
-            done=f'{text}\n"undo" takes it back.'), ask=ask, forget_chat=forget, trace=trace)
+            done=f'{done}\n"undo" takes it back.'), ask=ask, forget_chat=forget, trace=trace)
     return Outcome("That took me too many steps, so I changed nothing. Could you ask for a smaller "
                    "part of it?", forget_chat=forget, trace=trace)
 

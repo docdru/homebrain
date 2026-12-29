@@ -272,7 +272,7 @@ async def run(llm: Llm, settings: Settings, times: int = 1, per_minute: int | No
         paced.busy = 0.0
         try:
             got = await assistant.work(case.request, "Alex", Pages(PAGES), paced, settings, now,
-                                       case.chat)
+                                       case.chat, assistant.PRIVATE.format(sender="Alex"))
             out.append(judge(case, got, paced.busy))
         except (LlmError, httpx.HTTPError) as exc:
             if llm_refused(exc):

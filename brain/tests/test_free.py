@@ -1,0 +1,237 @@
+"""Private chats with BRAIN_FREE_STEPS=private: the quick step first, then the free steps."""
+
+import asyncio
+import json
+from dataclasses import replace
+
+import pytest
+from brain.chat import _conversation, recent
+from brain.settings import Settings
+from brain.understand import Situation, Understood
+from test_assistant import DONE, FITS, NOT, edit, step
+from test_dates import day, msg
+from test_wishes import INBOX, TODOS, wants
+
+from brain import assistant, changes, chat, free
+
+SCHOOL = "Notes/Dates/School dates.md"
+
+
+@pytest.fixture
+def on(settings):
+    return replace(settings, free_steps="private")
+
+
+@pytest.fixture
+def say(gw, llm, on, store):
+    async def _say(m, **more) -> str | None:
+        return await chat.handle(msg(m, **more) if isinstance(m, str) else m, gw, llm, on, store)
+    return _say
+
+
+@pytest.fixture(autouse=True)
+def pages(fake):
+    fake.pages[TODOS] = "# Todos\n- [ ] milk money\n- [ ] fix the gate\n"
+    fake.pages[SCHOOL] = (f"---\ntype: dates\n---\n\n# School dates\n\n- {day(12)}: Ski camp\n"
+                          f"- {day(20)}: Concert\n")
+
+
+def prompts(fake) -> list[str]:
+    return [c["messages"][-1]["content"] for c in fake.llm_calls]
+
+
+def steps(fake) -> int:
+    return sum("Your next step" in p for p in prompts(fake))
+
+
+async def test_a_simple_request_stays_quick(fake, say):
+    fake.understood = [wants(("note", "the ladder is at Sam's"))]
+    assert "Noted" in await say("write down that the ladder is at Sam's")
+    fake.understood = [wants(("show_todos", ""))]
+    assert "milk money" in await say("show me the todos")
+    fake.understood = [wants(("answer", ""))]
+    fake.llm_replies = ["On Friday."]
+    assert await say("when is the ski camp?") == "On Friday."
+    assert steps(fake) == 0
+
+
+async def test_a_change_is_done_at_once_and_can_be_undone(fake, say, store):
+    before = dict(fake.pages)
+    fake.understood = [wants(("change_entry", "the ski camp is a day later"))]
+    fake.llm_replies = [edit(SCHOOL, ("replace", 7, f"- {day(13)}: Ski camp")), DONE, FITS]
+    reply = await say("the ski camp is a day later")
+    assert f"- {day(12)}: Ski camp → - {day(13)}: Ski camp" in reply and '"undo"' in reply
+    assert f"- {day(13)}: Ski camp" in fake.pages[SCHOOL]
+    assert "whole family can read" in next(p for p in prompts(fake) if "next step" in p)
+    await say("undo")
+    assert fake.pages == before
+
+
+async def test_the_chat_before_is_known_also_after_a_command(fake, say):
+    assert "fix the gate" in await say("todos")
+    fake.understood = [wants(("change_entry", "the second one is done"))]
+    fake.llm_replies = [edit(TODOS, ("replace", 3, "- [x] fix the gate")), DONE, FITS]
+    assert "[x] fix the gate" in await say("the second one is done")
+    first = next(p for p in prompts(fake) if "next step" in p)
+    assert "Alex: todos\nyou: " in first and "• fix the gate" in first
+
+
+async def test_what_he_asks_first_waits_for_a_yes(fake, say):
+    before = dict(fake.pages)
+    fake.understood = [wants(("change_entry", "drop the concert"))]
+    fake.llm_replies = [edit(SCHOOL, ("delete", 8)), DONE, NOT, DONE, NOT]
+    reply = await say("drop the concert")
+    assert reply.startswith("I would change this:") and reply.endswith(changes.SHALL_I)
+    assert "Done." not in reply and fake.pages == before
+    assert "Done." in await say("yes")
+    assert "Concert" not in fake.pages[SCHOOL]
+
+
+async def test_too_much_for_one_question_is_not_asked(fake, say):
+    fake.pages[SCHOOL] += "".join(f"- {day(30 + i)}: Number {i} {'long ' * 18}\n"
+                                  for i in range(40))
+    before = dict(fake.pages)
+    fake.understood = [wants(("change_entry", "empty it"))]
+    fake.llm_replies = [step("change", changes=[{"page": SCHOOL, "whole": "# School dates"}]),
+                        DONE, FITS]
+    assert await say("empty the school dates") == changes.TOO_LONG
+    await say("yes")
+    assert fake.pages == before
+
+
+async def test_his_question_and_the_answer_to_it(fake, say):
+    fake.understood = [wants(("change_entry", "move the camp")), wants(("answer", ""))]
+    fake.llm_replies = [step("ask", say="To which day?")]
+    assert await say("move the camp") == "To which day?"
+    fake.llm_replies = [edit(SCHOOL, ("replace", 7, f"- {day(14)}: Ski camp")), DONE, FITS]
+    assert day(14) in await say("ok")  # no small talk now
+    assert day(14) in fake.pages[SCHOOL]
+
+
+async def test_a_new_question_replaces_the_old_one(fake, say):
+    before = dict(fake.pages)
+    fake.understood = [wants(("change_entry", "x")), wants(("change_entry", "y"))]
+    fake.llm_replies = [edit(SCHOOL, ("delete", 8)), DONE, NOT, DONE, NOT]
+    await say("drop the concert")
+    fake.llm_replies = [step("ask", say="Which one?")]
+    assert await say("no, the other one") == "Which one?"
+    fake.understood = [wants()]
+    fake.llm_replies = [step("ask", say="Which one?")]
+    await say("yes")
+    assert fake.pages == before
+
+
+async def test_a_question_beside_a_change_is_answered(fake, say):
+    fake.understood = [wants(("change_entry", "milk money is done"),
+                             ("answer", "when is the camp"))]
+    fake.llm_replies = [edit(TODOS, ("replace", 2, "- [x] milk money")), DONE, FITS, "On Friday."]
+    reply = await say("milk money is paid, and when is the camp?")
+    assert "[x] milk money" in reply and reply.endswith("On Friday.")
+    assert assistant.ANSWERED in next(p for p in prompts(fake) if "next step" in p)
+
+
+async def test_what_is_not_about_the_pages_goes_the_usual_way(fake, say):
+    fake.understood = [wants(("not_possible", "write to Robin"))]
+    fake.llm_replies = [step("other")]
+    assert "I can't do that" in await say("write to Robin that we are late")
+    fake.understood = [wants()]
+    fake.llm_replies = [step("other"), "You are welcome."]
+    assert await say("that was a great help with the party") == "You are welcome."
+
+
+async def test_clearing_the_chat(fake, say, store, on):
+    await say("todos")
+    fake.understood = [wants(("not_possible", "clear the chat"))]
+    fake.llm_replies = [step("forget_chat"), step("done")]
+    assert await say("clear the chat") == assistant.FORGOTTEN
+    assert store.get(_conversation(msg("x"))) is None and not store.keys("forgot:")
+    await say("todos")  # is remembered again
+    assert store.get(_conversation(msg("x")))
+    fake.understood = [wants(("answer", "when is the camp?"))]
+    fake.llm_replies = [step("forget_chat"), step("other"), "On Friday."]
+    reply = await say("forget our chat, then tell me the day of the camp please")
+    assert reply == f"{assistant.FORGOTTEN}\n\nOn Friday."
+
+
+async def test_without_a_usable_answer_the_usual_way_is_left(fake, say):
+    before = dict(fake.pages)
+    fake.understood = [wants(("cancel_reminder", "x"))]
+    fake.llm_replies = ["no", "no"]
+    assert await say("cancel it")
+    fake.understood = ["no", "no"]
+    fake.llm_replies = [edit(TODOS, ("add", -1, "- [ ] eggs")), DONE]
+    assert "+ - [ ] eggs" in await say("eggs!!")  # the quick step failed, the free steps did not
+    assert fake.pages[TODOS] == before[TODOS] + "- [ ] eggs\n"
+
+
+async def test_it_gives_up_after_a_while(fake, say, monkeypatch):
+    async def slow(*_, **__):
+        await asyncio.sleep(5)
+    monkeypatch.setattr(free, "SECONDS", 0.01)
+    monkeypatch.setattr(assistant, "work", slow)
+    fake.understood = [wants(("change_entry", "x"))]
+    assert await say("move the camp") == free.TOO_SLOW
+
+
+async def test_only_in_private_chats_and_only_if_switched_on(fake, say, gw, llm, settings, store):
+    fake.understood = [wants(("note", "a b"), ("todo", "c d"))] * 2
+    assert "Noted" in await say("Brain, note a b and put c d on the list", group=True)
+    assert "Noted" in await chat.handle(msg("note a b and put c d on the list"), gw, llm, settings,
+                                        store)
+    assert steps(fake) == 0 and fake.pages[INBOX].count("a b") == 2
+
+
+async def test_long_replies_are_kept_whole_for_the_free_steps_only(on, store):
+    from datetime import datetime
+    now = datetime.now(on.tz)
+    chat.remember(store, msg("x"), "y" * 900, now, chat.FREE_TURN_CHARS)
+    history = recent(store, msg("x"), now)
+    assert len(history[-1]["text"]) == 900 and len(chat.earlier(history)) < 700
+
+
+PRIVATE = Situation(name="Brain", sender="Alex", private=True, addressed=True)
+ASKS = [{"who": "you", "text": "Which one?"}]
+
+
+@pytest.mark.parametrize(("text", "actions", "simple"), [
+    ("remind us on Friday at 5pm to buy a cake", [("reminder", "on Friday at 5pm buy a cake")],
+     True),
+    ("undo that please", [("undo", "")], True),
+    ("put milk on the list", [("todo", "milk")], True),
+    ("put milk on the list by Friday", [("todo", "milk")], False),
+    ("no, at 9", [("reminder", "at 9")], False),
+    ("und auch Brot", [("todo", "Brot")], False),
+    ("vergiss was wir geschrieben haben", [("undo", "")], False),
+    ("can you clear our chat?", [("answer", "")], False),
+    ("write that down", [("note", "that")], False),
+    ("note the code is blue", [("note", "the code is red")], False),
+    ("note the ladder is at Sam's and that thing we said about the gate and the garden too",
+     [("note", "the ladder is at Sam's")], False),
+    ("note a and move b", [("note", "a"), ("change_entry", "b")], False),
+    ("remember that Kim likes tea", [("fact", "Kim likes tea")], False),
+    ("the bin is blue now", [], False), ("the bin is blue now", [("answer", "")], False),
+    ("tell me about the camp", [("answer", "")], True),
+    ("what's on, and show the todos", [("answer", ""), ("show_todos", "")], True),
+    ("antworte nur mit Namen", [("switch_answering", "")], True)])
+def test_what_is_simple(text, actions, simple):
+    got = Understood.model_validate(json.loads(wants(*actions)))
+    assert free.is_simple(got, text, PRIVATE, []) is simple
+    if simple and actions[0][0] in {"todo", "reminder"}:
+        assert not free.is_simple(got, text, PRIVATE, ASKS)
+        assert not free.is_simple(got, text, replace(PRIVATE, asked=True), [])
+
+
+async def test_the_help_says_how_it_works(say, gw, llm, settings, store):
+    here = await say("help")
+    assert "exactly what changed" in here and "before I" not in here
+    assert "before I" in await say("Brain, help", group=True)
+    assert "before I" in await chat.handle(msg("help"), gw, llm, settings, store)
+
+
+def test_the_setting(monkeypatch):
+    for value, want in (("", "off"), ("Private", "private")):
+        monkeypatch.setenv("BRAIN_FREE_STEPS", value)
+        assert Settings.from_env().free_steps == want
+    monkeypatch.setenv("BRAIN_FREE_STEPS", "all")
+    with pytest.raises(ValueError):
+        Settings.from_env()

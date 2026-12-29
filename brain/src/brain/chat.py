@@ -4,7 +4,8 @@ Short commands are parsed by code. For anything else said to the brain, one mode
 is wanted from a closed list and code does it (understand.py, wishes.py). Questions get an answer
 that the model writes from a facts block, with no tools. When the family turned on "answer all",
 other group messages that are not for someone else get one too (see audience.py), but can't save or
-change anything.
+change anything. With BRAIN_FREE_STEPS, private chats go another way for all that is not simple
+(free.py).
 """
 
 import json
@@ -24,6 +25,7 @@ from . import (
     conventions,
     datelists,
     dates,
+    free,
     pagelookup,
     papers,
     people,
@@ -35,12 +37,13 @@ from . import (
     wishes,
 )
 from . import todos as todo_mod
+from .assistant import FORGOTTEN
 from .facts import gather, render
 from .gateway_client import Gateway
 from .llm import Llm, LlmError
 from .settings import Settings
 from .store import Store
-from .understand import understand
+from .understand import Understood, understand
 from .wishes import FACT_CHARS, TODO_CHARS
 
 log = logging.getLogger(__name__)
@@ -83,6 +86,13 @@ These short forms always work:
 • answer all (or antworte immer) and I answer in the group without my name, except when you
   write to each other; answer by name (or antworte nur mit Namen) to stop. Now: {mode}
 • changelog (or änderungsprotokoll) to see my new features"""
+
+# In a private chat with the free steps.
+ASKS_FIRST = """I save what you ask me to and show it to you; before I
+change or remove something, I ask. undo"""
+SAYS_WHAT = """I do what you ask with my own pages and show you
+exactly what changed; I ask only if it is unclear or a lot would be lost. "Clear the chat" makes me
+forget what we wrote. undo"""
 
 QUESTION_SYSTEM = """You are {name}, the family's assistant, answering {where}.
 Answer in English, or in German if the question is in German. Use only the facts given; if they
@@ -250,10 +260,16 @@ NO_ANSWER = re.compile(
 MAX_NO_ANSWER = 200
 
 
+# What a turn of the history can hold. The free steps need his own lists for a follow-up, and he
+# sees them there in full; prompts for an answer get only the start.
+TURN_CHARS = 500
+FREE_TURN_CHARS = 2000
+
+
 def earlier(history: list[dict[str, str]]) -> str:
     """The chat so far for the prompt, without replies that had no answer: they help no
     follow-up, and a small model repeats them even when the facts now have the answer."""
-    lines = [f"- {t['who']}: {t['text']}" for t in history
+    lines = [f"- {t['who']}: {t['text'][:TURN_CHARS]}" for t in history
              if t["who"] != "you" or len(t["text"]) > MAX_NO_ANSWER
              or not NO_ANSWER.search(t["text"])]
     if not lines:
@@ -274,16 +290,42 @@ def prune_history(store: Store, now: datetime) -> None:
             store.set(key, json.dumps(kept))
 
 
-def remember(store: Store, msg: InboundMessage, reply: str, now: datetime) -> None:
+def remember(store: Store, msg: InboundMessage, reply: str, now: datetime,
+             limit: int = TURN_CHARS) -> None:
     turns = recent(store, msg, now)
-    turns += [{"t": now.timestamp(), "who": msg.sender, "text": msg.text[:500]},
-              {"t": now.timestamp(), "who": "you", "text": reply[:500]}]
+    turns += [{"t": now.timestamp(), "who": msg.sender, "text": msg.text[:limit]},
+              {"t": now.timestamp(), "who": "you", "text": reply[:limit]}]
     store.set(_conversation(msg), json.dumps(turns[-HISTORY_TURNS:]))
+
+
+def _forgotten(msg: InboundMessage) -> str:
+    return f"forgot:{_conversation(msg)}"
+
+
+def _forget(store: Store, msg: InboundMessage) -> None:
+    """What was said in this chat, this message included."""
+    store.delete(_conversation(msg))
+    changes.drop(store, msg)
+    store.set(_forgotten(msg), "1")
 
 
 async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
                  store: Store) -> str | None:
     """Handle one message; return the reply text, or None to stay quiet."""
+    if not free.on(settings, msg):
+        return await _handle(msg, gw, llm, settings, store)
+    store.delete(_forgotten(msg))
+    reply = await _handle(msg, gw, llm, settings, store)
+    if store.get(_forgotten(msg)):
+        store.delete(_forgotten(msg))
+    elif reply:
+        # Also after a short command: "the second one is done" goes on from "todos".
+        remember(store, msg, reply, datetime.now(settings.tz), FREE_TURN_CHARS)
+    return reply
+
+
+async def _handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
+                  store: Store) -> str | None:
     cmd = parse(msg.text, settings.name, private=not msg.in_group or msg.to_brain == "reply",
                 named=msg.to_brain == "mention")
     now = datetime.now(settings.tz)
@@ -366,7 +408,8 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
     # "ja gerne" is small talk, unless the brain asked something.
     waits = not overheard and bool(changes.asked(store, msg, now) or dates.offers(store, msg, now)
                                    or any(not p.partly
-                                          for p in papers.pending(store, msg, now)))
+                                          for p in papers.pending(store, msg, now))
+                                   or free.waits(store, settings, msg, recent(store, msg, now)))
     chatty = audience.is_small_talk(cmd.text) and not waits
     if cmd.kind == "question" and (overheard or msg.to_brain == "reply") and msg.in_group and not (
             waits and audience.is_small_talk(cmd.text) and not msg.to_members):
@@ -383,7 +426,7 @@ async def handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
     else:
         parts, question = [await _answer(cmd, msg, gw, llm, settings, store, now) or ""], None
     reply = changes.fit(parts, settings.people, question)
-    if reply and cmd.kind == "question":
+    if reply and cmd.kind == "question" and not free.on(settings, msg):
         # For follow-ups; short commands need no context.
         remember(store, msg, reply, now)
     if any(f.calendar for f in msg.files):  # a command with a calendar file attached: do both
@@ -398,35 +441,61 @@ async def _wished(cmd: Command, shared: list[papers.Shared], msg: InboundMessage
     """Something said to the brain that is no short command: a question, requests, or both.
     `shared`: the documents that came with the message. Returns the parts of the reply, and the
     question that waits for a "yes"."""
-    earlier = [t["text"] for t in recent(store, msg, now) if t["who"] == msg.sender]
+    before = recent(store, msg, now)
+    earlier = [t["text"][:TURN_CHARS] for t in before if t["who"] == msg.sender]
     where = await wishes.situation(msg, earlier, gw, settings, store, now)
+    is_free = free.on(settings, msg) and not shared
+    got: Understood | None = None
     try:
         got = await understand(cmd.text, where, llm)
     except LlmError:  # what the model wrote can hold family data, so it isn't logged
         log.warning("message %s: the model gave no usable answer to what is wanted", msg.id)
         if shared:  # shown, not saved, so that is safe
             return [await papers.read(shared, cmd.text, msg, gw, llm, settings, store, now)], None
-        return [wishes.NOT_UNDERSTOOD], None
+        if not is_free:
+            return [wishes.NOT_UNDERSTOOD], None
 
-    if shared and not got.actions:  # "for you", with a letter
+    if got and shared and not got.actions:  # "for you", with a letter
         return [await papers.read(shared, cmd.text, msg, gw, llm, settings, store, now)], None
 
     async def run(kind: str, text: str) -> str | None:
         return await _answer(Command(kind, text), msg, gw, llm, settings, store, now)
 
+    first: list[str] = []
+    question = None
+    if is_free and not (got and free.is_simple(got, cmd.text, where, before)):
+        did = await free.work(cmd.text, got, before, msg, gw, llm, settings, now)
+        if did is None and got is None:
+            return [wishes.NOT_UNDERSTOOD], None
+        if did and did.forget_chat:
+            _forget(store, msg)
+        if did and did.say is not None:
+            first, question = await free.carry_out(did, msg, gw, settings, store, now)
+            got = free.rest(got)
+            if not got.actions:
+                return first, question
+        elif did and did.forget_chat:
+            first = [FORGOTTEN]  # and it left something that is only to be answered
+            if not got or not any(a.do in free.READS for a in got.actions):
+                return first, None
+            got = got.model_copy(update={"actions": [
+                a for a in got.actions if a.do in free.READS]})
+    got = got or Understood(for_me=True)
+
     out = await wishes.carry_out(got, cmd.text, where, msg, run, gw, llm, settings, store, now)
-    parts = list(out.done)
+    parts = [*first, *out.done]
+    question = question or out.question
     if out.answer:
         try:
             parts.append(await _answer(cmd, msg, gw, llm, settings, store, now,
-                                       already="\n".join(filter(None, [*out.done, out.question])),
+                                       already="\n".join(filter(None, [*parts, question])),
                                        new_features="new_features" in got.about) or "")
         except Exception as exc:
-            if not parts and not out.question:
+            if not parts and not question:
                 raise
             log.warning("message %s, the question in it: %s", msg.id, type(exc).__name__)
             parts.append("I could not answer your question just now. Please ask it again.")
-    return parts, out.question
+    return parts, question
 
 
 def _answered_change(cmd: Command | None, msg: InboundMessage, store: Store, now: datetime
@@ -575,7 +644,8 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
     if cmd.kind in SAVING:
         changes.forget(store, msg)
     if cmd.kind == "help":
-        return HELP.format(name=settings.name, mode=(
+        text = HELP if not free.on(settings, msg) else HELP.replace(ASKS_FIRST, SAYS_WHAT)
+        return text.format(name=settings.name, mode=(
             "I answer all" if audience.answers_all(store) else "only by name"))
     if cmd.kind in {"answerall", "answernamed"}:
         if not msg.in_group:
