@@ -556,3 +556,59 @@ def test_a_question_is_never_cut(parts):
     question = "• old text\n" * 240 + changes.SHALL_I
     fitted = changes.fit(parts, crew, question)
     assert fitted.endswith(question) and len(people.to_display(fitted, crew)) <= 4000
+
+
+OLD = "Notes/Dates/Holidays.md"
+
+
+@pytest.fixture
+def old(fake):
+    """Deadlines saved before they had a sign of their own."""
+    fake.pages[OLD] = ("---\ntype: dates\n---\n\n# Holidays\n\n"
+                       f"- {day(12)}: Anmeldeschluss: Week 1 (Circus)\n"
+                       f"- {day(12)}: Anmeldeschluss: Week 2 (Boats)\n"
+                       f"- {day(20)}: Swimming (remind: {day(19)} 18:00)\n")
+
+
+async def test_a_deadline_without_its_sign_goes_on_the_todo_list(fake, say, old):  # noqa: F811
+    def both(user: str) -> str:
+        rows = user.split("<list>\n")[1].split("\n</list>")[0].split("\n")
+        return json.dumps({"op": "move", "kind": "important", "remind": True, "numbers": [
+            int(r.split(".")[0]) for r in rows if "Anmeldeschluss" in r]})
+    before = dict(fake.pages)
+    fake.understood = [wants(("change_entry", "make the holiday deadlines important"))]
+    fake.llm_replies = [both]
+    reply = await say("make the holiday deadlines important and remind us")
+    assert reply.count("→ ☑") == 2 and "it goes on the todo list" in reply
+    assert "reminder:" not in reply and fake.pages == before
+    await say("yes")
+    assert fake.pages[TODOS].count("Anmeldeschluss: Week") == 2
+    assert fake.pages[OLD].count("☑ Anmeldeschluss") == 2
+    await say("undo")
+    assert fake.pages == before
+
+
+async def test_a_todo_for_the_deadline_is_not_added_twice(fake, say, change, old):  # noqa: F811
+    fake.pages[TODOS] += f"- [ ] Anmeldeschluss: Week 1 (Circus) (Letter) due: {day(12)}\n"
+    reply = await change("make the circus deadline important", "Circus", op="move",
+                         kind="important")
+    assert "the todo list has it already" in reply
+    await say("yes")
+    assert fake.pages[TODOS].count("Circus") == 1 and "☑ Anmeldeschluss: Week 1" in fake.pages[OLD]
+
+
+@pytest.mark.parametrize(("fields", "said"), [
+    ({"days_before": 2}, "Important already."), ({}, "is like that already.")])
+async def test_it_says_that_a_date_is_important_already(change, old, fields, said):
+    reply = await change("make swimming important", "Swimming", op="move", kind="important",
+                         **fields)
+    assert said in reply and entries.IS_IMPORTANT in reply
+
+
+@pytest.mark.parametrize(("title", "is_one"), [
+    ("Anmeldeschluss: Skilager", True), ("Registration deadline: ski camp", True),
+    ("Registration: ski camp", True), ("Sportferien Anmeldefrist", True),
+    ("Registration opens: ski camp", False), ("Spring concert", False),
+    ("Concert: bring the registration", False)])
+def test_what_counts_as_a_deadline(title, is_one):
+    assert entries._is_deadline(dates.parse_line(f"- {day(5)}: {title}", "")) is is_one

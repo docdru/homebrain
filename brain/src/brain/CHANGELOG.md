@@ -5,6 +5,9 @@ questions from them, so write them as the brain speaking to the family: what the
 say, no code or setup details, one line each, no names or other private details. The date is the
 day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
+## 2026-12-29
+- When you ask me to make a date important, I now say if it is important already. A registration deadline I saved earlier without its ⏳ also goes on the todo list then.
+
 ## 2026-12-28
 - Tell me what you want in your own words: "write down that the ladder is at Sam's", "put milk on the list and remind us on Friday to buy a tree". I save it at once and show you what I saved. The short forms like "note: …" still work.
 - In your own words, you can also cancel a reminder, merge or remove sets of saved dates, teach me a fact, or tell me when to answer in the group. I show what would change and ask first.

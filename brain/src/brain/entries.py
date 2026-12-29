@@ -203,6 +203,17 @@ def _new_time(c: EntryChange) -> time | None:
         raise Impossible("I could not read that time.") from exc
 
 
+# How the brain names a deadline when it reads a document. The ones saved before deadlines had a
+# sign of their own can only be told by it.
+_DEADLINE = re.compile(r"[^:]*(?:\b(?:anmelde(?:schluss|frist)|deadline|frist)\b[^:]*|"
+                       r"\bregistration\s*)(?::|$)", re.IGNORECASE)
+IS_IMPORTANT = "No sign in front means important: the brief shows it on its day."
+
+
+def _is_deadline(d: dates.Saved) -> bool:
+    return d.sign in {dates.OPEN, dates.TAKEN} or bool(_DEADLINE.match(d.title))
+
+
 def _date(d: dates.Saved, c: EntryChange, settings: Settings, now: datetime) -> dates.Saved:
     new = d
     if day := _new_day(c, now):
@@ -222,7 +233,7 @@ def _date(d: dates.Saved, c: EntryChange, settings: Settings, now: datetime) -> 
             raise Impossible(NEW_TEXT)
         new = replace(new, title=title)
     if c.kind in {"important", "want"}:
-        new = replace(new, sign=dates.TAKEN if d.sign in {dates.OPEN, dates.TAKEN} else "")
+        new = replace(new, sign=dates.TAKEN if _is_deadline(d) else "")
     elif c.kind == "optional":
         if d.sign == dates.TAKEN:
             raise Impossible(f'"{d.title}" is on the todo list. "drop <name>" takes it off.')
@@ -334,6 +345,8 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
             move = d.quiet and c.kind in {"important", "want"} and new.sign != dates.TAKEN
             if new == d and not move:
                 notes.append(f"{show_date(d)} is like that already.")
+                if c.kind in {"important", "want"} and not d.sign:
+                    notes.append(IS_IMPORTANT)
                 continue
             below: list[str] = []
             for page, i in e.rows:
@@ -344,9 +357,13 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
             if move:
                 to_important.append((new, below))
             if new.sign == dates.TAKEN and d.sign != dates.TAKEN:
-                todos.append(dates.todo_line(new.title, new.day, new.at, d.group))
-                notes.append("It goes on the todo list. I post it a week before and the evening "
-                             "before.")
+                if any(t.due in {d.day, new.day} and d.title.casefold() in t.text.casefold()
+                       for e2 in book.entries if (t := e2.todo)):
+                    notes.append(f"{d.title}: the todo list has it already.")
+                else:
+                    todos.append(dates.todo_line(new.title, new.day, new.at, d.group))
+                    notes.append(f"{dates.TAKEN} means: it goes on the todo list. I post it a week "
+                                 "before and the evening before.")
             elif new.sign == dates.TAKEN and (new.day, new.at, new.title) != (
                     d.day, d.at, d.title):
                 notes.append("The todo for it stays as it is.")
@@ -354,9 +371,13 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
                 notes.append("The brief leaves it out from now on.")
             elif c.kind and (d.quiet or d.sign == dates.IDEA):
                 notes.append("The brief shows it from now on.")
-            remind = ", ".join(f"{r:%a %d %b %H:%M}" for r in new.reminders)
+            elif c.kind and not new.sign:
+                notes.append(f"Important already. {IS_IMPORTANT}")
+            # The todo is posted instead of these.
+            remind = "" if new.sign == dates.TAKEN else ", ".join(
+                f"{r:%a %d %b %H:%M}" for r in new.reminders)
             after = show_date(new) + (f" (reminder: {remind})" if remind else "")
-            if d.reminders and not remind:
+            if d.reminders and not remind and new.sign != dates.TAKEN:
                 after += " (no reminder)"
             shown.append(f"• {show_date(d)} → {after}")
         elif e.todo:
