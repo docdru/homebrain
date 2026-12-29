@@ -203,6 +203,10 @@ lost. The steps below stop the Mac first and keep it stopped.
 
    That file does not exist, so every `docker compose` command here now stops with an error.
 
+   The next steps are for data in Docker volumes. Where `.env` names a folder instead (`BRAIN_DATA`
+   and the like), write its full path in place of `homebrain_$v` in steps 4 and 5, on the computer
+   that has the folder.
+
 4. **On the Mac**, copy the three volumes: the gateway's audit log and state, the brain's memory of
    what it already sent, and the Signal account. The copy refuses to write into a volume that
    already has data.
@@ -293,14 +297,118 @@ remove the Mac's three volumes and copy them back the same way in the other dire
   docker compose -f compose.yaml -f compose.build.yaml run --rm --no-deps brain brain check-model
   ```
 - **After editing `access.yaml`:** `docker compose down && docker compose up -d`.
-- **Backups:** include the three volumes (and `data/`, if you use part 5), `.env`, `config/access.yaml` and `secrets/` in the
-  server's backup, encrypted. Losing `signal_data` means registering the number again. Stop the
-  stack while copying the volumes.
 - **Services on the same server:** if the calendar or wiki runs on this server too, the gateway
   reaches it by its public name, like any client. If that times out, the server's firewall blocks
   containers from its own public address.
 - **A local model later:** point `llm` in `access.yaml` back to Ollama, remove `credential`, and
   change `BRAIN_MODEL`. Part 3 works for moving to a box at home, too.
+
+### Folders instead of Docker volumes
+
+The data is in three Docker volumes, unless `.env` names a folder:
+
+| `.env` | Folder | Volume without it | Owner |
+|---|---|---|---|
+| `GATEWAY_DATA` | `./data/gateway` | `homebrain_gateway_data` | 10001 |
+| `BRAIN_DATA` | `./data/brain` | `homebrain_brain_data` | 10001 |
+| `SIGNAL_DATA` | `./data/signal` | `homebrain_signal_data` | 1000 |
+
+The `./` matters: without it, Compose takes the name for a volume. Git ignores `data/`.
+
+**With existing data**, move it before you change `.env`. Otherwise the services start empty, and
+Signal has no account but still looks healthy. In `homebrain` on the server, as root; leave out of
+both loops what is in a folder already:
+
+```sh
+docker compose stop
+mkdir -p data && chmod 700 data
+for s in gateway brain signal; do
+  mkdir -p "data/$s"
+  docker run --rm -v "homebrain_${s}_data:/from:ro" -v "$PWD/data/$s:/to" alpine:3 sh -c \
+    'test -z "$(ls -A /to)" || { echo not empty >&2; exit 1; }; cp -a /from/. /to/' &&
+    echo "$s copied" || echo "$s FAILED"
+done
+```
+
+Only if every line says `copied`:
+
+```sh
+for s in gateway brain signal; do
+  echo "$(echo "$s" | tr a-z A-Z)_DATA=./data/$s" >> .env
+done
+docker compose up -d
+docker compose exec -T signal curl -s localhost:8080/v1/accounts
+```
+
+The last command must show the brain's number. Keep the old volumes for a few days, then remove them
+with `docker volume rm` and the names from the table. Never start Signal from the old volume again:
+its keys are out of date by then.
+
+**On a new installation**, create the folders before the first start, with the owners from the table:
+
+```sh
+mkdir -p data && chmod 700 data
+install -d -o 10001 -g 10001 data/gateway data/brain
+install -d -o 1000 -g 1000 data/signal
+```
+
+### Back up
+
+The commands are the same for volumes and folders, because they ask Docker where the data is. The
+stack stops for a moment, so that nothing changes during the copy. As root, in `homebrain`:
+
+```sh
+B=~/homebrain-backup-$(date +%F)
+mkdir -m 700 "$B"
+docker compose stop
+save() { docker run --rm --volumes-from "homebrain-$1-1:ro" alpine:3 tar -C "$2" -cf - . > "$B/$1.tar" && echo "$1 saved" || echo "$1 FAILED"; }
+save gateway /data
+save brain /data
+save signal /home/.local/share/signal-cli
+tar -cpf "$B/settings.tar" .env config/access.yaml secrets && echo "settings saved"
+docker compose start
+```
+
+The backup holds the Signal keys and every credential, so store it encrypted. Losing Signal's data
+means registering the number again. If the server's own backup copies files, it can take `data/`
+directly, but only while the stack is stopped; for volumes, use the commands above.
+
+### Restore
+
+In a checkout of this repository, as root, with `B` set to the backup's folder:
+
+```sh
+tar -xpf "$B/settings.tar"
+docker compose down
+```
+
+Then make room, because a restore into existing data would mix the two. With folders, move the old
+data aside: `mv data data.old`. With volumes, remove them once you are sure of the backup:
+`docker volume rm homebrain_gateway_data homebrain_brain_data homebrain_signal_data`. Then:
+
+```sh
+mkdir -p data && chmod 700 data
+docker compose create
+load() { docker run --rm -i --volumes-from "homebrain-$1-1" alpine:3 tar -C "$2" -xpf - < "$B/$1.tar" && echo "$1 restored" || echo "$1 FAILED"; }
+load gateway /data
+load brain /data
+load signal /home/.local/share/signal-cli
+docker compose up -d
+docker compose exec -T signal curl -s localhost:8080/v1/accounts
+```
+
+The last command must show the brain's number.
+
+**Restore Signal only if its data is lost.** Its keys change with every message, so an older copy can
+lose messages. To bring back only the brain from a folder, for example, with `B` and `load` from above:
+
+```sh
+docker compose rm -sf brain
+mv data/brain data/brain.old
+docker compose create brain
+load brain /data
+docker compose up -d brain
+```
 
 ## 5. Update from the phone with tap-deploy
 
@@ -315,6 +423,7 @@ brain's data into a folder once. In `homebrain` on the server, as root:
 git pull
 docker compose pull gateway brain
 docker compose stop brain
+mkdir -p data && chmod 700 data
 install -d -m 700 -o 10001 -g 10001 data/brain
 docker run --rm -v homebrain_brain_data:/from:ro -v "$PWD/data/brain:/to" alpine:3 cp -a /from/. /to/
 echo 'BRAIN_DATA=./data/brain' >> .env
@@ -322,8 +431,9 @@ docker compose up -d gateway brain
 ```
 
 This also moves both from a local build to the released images, so that tap-deploy can tell which
-version runs. Keep the old volume until the brain
-has run for a few days, then `docker volume rm homebrain_brain_data`.
+version runs. Keep the old volume until the brain has run for a few days, then
+`docker volume rm homebrain_brain_data`. The gateway and Signal can stay in their volumes; part 4 says
+how to move them too.
 
 The app in tap-deploy's `helper.toml`:
 

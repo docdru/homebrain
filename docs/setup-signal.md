@@ -1,8 +1,8 @@
 # Register the brain's Signal number
 
 The brain uses its own number (a second SIM) through `signal-cli-rest-api`. Register it once;
-the keys stay in the `signal_data` volume. Back that volume up: losing it means registering
-again.
+the keys stay in the `signal_data` volume, or in the folder that `SIGNAL_DATA` names. Back them up
+([setup-server.md](setup-server.md), part 4): losing them means registering again.
 
 Set `NUMBER` to the brain's number in international format, e.g. `NUMBER=+49…`.
 
