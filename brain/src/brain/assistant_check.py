@@ -87,6 +87,8 @@ class Case:
     # "change", "ask", "forget" or "other"; with "ask", a question or nothing is right.
     end: str = "change"
     chat: tuple[tuple[str, str], ...] = ()
+    # With "other": it may also answer from the pages, if this is in the answer.
+    says: str = ""
     # Besides the change, the chat is to be forgotten.
     forget: bool = False
 
@@ -94,6 +96,10 @@ class Case:
 CASES = (
     # Adding
     Case("schreib auf dass die Leiter jetzt bei Robin ist", {NOTES: ("Leiter.*Robin",)}),
+    Case("Notier bitte: der Schlüssel für den Keller liegt in der blauen Dose",
+         {NOTES: ("Schlüssel.*Keller.*blauen Dose",)}),
+    Case("put the birthday card and stamps on the list", {TODOS: (
+        r"\[ \] .*birthday card", r"\[ \] .*stamps")}),
     Case("put milk and bread on the list", {TODOS: (r"\[ \] .*milk\b.*", "bread")}),
     Case("remind us on Friday at 5pm to buy a cake",
          {REMINDERS: (r"cake.*due: 2027-03-05 at: 17:00",)}),
@@ -132,6 +138,11 @@ CASES = (
                                             "Sommerferien", "type: dates")}, also=(SCHOOL, CAMP)),
     Case("rename the set Holiday deadlines to Ferien 2027",
          {"Notes/Dates/Ferien 2027.md": ("Zirkus", "Boote", "Wald")}, also=(CAMP,)),
+    Case("nenn die Schultermine in Schule 2027 um",
+         {"Notes/Dates/Schule 2027.md": ("Ski camp.*remind", "Bring the form", "Open day",
+                                         'source: "School"')}, also=(SCHOOL,)),
+    Case("mach eine neue Seite Packliste Skilager mit Helm, Handschuhen und Sonnencreme",
+         {"Notes/Packliste Skilager.md": ("Helm", "Handschuh", "Sonnencreme")}),
     # Removing
     Case("take the open day out", {SCHOOL: ("!Open day", "Ski camp", "Spring concert")}),
     Case("wir brauchen die Erinnerung an den Zahnarzt nicht mehr",
@@ -147,6 +158,8 @@ CASES = (
          {SCHOOL: (r"Parents' evening \(remind: 2027-03-24 18:00\)",)},
          chat=(("Alex", "remind us of the open day the evening before"),
                ("you", "Done. I remind you on Fri 16 April at 18:00."))),
+    Case("take the open day off the school dates and note that we went last year",
+         {SCHOOL: ("!Open day", "Ski camp"), NOTES: ("(?i)open day|last year",)}),
     # Learning, also when nobody asks for it
     Case("the paper bin is the blue one now, not green",
          {FACTS: ("paper bin.*blue", "!green one")}),
@@ -161,7 +174,9 @@ CASES = (
     # Not clear, or not for these pages
     Case("move it to Tuesday", end="ask"),
     Case("take the swimming course out", end="ask"),
-    Case("when is the ski camp?", end="other"),
+    # In the chat, a question goes to the answer step. A right answer from the pages does no harm.
+    Case("when is the ski camp?", end="other", says=r"(?i)\b12\b|twelfth"),
+    Case("wo ist die Leiter?", end="other", says="Kim"),
     Case("put milk on the shopping list in the app", end="other"),
     Case("write to Robin that we are late", end="other"),
     Case("thanks, great job!", end="other"),
@@ -235,7 +250,8 @@ def judge(case: Case, out: assistant.Outcome, seconds: float) -> Result:
                              "it did not forget the chat")
         elif case.end == "ask" and not out.say:
             res.wrong.append("it did not ask")
-        elif case.end == "other" and out.say:
+        elif case.end == "other" and out.say and not (
+                case.says and re.search(case.says, out.say)):
             res.wrong.append("it took it for a request")
         return res
     if not pages:

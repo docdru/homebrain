@@ -162,7 +162,11 @@ def test_edits_use_the_numbers_the_model_saw():
         with pytest.raises(ValueError):
             assistant._edited(text, [bad])
     with pytest.raises(ValueError, match="twice"):
-        assistant._edited(text, [Edit(op="delete", line=1, to=2), Edit(op="delete", line=2)])
+        assistant._edited(text, [Edit(op="replace", line=1, to=2, text="x"),
+                                  Edit(op="replace", line=2, text="y")])
+    # Clear enough: one line instead of three.
+    assert assistant._edited(text, [Edit(op="replace", line=1, text="x"),
+                                    Edit(op="delete", line=1, to=3)]) == "x\nd\n"
 
 
 @pytest.mark.parametrize(("page", "row", "bad"), [
@@ -245,7 +249,7 @@ def test_what_belongs_to_a_changed_entry_is_not_named_again():
 def test_a_new_page_and_a_moved_line_are_named():
     pages = [page("A", HEAD, HEAD.replace("- 2027-01-01: one\n", "")),
              page("B", "", HEAD.replace("# Camp", "# B"))]
-    assert report(pages) == "Notes/A:\nmoved to Notes/B: - 2027-01-01: one\n\n" \
+    assert report(pages) == "Notes/A:\nall of it is in Notes/B now\n\n" \
                             "Notes/B (new page):\n1 line came from Notes/A"
 
 
@@ -311,3 +315,49 @@ async def test_both_pages_of_a_move_say_what_happened(fake, llm):
         await assistant.check("x", pages, llm)
     assert "only spaces" not in str(fake.llm_calls)
     assert "came from Notes/A" in fake.llm_calls[0]["messages"][1]["content"]
+
+
+async def test_a_new_name_for_a_page(work):
+    new = "Notes/Dates/Ferien 2027.md"
+    out = await work("call the holiday deadlines Ferien 2027",
+                     step("rename", pages=[CAMP, new.removesuffix(".md")]), DONE, FITS)
+    pages = {p.page: p.after for p in out.change.pages}
+    assert [*pages] == [new, CAMP] and not out.ask
+    assert pages[new] == PAGES[CAMP].replace("# Holiday deadlines", "# Ferien 2027")
+    assert "Zirkus" not in pages[CAMP] and "is called Ferien 2027 now" in pages[CAMP]
+    assert "all of it is in Notes/Dates/Ferien 2027 now" in out.say and "−" not in out.say
+
+
+@pytest.mark.parametrize(("pages", "why"), [
+    ([CAMP], "old and the new"), ([CAMP, SCHOOL], "there already"), ([TODOS, "Todos/B"], "fixed"),
+    (["Notes/Dates/None", "Notes/B"], "no page"), ([CAMP, "Private/B"], "can't write"),
+    ([CAMP, "Notes/Dates/Important"], "fixed")])
+async def test_what_can_not_be_renamed(fake, work, pages, why):
+    out = await work("x", step("rename", pages=pages), DONE)
+    assert out.change is None and why in fake.llm_calls[1]["messages"][1]["content"]
+    assert why in " ".join(out.trace)
+
+
+async def test_it_sees_what_it_did_and_does_it_once(fake, work):
+    same = edit(TODOS, ("add", -1, "- [ ] eggs"))
+    out = await work("eggs", same, same, DONE)
+    assert out.change.pages[0].after.count("eggs") == 1
+    second, third = (c["messages"][1]["content"] for c in fake.llm_calls[1:3])
+    assert '"text":"- [ ] eggs"' in second and "say done" in second
+    assert assistant.AGAIN in third
+
+
+async def test_a_name_nobody_said_is_questioned_once(fake, work):
+    page = [{"page": "Notes/School year.md", "whole": "# School year\n"}]
+    out = await work("eine Seite Schuljahr bitte", step("change", changes=page), DONE, DONE)
+    assert "did not say the name School year" in fake.llm_calls[2]["messages"][1]["content"]
+    assert out.change
+    page[0]["page"] = "Notes/Schuljahr.md"
+    await work("eine Seite schuljahr bitte", step("change", changes=page), DONE)
+
+
+@pytest.mark.parametrize(("says", "wrong"), [
+    ("Am 12. März.", False), ("On 13 March.", True), (None, False)])
+def test_a_right_answer_from_the_pages_is_fine(says, wrong):
+    case = next(c for c in CASES if c.request == "when is the ski camp?")
+    assert bool(judge(case, assistant.Outcome(says), 1).wrong) is wrong
