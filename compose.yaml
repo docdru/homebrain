@@ -1,5 +1,7 @@
 # Home Brain: gateway, brain and Signal. The model runs elsewhere: in Ollama on the Mac itself, or
 # at a hosted provider (docs/setup-server.md).
+# The images are the signed ones from this repository's release workflow. To build them from this
+# checkout instead, add compose.build.yaml.
 # For a Linux box with a GPU, set COMPOSE_FILE=compose.yaml:compose.gpu.yaml in .env.
 name: homebrain
 
@@ -13,8 +15,7 @@ x-hardening: &hardening
 services:
   gateway:
     <<: *hardening
-    build: {context: ., dockerfile: gateway/Dockerfile}
-    image: homebrain-gateway
+    image: ghcr.io/docdru/homebrain-gateway:${HOMEBRAIN_VERSION:-latest}
     environment:
       TZ: ${BRAIN_TZ:-UTC}
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
@@ -27,8 +28,7 @@ services:
 
   brain:
     <<: *hardening
-    build: {context: ., dockerfile: brain/Dockerfile}
-    image: homebrain-brain
+    image: ghcr.io/docdru/homebrain-brain:${HOMEBRAIN_VERSION:-latest}
     environment:
       GATEWAY_URL: http://gateway:8000
       BRAIN_TZ: ${BRAIN_TZ:-UTC}
@@ -50,12 +50,15 @@ services:
       BIRTHDAY_REMIND_DAYS: ${BIRTHDAY_REMIND_DAYS-7,0}
       SHARED_DUE: ${SHARED_DUE:-all}
     volumes:
-      - brain_data:/data
+      # A folder instead of the volume, if .env sets one: tap-deploy can only copy files below this
+      # folder (docs/setup-server.md, part 5).
+      - ${BRAIN_DATA:-brain_data}:/data
     networks: [brain_net]
     depends_on:
       gateway: {condition: service_healthy}
 
   signal:
+    # The image has its own health check. It also passes when no Signal account is registered.
     image: bbernhard/signal-cli-rest-api:0.102
     restart: unless-stopped
     environment:

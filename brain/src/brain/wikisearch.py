@@ -38,7 +38,7 @@ async def context(gw: Gateway, question: str, exclude: str | None = None) -> lis
             try:
                 hits = await gw.wiki_search(term, shared=wiki, exclude=exclude)
             except Exception as exc:  # noqa: BLE001
-                log.warning("wiki search %s: %s", wiki or "own", exc)
+                log.warning("wiki search (%s): %s", "shared" if wiki else "own", exc)
                 continue
             for hit in hits:
                 key = (wiki or "own", hit.path, hit.line)

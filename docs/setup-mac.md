@@ -36,6 +36,12 @@ cp .env.example .env                                # time zone, brief time, mod
 cp config/access.example.yaml config/access.yaml    # services and who may talk to the brain
 ```
 
+The released images are built for servers with Intel or AMD processors, so the Mac builds its own:
+
+```sh
+echo 'COMPOSE_FILE=compose.yaml:compose.build.yaml' >> .env
+```
+
 Then create the brain's accounts and put their credentials in `secrets/`, following
 [setup-accounts.md](setup-accounts.md), and register its Signal number with
 [setup-signal.md](setup-signal.md).

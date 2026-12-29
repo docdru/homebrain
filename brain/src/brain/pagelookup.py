@@ -59,7 +59,7 @@ async def find(gw: Gateway, question: str, shared: list[str]) -> list[tuple[str,
         try:
             pages = await (gw.shared_list(wiki) if wiki else gw.wiki_list())
         except Exception as exc:  # noqa: BLE001
-            log.warning("page list %s: %s", wiki or "own", exc)
+            log.warning("page list (%s): %s", "shared" if wiki else "own", exc)
             continue
         for cand in cands:
             # An exact match first, then the shortest path that ends with the candidate.

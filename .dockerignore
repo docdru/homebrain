@@ -1,0 +1,14 @@
+# Only what the two images are built from. Everything else, above all .env, secrets/, config/ and
+# data/, never reaches the builder.
+*
+!pyproject.toml
+!uv.lock
+!contracts
+!brain
+!gateway
+**/tests
+**/__pycache__
+**/.venv
+**/.env*
+**/*.sqlite*
+**/*.log

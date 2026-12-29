@@ -59,6 +59,12 @@ class Gateway:
     async def close(self) -> None:
         await self.http.aclose()
 
+    async def reachable(self) -> bool:
+        try:
+            return (await self.http.get("/healthz", timeout=5)).is_success
+        except httpx.HTTPError:
+            return False
+
     async def _get(self, route: str, **params: object) -> httpx.Response:
         resp = await self.http.get(route, params={k: v for k, v in params.items()
                                                   if v is not None})

@@ -146,6 +146,7 @@ Calendar invitations, wiki pages, documents and chat messages can contain text w
 ### Mac now, bigger box later
 
 - `compose.yaml` holds `gateway`, `brain` and `signal`. On the Mac, Ollama runs natively and the gateway reaches it at `host.docker.internal:11434`.
+- The images come from the release workflow, signed. `compose.build.yaml` builds them from the checkout instead, for development and on the Mac.
 - `compose.gpu.yaml` adds an `ollama` service with GPU access for the later Linux box. The switch is one line in `.env`: `COMPOSE_FILE=compose.yaml:compose.gpu.yaml`.
 
 Memory on the 16 GB Air: about 11 GB is usable for a model. Plan for an 8–9B model at Q4 (5.5–7 GB), context capped at 8–16k tokens, the Docker VM limited to about 2 GB. Candidates to compare on our own eval set, including German documents: Qwen 3.5 9B, Gemma 4 12B, Ornith 1.0 9B.
@@ -196,7 +197,7 @@ The brain gets its own Authelia user, like a family member, and the family share
 ```
 homebrain/
 ├── PLAN.md  README.md  SECURITY.md  LICENSE
-├── compose.yaml  compose.gpu.yaml  compose.signal-setup.yaml  compose.ci.yaml
+├── compose.yaml  compose.gpu.yaml  compose.build.yaml  compose.signal-setup.yaml  compose.ci.yaml
 ├── .env.example
 ├── config/access.example.yaml
 ├── secrets/                  # git-ignored except README.md

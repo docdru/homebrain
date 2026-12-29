@@ -2,7 +2,9 @@
 
 import asyncio
 import logging
+from contextlib import suppress
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import httpx
 
@@ -19,6 +21,9 @@ from .store import Store
 log = logging.getLogger(__name__)
 
 POLL_SECONDS = 5
+# The container's health check (brain/Dockerfile) looks at the age of this file.
+ALIVE = Path("/tmp/brain-alive")  # noqa: S108 - a tmpfs of the container's own
+ALIVE_SECONDS = 10
 
 
 def brief_due(now: datetime, settings: Settings, last: str | None) -> str | None:
@@ -110,7 +115,21 @@ class Runner:
         papers.prune(self.store, datetime.now(self.settings.tz))
         changes.prune(self.store, datetime.now(self.settings.tz))
 
+    async def show_alive(self) -> None:
+        """Beside the main loop, because one message can keep the model busy for minutes. It stops
+        when the loop is stuck or the gateway can't be reached."""
+        while True:
+            if await self.gw.reachable():
+                with suppress(OSError):
+                    ALIVE.touch()  # noqa: ASYNC240 - in memory
+            await asyncio.sleep(ALIVE_SECONDS)
+
     async def run_forever(self) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(self.show_alive())
+            tasks.create_task(self._loop())
+
+    async def _loop(self) -> None:
         log.info("brain running; brief at %s %s", self.settings.brief_time, self.settings.tz)
         while True:
             now = datetime.now(self.settings.tz)

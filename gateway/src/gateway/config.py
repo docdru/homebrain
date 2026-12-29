@@ -7,6 +7,7 @@ the secrets directory and are referenced by name, so the YAML never holds a cred
 import base64
 import os
 import re
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
@@ -331,6 +332,24 @@ def load_config(path: Path) -> AccessConfig:
         return AccessConfig.model_validate(raw)
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
+
+
+def private_values(config: AccessConfig) -> list[str]:
+    """What must not show up in a log: every address, and the Signal number, group and senders."""
+    def addresses(value: object) -> Iterator[str]:
+        if isinstance(value, dict):
+            for v in value.values():
+                yield from addresses(v)
+        elif isinstance(value, list):
+            for v in value:
+                yield from addresses(v)
+        elif isinstance(value, str) and re.match(r"[a-z+]+://|[\w.+-]+@[\w.-]+:", value):
+            yield value
+
+    found = list(addresses(config.model_dump()))
+    if config.signal:
+        found += [config.signal.number, config.signal.group_id, *config.signal.senders]
+    return found
 
 
 def _check_wiki(label: str, wiki: WikiConfig, config: AccessConfig, secrets: Secrets) -> None:
