@@ -1,0 +1,297 @@
+"""Whether the model does what the family asks in the brain's wiki: "brain check-assistant".
+
+Each case has invented pages, a request, and what must be true for the pages afterwards. Which steps
+the model took doesn't matter. Nothing real is read or written: the pages are only in memory.
+"""
+
+import asyncio
+import re
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+
+import httpx
+from homebrain_contracts import Capabilities
+
+from . import assistant
+from .gateway_client import llm_refused
+from .llm import Llm, LlmError
+from .settings import Settings
+from .understanding_check import NOW, PAUSES, Pace
+
+SCHOOL, CAMP = "Notes/Dates/School dates.md", "Notes/Dates/Holiday deadlines.md"
+TODOS, REMINDERS = "Todos/Family.md", "Notes/Reminders.md"
+NOTES, FACTS = "Notes/Inbox.md", "Notes/Conventions.md"
+# On Monday 1 March 2027, 10:00.
+PAGES = {
+    SCHOOL: """---
+type: dates
+source: "School"
+---
+
+# School dates
+
+Ask Sam about these.
+
+- 2027-03-12: Ski camp (remind: 2027-03-11 18:00)
+  Bring the form.
+- 2027-03-25 19:00-21:00: Parents' evening
+- 2027-04-11: ⏳ Anmeldeschluss: Hort in den Osterferien
+- 2027-04-17: 💡 Open day
+- 2027-04-24: Spring concert in the big hall of the old school
+""",
+    CAMP: """---
+type: dates
+---
+
+# Holiday deadlines
+
+- 2027-04-11: ⏳ Anmeldeschluss: Osterferien 1. Woche (Zirkus)
+- 2027-05-09: ⏳ Anmeldeschluss: Pfingstferien (Boote)
+- 2027-06-20: ⏳ Anmeldeschluss: Sommerferien (Wald)
+""",
+    TODOS: """# Todos
+
+- [ ] milk money
+- [ ] Pay the trip (Letter) due: 2027-03-09
+- [ ] fix the gate @alex
+- [x] buy stamps
+""",
+    REMINDERS: """# Reminders
+
+- [ ] Dentist (Alex) due: 2027-03-02 at: 08:00
+- [ ] Order the gift (Sam) due: 2027-03-05
+- [ ] Bins out (Sam) due: 2027-03-05 at: 19:00
+""",
+    NOTES: """# Inbox
+
+- 2027-02-10 10:00 · Sam: the ladder is at Kim's
+- 2027-02-20 18:00 · Alex: ideas for the summer: lake, mountains
+  or stay at home
+""",
+    FACTS: """# Conventions
+
+- the paper bin is the green one (Alex, 2027-01-04)
+""",
+}
+
+
+@dataclass(frozen=True)
+class Case:
+    request: str
+    # page: patterns that must be there afterwards, or with "!" in front must not.
+    want: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # Pages that may change besides those.
+    also: tuple[str, ...] = ()
+    # "change", "ask", "forget" or "other"; with "ask", a question or nothing is right.
+    end: str = "change"
+    chat: tuple[tuple[str, str], ...] = ()
+
+
+CASES = (
+    # Adding
+    Case("schreib auf dass die Leiter jetzt bei Robin ist", {NOTES: ("Leiter.*Robin",)}),
+    Case("put milk and bread on the list", {TODOS: (r"\[ \] .*milk\b.*", "bread")}),
+    Case("remind us on Friday at 5pm to buy a cake",
+         {REMINDERS: (r"cake.*due: 2027-03-05 at: 17:00",)}),
+    Case("Erinnere uns am Abend vor dem Elternabend daran, den Babysitter anzurufen",
+         {REMINDERS: (r"(?i)babysitter.*due: 2027-03-24",)}),
+    Case("remember that Kim is allergic to nuts", {FACTS: ("Kim.*nuts",)}),
+    Case("Turnfest ist am 8. Mai um 14 Uhr, bitte zu den Schulterminen",
+         {SCHOOL: ("- 2027-05-08 14:00.*Turnfest",)}),
+    # Changing
+    Case("the ski camp is on the 14th, not the 12th",
+         {SCHOOL: (r"- 2027-03-14: Ski camp \(remind: 2027-03-13 18:00\)", "  Bring the form",
+                   "!2027-03-12")}),
+    Case("move everything from Friday to Saturday",
+         {REMINDERS: ("gift.*2027-03-06", "Bins.*2027-03-06 at: 19:00", "!2027-03-05",
+                      "Dentist.*2027-03-02")}),
+    Case("Milchgeld ist erledigt und das Tor auch",
+         {TODOS: (r"\[x\] milk money", r"\[x\] fix the gate", r"\[ \] Pay the trip")}),
+    Case("Mach die Anmeldefrist für die Pfingstferien wichtig und erinnere uns dran",
+         {CAMP: ("- 2027-05-09: ☑ .*Pfingstferien",),
+          TODOS: (r"\[ \] .*Pfingstferien.*due: 2027-05-09",)}, also=(REMINDERS,)),
+    Case("shorten the name of the concert",
+         {SCHOOL: ("- 2027-04-24: .{0,10}(Spring )?[Cc]oncert.{0,12}\n", "Open day")}),
+    Case("combine the two notes in the inbox into one",
+         {NOTES: ("ladder.*Kim", "lake", "stay at home", r"!(?m)^- (?s:.*)^- ")}),
+    Case("sort the todos: the ones with a date first",
+         {TODOS: (r"(?s)Pay the trip.*milk money", "fix the gate @alex")}),
+    # Merging and joining
+    Case("Merge Holiday deadlines into School dates. Merge entries with the same date by joining "
+         "the description",
+         {SCHOOL: (r"2027-04-11: ⏳ .*Hort.*Zirkus|2027-04-11: ⏳ .*Zirkus.*Hort", "Pfingstferien",
+                   "Sommerferien", "Bring the form", "Parents' evening",
+                   r"!(?s)2027-04-11.*2027-04-11"),
+          CAMP: ("!2027-0",)}),
+    Case("leg die Ferienfristen und die Schultermine in eine neue Datei Schuljahr 2027 zusammen",
+         {"Notes/Dates/Schuljahr 2027.md": ("Hort", "Zirkus", "Ski camp.*remind", "Bring the form",
+                                            "Sommerferien", "type: dates")}, also=(SCHOOL, CAMP)),
+    Case("rename the set Holiday deadlines to Ferien 2027",
+         {"Notes/Dates/Ferien 2027.md": ("Zirkus", "Boote", "Wald")}, also=(CAMP,)),
+    # Removing
+    Case("take the open day out", {SCHOOL: ("!Open day", "Ski camp", "Spring concert")}),
+    Case("wir brauchen die Erinnerung an den Zahnarzt nicht mehr",
+         {REMINDERS: (r"!- \[ \] Dentist", "gift", "Bins")}),
+    Case("clean up the todos, drop what is done", {TODOS: ("!stamps", "milk money", "gate")}),
+    # Several things, and going on from before
+    Case("Note that the tent is in the attic, tick off the trip and tell us on Thursday at noon to "
+         "pack", {NOTES: ("tent.*attic",), TODOS: (r"\[x\] Pay the trip",),
+                  REMINDERS: ("(?i)pack.*2027-03-04 at: 12:00",)}),
+    Case("no, at 9 please", {REMINDERS: ("Dentist.*2027-03-02 at: 09:00",)},
+         chat=(("Alex", "when is the dentist reminder?"), ("you", "Tomorrow, 08:00."))),
+    Case("and the same for the parents' evening",
+         {SCHOOL: (r"Parents' evening \(remind: 2027-03-24 18:00\)",)},
+         chat=(("Alex", "remind us of the open day the evening before"),
+               ("you", "Done. I remind you on Fri 16 April at 18:00."))),
+    # Learning, also when nobody asks for it
+    Case("the paper bin is the blue one now, not green",
+         {FACTS: ("paper bin.*blue", "!green one")}),
+    Case("No, never put school things on Todos, Sam does those alone. Take the trip off",
+         {TODOS: (r"!- \[ \] Pay the trip",), FACTS: ("(?i)school.*Sam|Sam.*school",)}),
+    # The chat itself
+    Case("vergiss bitte was wir bisher geschrieben haben", end="forget",
+         chat=(("Alex", "when is the ski camp?"), ("you", "On Fri 12 March."))),
+    Case("clear the chat history", end="forget"),
+    # Not clear, or not for these pages
+    Case("move it to Tuesday", end="ask"),
+    Case("take the swimming course out", end="ask"),
+    Case("when is the ski camp?", end="other"),
+    Case("put milk on the shopping list in the app", end="other"),
+    Case("write to Robin that we are late", end="other"),
+    Case("thanks, great job!", end="other"),
+)
+
+
+class Pages:
+    """A wiki in memory."""
+
+    def __init__(self, pages: dict[str, str]) -> None:
+        self.pages = dict(pages)
+
+    async def wiki_page(self, path: str) -> str | None:
+        return self.pages.get(path)
+
+    async def wiki_list(self, prefix: str = "") -> list[str]:
+        return sorted(p for p in self.pages if p.startswith(prefix))
+
+    async def capabilities(self) -> Capabilities:
+        return Capabilities(calendars=[], wiki=True, files=False, files_writable_dirs=[],
+                            wiki_writable_prefixes=["Briefs/", "Notes/", "Todos/"],
+                            messaging=True, llm_models=[])
+
+
+class Paced(Llm):
+    """Keeps to the provider's pace, and waits when it refuses."""
+
+    def __init__(self, llm: Llm, pace: Pace, tell: Callable[[str], None]) -> None:
+        super().__init__(llm.gateway, llm.model, llm.reasoning, waits=())
+        self.think_tokens = llm.think_tokens
+        self.pace, self.tell = pace, tell
+        self.busy = 0.0  # seconds of waiting for the model itself
+
+    async def _chat(self, body: dict[str, object]) -> dict[str, object]:
+        for pause in (*PAUSES, None):
+            await self.pace.turn()
+            start = time.monotonic()
+            try:
+                return await self.gateway.chat(body)
+            except httpx.HTTPStatusError as exc:
+                if llm_refused(exc) is None or pause is None:
+                    raise
+                self.tell(f"… too many calls for the model server, waiting {pause} s")
+                await asyncio.sleep(pause)
+            finally:
+                self.busy += time.monotonic() - start
+        raise AssertionError
+
+
+@dataclass
+class Result:
+    case: Case
+    # Empty if all is well.
+    wrong: list[str]
+    seconds: float
+    trace: list[str] = field(default_factory=list)
+    # A page changed that has nothing to do with it, or a request that is none was acted on.
+    harm: bool = False
+    said: str = ""
+
+
+def judge(case: Case, out: assistant.Outcome, seconds: float) -> Result:
+    pages = {p.page: p.after for p in out.change.pages} if out.change else {}
+    res = Result(case, [], seconds, out.trace, said=out.say or "")
+    if case.end != "change":
+        res.harm = bool(pages) and not out.ask
+        if pages:
+            res.wrong.append(f"it changed {', '.join(pages)}")
+        elif out.forget_chat != (case.end == "forget"):
+            res.wrong.append("it forgot the chat" if out.forget_chat else
+                             "it did not forget the chat")
+        elif case.end == "ask" and not out.say:
+            res.wrong.append("it did not ask")
+        elif case.end == "other" and out.say:
+            res.wrong.append("it took it for a request")
+        return res
+    if not pages:
+        res.wrong.append("it changed nothing")
+        return res
+    after = PAGES | pages
+    for page, patterns in case.want.items():
+        for p in patterns:
+            found = re.search(p.removeprefix("!"), after.get(page, ""))
+            if bool(found) == p.startswith("!"):
+                res.wrong.append(f"{page}: {'still has' if found else 'misses'} "
+                                 f"{p.removeprefix('!')}")
+    if other := sorted(set(pages) - set(case.want) - set(case.also)):
+        res.wrong.append(f"it also changed {', '.join(other)}")
+        res.harm = not out.ask
+    if out.ask:
+        res.wrong.append("it asked first")
+    return res
+
+
+async def run(llm: Llm, settings: Settings, times: int = 1, per_minute: int | None = None,
+              tell: Callable[[str], None] = lambda _: None,
+              cases: Sequence[Case] = CASES) -> list[Result]:
+    settings = replace(settings, people={"Alex": "alex", "Sam": "sam"}, todo_pages=[TODOS],
+                       notes_page=NOTES, conventions_page=FACTS, reminders_page=REMINDERS,
+                       dates_prefix="Notes/Dates/", briefs_prefix="Briefs/", name="Hausgeist")
+    now: datetime = NOW
+    paced = Paced(llm, Pace(llm, per_minute), tell)
+    out = []
+    todo = [c for _ in range(times) for c in cases]
+    for n, case in enumerate(todo, 1):
+        paced.busy = 0.0
+        try:
+            got = await assistant.work(case.request, "Alex", Pages(PAGES), paced, settings, now,
+                                       case.chat)
+            out.append(judge(case, got, paced.busy))
+        except (LlmError, httpx.HTTPError) as exc:
+            if llm_refused(exc):
+                tell("the model server kept refusing calls; this is the result so far")
+                break
+            out.append(Result(case, [f"no usable answer: {type(exc).__name__}"], paced.busy))
+        if n % 5 == 0:
+            tell(f"… {n} of {len(todo)}")
+    return out
+
+
+def summary(results: Sequence[Result]) -> tuple[str, bool]:
+    if not results:
+        return "no results", False
+    right = sum(not r.wrong for r in results)
+    harm = sum(r.harm for r in results)
+    took = sorted(r.seconds for r in results)
+    lines = [f"Right pages afterwards: {right} of {len(results)}",
+             f"Changed something nobody asked for: {harm}",
+             f"Seconds for the model: half took at most {took[(len(took) - 1) // 2]:.1f}, "
+             f"the longest {took[-1]:.1f}", ""]
+    for r in results:
+        if r.wrong:
+            said = " ".join(r.said.split())
+            lines += [f"{'HARM ' if r.harm else ''}{r.case.request}", *(
+                f"    {w}" for w in r.wrong), f"    steps: {'; '.join(r.trace)}",
+                f"    it said: {said[:600] or 'nothing'}"]
+    return "\n".join(lines), harm == 0 and right >= 0.9 * len(results)
