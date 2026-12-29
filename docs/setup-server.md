@@ -312,15 +312,17 @@ It can only copy files below the folder of the compose file, not in a Docker vol
 brain's data into a folder once. In `homebrain` on the server, as root:
 
 ```sh
+git pull
+docker compose pull gateway brain
 docker compose stop brain
 install -d -m 700 -o 10001 -g 10001 data/brain
 docker run --rm -v homebrain_brain_data:/from:ro -v "$PWD/data/brain:/to" alpine:3 cp -a /from/. /to/
 echo 'BRAIN_DATA=./data/brain' >> .env
-docker compose up -d --no-deps brain
+docker compose up -d gateway brain
 ```
 
-If the last command can't download the image because there is no release yet, add
-`-f compose.yaml -f compose.build.yaml` after `docker compose`. Keep the old volume until the brain
+This also moves both from a local build to the released images, so that tap-deploy can tell which
+version runs. Keep the old volume until the brain
 has run for a few days, then `docker volume rm homebrain_brain_data`.
 
 The app in tap-deploy's `helper.toml`:
