@@ -203,15 +203,7 @@ def _new_time(c: EntryChange) -> time | None:
         raise Impossible("I could not read that time.") from exc
 
 
-# How the brain names a deadline when it reads a document. The ones saved before deadlines had a
-# sign of their own can only be told by it.
-_DEADLINE = re.compile(r"[^:]*(?:\b(?:anmelde(?:schluss|frist)|deadline|frist)\b[^:]*|"
-                       r"\bregistration\s*)(?::|$)", re.IGNORECASE)
 IS_IMPORTANT = "No sign in front means important: the brief shows it on its day."
-
-
-def _is_deadline(d: dates.Saved) -> bool:
-    return d.sign in {dates.OPEN, dates.TAKEN} or bool(_DEADLINE.match(d.title))
 
 
 def _date(d: dates.Saved, c: EntryChange, settings: Settings, now: datetime) -> dates.Saved:
@@ -233,7 +225,7 @@ def _date(d: dates.Saved, c: EntryChange, settings: Settings, now: datetime) -> 
             raise Impossible(NEW_TEXT)
         new = replace(new, title=title)
     if c.kind in {"important", "want"}:
-        new = replace(new, sign=dates.TAKEN if _is_deadline(d) else "")
+        new = replace(new, sign=dates.TAKEN if dates.is_deadline(d) else "")
     elif c.kind == "optional":
         if d.sign == dates.TAKEN:
             raise Impossible(f'"{d.title}" is on the todo list. "drop <name>" takes it off.')
@@ -357,8 +349,8 @@ def _work_out(c: EntryChange, chosen: list[Entry], book: Book, msg: InboundMessa
             if move:
                 to_important.append((new, below))
             if new.sign == dates.TAKEN and d.sign != dates.TAKEN:
-                if any(t.due in {d.day, new.day} and d.title.casefold() in t.text.casefold()
-                       for e2 in book.entries if (t := e2.todo)):
+                on_list = [e2.todo for e2 in book.entries if e2.kind == "todo" and e2.todo]
+                if dates.has_todo(on_list, d) or dates.has_todo(on_list, new):
                     notes.append(f"{d.title}: the todo list has it already.")
                 else:
                     todos.append(dates.todo_line(new.title, new.day, new.at, d.group))

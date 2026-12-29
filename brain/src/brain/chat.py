@@ -652,7 +652,8 @@ async def _answer(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
             return no
         return await dates.save(cmd.text, msg, gw, settings, store, now, add_only=True)
     if cmd.kind == "mergedates":
-        if rework.MORE.search(cmd.text):  # "… and join entries on the same date"
+        # "… and join entries on the same date", "… and leave out the concerts"
+        if rework.MORE.search(cmd.text) or await dates.says_more(cmd.text, gw, settings):
             said, change = await rework.said(cmd.text, msg, gw, llm, settings, now, merge=True)
             return changes.ask(store, msg, change, said, settings.people) if change else said
         return await dates.merge(cmd.text, msg, gw, settings, store, now)

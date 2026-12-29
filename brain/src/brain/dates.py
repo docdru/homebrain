@@ -485,14 +485,34 @@ def _unquoted(name: str) -> str:
     return name.strip().strip("\"'“”„«»‚‘’").strip()
 
 
+# What comes after the second name, if they say more than two names.
+_MORE = re.compile(r"\s*[,;:.–-]|\s+(?:and|but|then|with|without|while|und|aber|dann|mit|ohne|"
+                   r"wobei|dabei)\b", re.IGNORECASE)
+_BETWEEN = re.compile(r"\s+(?:into|with|to|in|mit|und|and)\s+", re.IGNORECASE)
+
+
+def _pairs(sets_said: str) -> list[tuple[str, str]]:
+    return [(_unquoted(sets_said[:m.start()]), _unquoted(sets_said[m.end():]))
+            for m in _BETWEEN.finditer(sets_said)]
+
+
+async def says_more(sets_said: str, gw: Gateway, settings: Settings) -> bool:
+    """Whether `merge dates A into B …` goes on after two sets there are, with what should become
+    of the entries. A name can have an "and" of its own, so the whole text is tried first."""
+    full = [s for s in await load(gw, settings) if s.dates]
+    pairs = [(a, b) for x, b in _pairs(sets_said) if (a := _find(full, _slug(x)))]
+    if any(_find(full, _slug(b)) for _, b in pairs):
+        return False
+    return any((s := _find(full, _slug(b[:m.start()]))) and s.page != a.page
+               for a, b in pairs for m in _MORE.finditer(b))
+
+
 async def merge(sets_said: str, msg: InboundMessage, gw: Gateway, settings: Settings, store: Store,
                 now: datetime) -> str:
     """`merge dates A into B`: show what B would be then, and ask."""
     sets = await load(gw, settings)
     full = [s for s in sets if s.dates]
-    said = [(_unquoted(sets_said[:m.start()]), _unquoted(sets_said[m.end():]))
-            for m in re.finditer(r"\s+(?:into|with|to|in|mit|und|and)\s+", sets_said,
-                                 re.IGNORECASE)]
+    said = _pairs(sets_said)
     if not said:
         return f'Which ones? Write "merge dates <name> into <name>". {known(sets)}'
     # A name can have one of these words in it.
@@ -986,6 +1006,32 @@ def todo_line(title: str, day: date, at: time | None, origin: str) -> str:
             + (f" at: {at:%H:%M}" if at else ""))
 
 
+# How the brain names a deadline when it reads a document. The ones saved before deadlines had a
+# sign of their own can only be told by it.
+_DEADLINE = re.compile(r"[^:]*(?:\b(?:anmelde(?:schluss|frist)|deadline|frist)\b[^:]*|"
+                       r"\bregistration\s*)(?::|$)", re.IGNORECASE)
+# Where a date or todo is from, at the end of its text.
+_ORIGIN = re.compile(r"\s+\((?P<origin>(?:[^()]|\([^()]*\))*)\)$")
+
+
+def is_deadline(d: Saved) -> bool:
+    return d.sign in {OPEN, TAKEN} or bool(_DEADLINE.match(d.title))
+
+
+def has_todo(todos: list[todo_mod.Todo], d: Saved) -> bool:
+    """Whether one of these is for this deadline: the same day and the same name, not only a part
+    of it, because "Week 1" is not "Week 10". Where it is from may differ."""
+    def plain(text: str) -> str:
+        found = todo_mod.parse("", f"- [ ] {text}")  # as a todo's text is read
+        return found[0].text.casefold() if found else ""
+
+    names = {plain(d.title)}
+    if (m := _ORIGIN.search(d.title)) and "://" in m["origin"]:  # its todo has the page's title
+        names.add(plain(d.title[:m.start()]))
+    return any(t.due == d.day and {t.text.casefold(), plain(_ORIGIN.sub("", t.text))} & names
+               for t in todos)
+
+
 def named(what: str, text: str) -> bool:
     """Whether "want …" is about the deadline with this text. Bare numbers belong to a list."""
     words = [w for w in re.findall(r"\w+", what.casefold()) if w not in _WANT_FILL]
@@ -1000,7 +1046,8 @@ async def want(what: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
     still_open = {exactly(d) for d in all_dates(sets) if d.sign != TAKEN}
 
     def fits(d: Saved) -> bool:
-        return (d.sign == OPEN and d.day >= now.date() and exactly(d) in still_open
+        return (d.sign in {OPEN, ""} and is_deadline(d) and d.day >= now.date()
+                and exactly(d) in still_open
                 and named(what, f"{d.title} {d.group} {d.day.year}"))
 
     found = all_dates([replace(s, dates=[d for d in s.dates if fits(d)]) for s in sets])
@@ -1013,20 +1060,26 @@ async def want(what: str, msg: InboundMessage, gw: Gateway, settings: Settings, 
     pages: list[changes.Page] = []
     todo_page = settings.todo_pages[0]
     before = await gw.wiki_page(todo_page)
-    lines = "\n".join(todo_line(d.title, d.day, d.at, d.group) for d in found)
-    if before is None:
+    on_list = [t for p in settings.todo_pages if p != settings.reminders_page
+               for t in todo_mod.parse(p, await gw.wiki_page(p) or "") if not t.done]
+    there = [d for d in found if has_todo(on_list, d)]
+    lines = "".join(f"{todo_line(d.title, d.day, d.at, d.group)}\n"
+                    for d in found if d not in there)
+    if before is None and lines:
         await gw.wiki_append(todo_page, "", f"Todo page for {msg.sender}")
         before = await gw.wiki_page(todo_page) or ""
-    pages.append(changes.Page(page=todo_page, before=before,
-                              after=f"{before.rstrip()}\n{lines}\n".lstrip("\n")))
+    if lines:
+        pages.append(changes.Page(page=todo_page, before=before or "",
+                                  after=f"{(before or '').rstrip()}\n{lines}".lstrip("\n")))
     for s in sets:
         rows = s.text.split("\n")
         for i, row in enumerate(rows):
-            if (d := parse_line(row, s.name)) and d.sign == OPEN and exactly(d) in keys:
-                rows[i] = row.replace(OPEN + "\ufe0f", TAKEN, 1).replace(OPEN, TAKEN, 1)
+            if (d := parse_line(row, s.name)) and d.sign in {OPEN, ""} and exactly(d) in keys:
+                rows[i] = replace(d, sign=TAKEN).line
         if (after := "\n".join(rows)) != s.text:
             pages.append(changes.Page(page=s.page, before=s.text, after=after))
-    shown = [f"• {d.title}, until {fmt(d.day)}" for d in found]
+    shown = [f"• {d.title}, until {fmt(d.day)}"
+             + (" (it was there already)" if d in there else "") for d in found]
     change = changes.Change(
         t=now.timestamp(), pages=pages, message=f"{msg.sender} wants: {found[0].title}"[:100],
         done="\n".join([f"On the todo list in {todo_page.removesuffix('.md')}:", *shown,

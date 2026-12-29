@@ -87,7 +87,8 @@ def _new(c: NewEntry, old: list[Saved], now: datetime) -> Saved | None:
             moved = day - base.day
             # On another day, only the reminders of the entry it comes from make sense.
             base = replace(base, day=day, last=base.last + moved,
-                           reminders=tuple(r + moved for r in base.reminders))
+                           reminders=tuple(at for r in base.reminders
+                                           if (at := r + moved) > now.replace(tzinfo=None)))
             keep = [base]
     signs = {d.sign for d in old}
     sign = next(s for s in ("", OPEN, IDEA, TAKEN) if s in signs)

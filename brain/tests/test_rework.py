@@ -158,3 +158,36 @@ async def test_which_set_is_meant(fake, say):  # noqa: F811
     fake.understood = [wants(("merge_sets", "join them"))]
     fake.llm_replies = ['{"numbers": [1]}']
     assert "change the entries in Camp" in await say("merge Camp")
+
+
+@pytest.mark.parametrize("more", [
+    " and shorten their names", " and leave out the concerts", ", without the concerts",
+    ". Leave out the party", " und kürze die Namen"])
+async def test_the_short_command_with_any_other_wish(fake, say, more):  # noqa: F811
+    fake.llm_replies = ['{"numbers": [1, 2]}', '{"entries": [{"old": [1], "text": "Short"}]}']
+    assert "Short" in await say(f"merge dates Camp into School dates{more}")
+
+
+@pytest.mark.parametrize(("text", "answer"), [
+    ("merge dates Camp into School dates", "Shall I?"),
+    ("merge dates Camp into Schol dates and shorten them", "no saved dates called"),
+    ("merge dates Camp into School dates 2031", "no saved dates called")])
+async def test_the_short_command_alone_needs_no_model(fake, say, text, answer):  # noqa: F811
+    assert answer in await say(text) and not fake.llm_calls
+
+
+async def test_a_moved_entry_gets_no_reminder_in_the_past(fake, say, ask):  # noqa: F811
+    await ask("week 2 is today", "Camp", do="rework_set",
+              new=[(["week 2"], "", {"date": str(day(0))})])
+    await say("yes")
+    assert f"- {day(0)}: ⏳ Deadline: week 2\n" in fake.pages[CAMP]
+
+
+@pytest.mark.parametrize("end", ["", "?"])
+@pytest.mark.parametrize(("words", "answered"), [
+    ("join the same dates", False), ("can you join the same dates?", False),
+    ("when is the party", True), ("", True)])
+async def test_only_a_question_of_its_own_is_answered(fake, ask, end, words, answered):
+    await ask(f"In Camp, can you join the same dates{end}", "Camp", do="rework_set",
+              new=[(["week 1"], "First")], also=[("answer", words)])
+    assert (len(fake.llm_calls) > 2) is answered

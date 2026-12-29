@@ -11,7 +11,7 @@ from test_dates import TODAY, day, ics, msg, say  # noqa: F401 - say is a fixtur
 from test_papers import msg as doc
 from test_wishes import CONVENTIONS, INBOX, REMINDERS, TODOS, wants
 
-from brain import audience, changelog, changes, chat, dates, entries, people
+from brain import audience, changelog, changes, chat, dates, entries, people, todos
 
 SCHOOL, OPTIONAL = "Notes/Dates/School dates.md", "Notes/Dates/Optional.md"
 IMPORTANT = "Notes/Dates/Important.md"
@@ -611,4 +611,45 @@ async def test_it_says_that_a_date_is_important_already(change, old, fields, sai
     ("Registration opens: ski camp", False), ("Spring concert", False),
     ("Concert: bring the registration", False)])
 def test_what_counts_as_a_deadline(title, is_one):
-    assert entries._is_deadline(dates.parse_line(f"- {day(5)}: {title}", "")) is is_one
+    assert dates.is_deadline(dates.parse_line(f"- {day(5)}: {title}", "")) is is_one
+
+
+@pytest.mark.parametrize(("page", "line"), [
+    (TODOS, "Anmeldeschluss: Week 10 (Letter)"),
+    ("Reminders.md", "Anmeldeschluss: Week 1 (Letter)")])
+async def test_another_todo_or_a_reminder_is_not_the_todo(fake, say, change, old, settings, page,  # noqa: F811
+                                                            line):
+    page = settings.reminders_page if page == "Reminders.md" else page
+    fake.pages[OLD] = fake.pages[OLD].replace("Week 1 (Circus)", "Week 1")
+    fake.pages[page] = f"{fake.pages.get(page, '')}- [ ] {line} due: {day(12)} at: 09:00\n"
+    reply = await change("make the week 1 deadline important", "Week 1", op="move",
+                         kind="important")
+    assert "has it already" not in reply
+    await say("yes")
+    assert f"- [ ] Anmeldeschluss: Week 1 (Holidays) due: {day(12)}" in fake.pages[TODOS]
+
+
+@pytest.mark.parametrize(("title", "todo", "same"), [
+    ("Frist: Week 1", "Frist: Week 1", True), ("Frist: Week 1", "frist: week 1 (Letter)", True),
+    ("Frist: Week 1 (Circus)", "Frist: Week 1 (Circus) (Letter (2))", True),
+    ("Frist: Week 1 (Circus)", "Frist: Week 1 (Boats) (Letter)", False),
+    ("Frist: Week 1 (https://example.org/a)", "Frist: Week 1 (Holiday page)", True),
+    ("Frist: Week 1", "Frist: Week 10 (Letter)", False),
+    ("Frist: Week 1", "Ask about Frist: Week 1", False)])
+def test_which_todo_is_for_a_deadline(title, todo, same):
+    d = dates.parse_line(f"- {day(5)}: {title}", "")
+    assert dates.has_todo(todos.parse("", f"- [ ] {todo} due: {day(5)}"), d) is same
+    assert not dates.has_todo(todos.parse("", f"- [ ] {todo} due: {day(6)}"), d)
+
+
+async def test_want_finds_a_deadline_without_its_sign(fake, say, old):  # noqa: F811
+    before = dict(fake.pages)
+    assert "On the todo list" in await say(msg("want Circus", group=True))
+    assert "☑ Anmeldeschluss: Week 1 (Circus)" in fake.pages[OLD]
+    assert fake.pages[TODOS].count("Circus") == 1
+    await say(msg("undo", group=True))
+    assert fake.pages == before
+    fake.pages[TODOS] += f"- [ ] Anmeldeschluss: Week 1 (Circus) (Letter) due: {day(12)}\n"
+    assert "it was there already" in await say(msg("want Circus", group=True))
+    assert "☑ Anmeldeschluss: Week 1" in fake.pages[OLD] and fake.pages[TODOS].count("Circus") == 1
+    assert not await say(msg("want swimming", group=True))  # no deadline
