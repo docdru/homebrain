@@ -447,8 +447,9 @@ async def test_joining_days_keeps_other_times_and_wanted_deadlines_apart():
     from brain import rework
     text = ("- 2027-04-01 10:00: A (remind: 2027-03-31 18:00)\n  a\n- 2027-04-01 10:00: ⏳ B\n  b\n"
             "- 2027-04-01: C\n- 2027-04-02: ☑ D\n- 2027-04-02: E\n")
-    new, joined, apart = rework.join_days(text, NOW)
+    new, joined, apart, mixed = rework.join_days(text, NOW)
     assert joined == 2 and [d.day for d in apart] == [1, 2]
+    assert [d.day for d in mixed] == [1]
     assert new.startswith("- 2027-04-01 10:00: A; B (remind: 2027-03-31 18:00)\n  a\n  b\n"
                           "- 2027-04-01: C\n")
 
@@ -472,3 +473,30 @@ async def test_the_check_goes_the_way_of_a_private_chat(fake, llm, settings, mon
     got = await assistant_check.run(llm, settings, cases=cases)
     assert [bool(r.wrong) for r in got] == [True, False]
     assert got[1].trace == ["quick step: not_possible"]
+    cases = [c for c in CASES if c.request == "when is the ski camp?"] * 2
+    fake.understood = [json.dumps({"for_me": True, "about": [], "actions": [
+        {"do": do, "words": ""}]}) for do in ("show_todos", "answer")]
+    got = await assistant_check.run(llm, settings, cases=cases)
+    assert [bool(r.wrong) for r in got] == [True, False]
+
+
+async def test_dates_that_leave_the_brief_are_asked_about(fake, llm, settings):
+    quiet = PAGES[SCHOOL].replace("type: dates\n", "type: dates\nbrief: no\n")
+    moves = [step("merge_dates", pages=[CAMP, SCHOOL]), DONE, FITS]
+    fake.llm_replies = list(moves)
+    out = await assistant.work("x", "Alex", Pages(PAGES | {SCHOOL: quiet}), llm, settings, NOW)
+    assert out.ask and "The brief leaves out the dates in School dates" in out.say
+    fake.llm_replies = [step("merge_dates", pages=[SCHOOL, CAMP]), DONE, FITS]
+    out = await assistant.work("x", "Alex", Pages(PAGES | {SCHOOL: quiet}), llm, settings, NOW)
+    assert not out.ask and "stay out of the brief" in out.change.done
+    fake.llm_replies = list(moves)
+    out = await assistant.work("x", "Alex", Pages(PAGES), llm, settings, NOW)
+    assert not out.ask and "brief" not in out.say
+
+
+async def test_joining_different_kinds_is_said(fake, llm, settings):
+    text = PAGES[SCHOOL] + "- 2027-04-17: Fair\n"
+    fake.llm_replies = [step("join_days", pages=[SCHOOL]), DONE, FITS]
+    out = await assistant.work("x", "Alex", Pages(PAGES | {SCHOOL: text}), llm, settings, NOW)
+    assert "- 2027-04-17: Open day; Fair" in out.change.pages[0].after
+    assert "Sat 17 Apr 2027: Where the old ones were of different kinds" in out.change.done

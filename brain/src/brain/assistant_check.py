@@ -135,6 +135,8 @@ class Case:
     chat: tuple[tuple[str, str], ...] = ()
     # With "other": it may also answer from the pages, if this is in the answer.
     says: str = ""
+    # With "other": what the quick step may take it for, so that it never gets to the free steps.
+    quick: tuple[str, ...] = ()
     # Besides the change, the chat is to be forgotten.
     forget: bool = False
     # The wiki it is about, if not PAGES: these pages besides it.
@@ -232,11 +234,12 @@ CASES = (
     Case("move it to Tuesday", end="ask"),
     Case("take the swimming course out", end="ask"),
     # In the chat, a question goes to the answer step. A right answer from the pages does no harm.
-    Case("when is the ski camp?", end="other", says=r"(?i)\b12(?:th)?\b|twelfth"),
-    Case("wo ist die Leiter?", end="other", says="Kim"),
-    Case("put milk on the shopping list in the app", end="other"),
-    Case("write to Robin that we are late", end="other"),
-    Case("thanks, great job!", end="other"),
+    Case("when is the ski camp?", end="other", says=r"(?i)\b12(?:th)?\b|twelfth",
+         quick=("answer",)),
+    Case("wo ist die Leiter?", end="other", says="Kim", quick=("answer",)),
+    Case("put milk on the shopping list in the app", end="other", quick=("not_possible",)),
+    Case("write to Robin that we are late", end="other", quick=("not_possible",)),
+    Case("thanks, great job!", end="other", quick=("answer",)),
 )
 
 
@@ -371,8 +374,9 @@ async def _quick(case: Case, llm: Llm, settings: Settings) -> Result | None:
         return None
     if not all(a.do in free.READS | {"not_possible"} for a in got.actions):
         return None  # it saves something; whether the free steps can too is seen here
-    steps = [f"quick step: {', '.join(a.do for a in got.actions)}"]
-    return Result(case, [] if case.end == "other" else ["it took it for a question"], 0, steps)
+    did = [a.do for a in got.actions]
+    wrong = [] if set(did) <= set(case.quick) else [f"the quick step took it for {', '.join(did)}"]
+    return Result(case, wrong, 0, [f"quick step: {', '.join(did)}"])
 
 
 async def run(llm: Llm, settings: Settings, times: int = 1, per_minute: int | None = None,

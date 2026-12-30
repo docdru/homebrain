@@ -580,6 +580,16 @@ def moving(source: DateSet, target: DateSet) -> tuple[_Added, str, bool]:
     return added, emptied.rstrip(), ideas
 
 
+def kept_out(source: DateSet) -> str:
+    return (f"The ones from {source.name} stay out of the brief: I mark them as optional "
+            f"({IDEA}).")
+
+
+def now_quiet(source: DateSet, target: DateSet) -> str:
+    return (f"The brief leaves out the dates in {target.name}, so that changes for the ones from "
+            f"{source.name}.")
+
+
 def merging(source: DateSet, target: DateSet, msg: InboundMessage, now: datetime,
             alike: bool = True) -> tuple[str, changes.Change | None]:
     """What to say, and the change to ask about if there is one. `alike`: also name the entries
@@ -609,11 +619,9 @@ def merging(source: DateSet, target: DateSet, msg: InboundMessage, now: datetime
     if added.reminded:
         out.append(f"{count(added.reminded, 'date gets', 'dates get')} a reminder as well.")
     if ideas:
-        out.append(f"The ones from {source.name} stay out of the brief: I mark them as optional "
-                   f"({IDEA}).")
+        out.append(kept_out(source))
     elif target.quiet and not source.quiet:
-        out.append(f"The brief leaves out the dates in {target.name}, so that changes for the "
-                   f"ones from {source.name}.")
+        out.append(now_quiet(source, target))
     out.append(changes.SHALL_I)
     return "\n".join(out), change
 

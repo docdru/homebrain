@@ -194,6 +194,10 @@ class Copies:
     prefixes: list[str]
     before: dict[str, str] = field(default_factory=dict)
     now: dict[str, str] = field(default_factory=dict)
+    # What the family has to know about the changes, besides the difference.
+    notes: list[str] = field(default_factory=list)
+    # They have to agree first, because the brief would no longer show some dates.
+    ask: bool = False
 
     async def load(self, page: str) -> str:
         if page not in self.now:
@@ -694,16 +698,25 @@ async def _merge_dates(pages: Sequence[str], copies: Copies, settings: Settings)
     text = await copies.load(to)
     text = text if text.strip() else f"---\ntype: dates\n---\n\n# {name}\n"
     new: dict[str, str] = {}
+    notes, hides = [], False
     for page in sources:
         source = dates.parse_page(page, await copies.load(page))
         if not source.dates:
             return f"Nothing changed: {page} has no dates."
         if dates.reserved(source.name):
             return f"Nothing changed: {page} has dates from many documents and can't be emptied."
-        added, left, _ = dates.moving(source, dates.parse_page(to, text))
+        target = dates.parse_page(to, text)
+        added, left, ideas = dates.moving(source, target)
+        if ideas:
+            notes.append(dates.kept_out(source))
+        elif target.quiet and not source.quiet:
+            notes.append(dates.now_quiet(source, target))
+            hides = True
         text = added.text
         new[page] = f"{left}\n\nThese dates are in {name} now.\n"
     copies.now.update({**new, to: text})
+    copies.notes += notes
+    copies.ask = copies.ask or hides
     return CHANGED + await _look([to, *sources], copies)
 
 
@@ -714,10 +727,12 @@ async def _join_days(pages: Sequence[str], copies: Copies, settings: Settings, n
         return 'Nothing changed: "pages" needs one page.'
     if wrong := _no_dates_page(paths, copies, settings):
         return wrong
-    text, joined, apart = rework.join_days(await copies.load(paths[0]), now)
+    text, joined, apart, mixed = rework.join_days(await copies.load(paths[0]), now)
     if not joined:
         return f"Nothing changed: {paths[0]} has no two entries for the same day and time."
     copies.now[paths[0]] = text
+    if mixed:
+        copies.notes.append(f"{', '.join(map(dates.fmt, mixed))}: {rework.KINDS}")
     more = (f"Still apart, because of other times or because only some are on the todo list (☑): "
             f"{', '.join(d.isoformat() for d in apart)}.\n" if apart else "")
     return CHANGED + more + await _look(paths, copies)
@@ -868,12 +883,13 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
                         "if that is right, or stay with them, and then say done.")
             continue
         much = lost(pages)
-        ask = not verdict.fits or much > MAX_LOST
+        ask = not verdict.fits or much > MAX_LOST or copies.ask
+        notes = "\n".join(dict.fromkeys(copies.notes))
         done = "\n\n".join(filter(None, [
-            FORGOTTEN if forget and not ask else "", step.say.strip(), report(pages)]))
+            FORGOTTEN if forget and not ask else "", step.say.strip(), report(pages), notes]))
         # A "yes" is to all of it, so nothing is left out then; `changes.ask` limits it.
-        said = [FORGOTTEN if forget else "", "I would change this:", report(pages, 10**6)
-                ] if ask else [done]
+        said = [FORGOTTEN if forget else "", "I would change this:", report(pages, 10**6),
+                notes] if ask else [done]
         if not verdict.fits:
             said.append(f"I'm not sure about this: {verdict.wrong}")
         if much > MAX_LOST:

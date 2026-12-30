@@ -46,6 +46,8 @@ MAX_AHEAD = timedelta(days=550)
 NOT_WORKED_OUT = "I could not work out what should happen to the single entries, so they all stay."
 PART = ("I could not do everything you asked with the entries. What I would do is only what you "
         "see here.")
+KINDS = ("Where the old ones were of different kinds, the new one is important (no sign) if one of "
+         f"them was, or else an open deadline ({OPEN}).")
 WAITING = ("The dates I showed you before are not saved yet. Tell me which set to add them to, if "
            "you want to keep them.")
 
@@ -164,16 +166,18 @@ class _Page:
         return "\n".join(r for r in self.rows if r is not None)
 
 
-def join_days(text: str, now: datetime) -> tuple[str, int, list[date]]:
+def join_days(text: str, now: datetime) -> tuple[str, int, list[date], list[date]]:
     """The page with one entry for all that are on the same day at the same time, every word and
     note kept. Also: how many entries were joined, and the days that still have several, because
-    of other times or because only some are on the todo list."""
+    of other times or because only some are on the todo list; and the days where entries of
+    different kinds became one (KINDS)."""
     page = _Page(dates.flat(text))
     groups: dict[tuple, list[tuple[int, Saved]]] = {}
     for i, row in enumerate(page.rows):
         if row and (d := parse_line(row, "")):
             groups.setdefault((*_when(d), d.sign == TAKEN), []).append((i, d))
     joined = 0
+    mixed: list[date] = []
     for group in groups.values():
         old = [d for _, d in group]
         if len(group) < 2 or not (new := _new(NewEntry(old=[1]), old, now, False)):
@@ -181,8 +185,10 @@ def join_days(text: str, now: datetime) -> tuple[str, int, list[date]]:
         below = [b for i, _ in group for b in page.take(i)]
         page.rows[group[0][0]] = "\n".join([new.line, *dict.fromkeys(below)])
         joined += len(group)
+        if len({d.sign for d in old}) > 1:
+            mixed.append(new.day)
     days = [when[0] for when in groups]
-    return page.text, joined, sorted({d for d in days if days.count(d) > 1})
+    return page.text, joined, sorted({d for d in days if days.count(d) > 1}), mixed
 
 
 def _carry_out(plan: Rework, text: str, listed: list[tuple[int, Saved]], settings: Settings,
@@ -266,8 +272,7 @@ def _carry_out(plan: Rework, text: str, listed: list[tuple[int, Saved]], setting
         res.notes.append(f"I keep entries on {', '.join(map(fmt, sorted(set(apart))))} apart, "
                          f"because only some of them are on the todo list ({TAKEN}).")
     if kinds:
-        res.notes.append("Where the old ones were of different kinds, the new one is important "
-                         f"(no sign) if one of them was, or else an open deadline ({OPEN}).")
+        res.notes.append(KINDS)
     if on_list:
         res.notes.append(f"The todos for the ones with {TAKEN} stay as they are.")
     if res.left:
