@@ -14,7 +14,7 @@ It asks first if the request is unclear, if a lot would be lost, or if the secon
 objects. Only pages the gateway lets the brain write can change. The steps are plain JSON and not
 the model server's tool calls, which are less reliable.
 
-Private chats use it if BRAIN_FREE_STEPS says so (free.py). "brain check-assistant" tries it with
+The chat uses it if BRAIN_FREE_STEPS says so (free.py). "brain check-assistant" tries it with
 invented pages.
 """
 
@@ -823,6 +823,16 @@ async def check(request: str, pages: Sequence[changes.Page], llm: Llm,
 PRIVATE = ("This is a private chat with {sender}. The whole family can read your pages, and "
            "reminders are posted in the family group. So don't write down on your own what "
            "sounds like a secret or a surprise.")
+GROUP = ("This is the family group. {sender} writes to you now, and everyone reads your answer. "
+         "The chat before can also be with others. If you asked somebody else something, {sender} "
+         "can help to answer it, but a bare yes or no to it has to come from the person you asked: "
+         "then change nothing and say so.")
+OVERHEARD = ("The message does not have your name in it, so it may be meant for someone else in "
+             "the family. Only if it clearly asks you to do something with your pages, do that; "
+             "they are asked before anything changes. If they only talk to each other, say "
+             "something or think aloud, say other. Learn nothing on your own from it.")
+HEARD = ("What family members wrote to each other just before. It was not said to you, so do "
+         "nothing about it. It only helps to see what the message to you means:")
 ANSWERED = ("Questions in the message are answered by somebody else, and what they only want to "
             "see is shown. Do the rest.")
 
@@ -835,11 +845,11 @@ FORGOTTEN = ("I have forgotten what we wrote here before. My notes, todos and re
 
 async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settings,
                now: datetime, chat: Sequence[tuple[str, str]] = (), about: str = "",
-               wants: Sequence[str] = ()) -> Outcome:
+               wants: Sequence[str] = (), always_ask: bool = False) -> Outcome:
     """Work out what this request changes. Nothing is written here. `chat`: the last messages,
     (who, text), also the brain's own. `about`: what else to know about this chat. `wants`: what
-    the quick step found in the message that belongs on these pages. Raises LlmError if the model
-    gives no usable step."""
+    the quick step found in the message that belongs on these pages. `always_ask`: nothing
+    changes without a yes. Raises LlmError if the model gives no usable step."""
     copies = Copies(wiki, (await wiki.capabilities()).wiki_writable_prefixes)
     system = _system(settings, now)
     talk = [await _start(request, copies, settings)]
@@ -951,7 +961,7 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
                         "if that is right, or stay with them, and then say done.")
             continue
         much = lost(pages)
-        ask = not verdict.fits or much > MAX_LOST or copies.ask or any(
+        ask = always_ask or not verdict.fits or much > MAX_LOST or copies.ask or any(
             not p.after for p in pages)
         notes = "\n".join(dict.fromkeys(copies.notes))
         done = "\n\n".join(filter(None, [

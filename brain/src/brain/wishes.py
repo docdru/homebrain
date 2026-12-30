@@ -111,8 +111,8 @@ def fact_line(text: str, sender: str, settings: Settings, now: datetime) -> str:
 
 
 async def situation(msg: InboundMessage, earlier: list[str], gw: Gateway, settings: Settings,
-                    store: Store, now: datetime) -> Situation:
-    """For a message that is said to the brain."""
+                    store: Store, now: datetime, addressed: bool = True) -> Situation:
+    """`addressed`: it is said to the brain."""
     try:
         members = (await gw.capabilities()).members
     except Exception:  # noqa: BLE001 - the names only help
@@ -120,7 +120,7 @@ async def situation(msg: InboundMessage, earlier: list[str], gw: Gateway, settin
     return Situation(
         name=settings.name, sender=msg.sender,
         members=sorted({*members, *settings.people} - {settings.name}),
-        private=not msg.in_group, addressed=True,
+        private=not msg.in_group, addressed=addressed,
         list_entries=sum(len(p.items) for p in papers.pending(store, msg, now)),
         dates_offered=sum(len(o.lines) for o in dates.offers(store, msg, now)),
         asked=changes.asked(store, msg, now) is not None,

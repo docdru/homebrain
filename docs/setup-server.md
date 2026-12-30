@@ -147,7 +147,14 @@ If it ends with `passed`, you can switch this on for private chats: set `BRAIN_F
 as fast as before. Everything else takes some model calls more, up to two minutes. The brain then
 changes its pages at once, says exactly what changed, and `undo` takes it back; it asks first if a
 request is unclear or a lot would be lost. It keeps the last messages of a private chat for half an
-hour, for follow-ups, until you ask it to forget them. The group chat stays as it is.
+hour, for follow-ups, until you ask it to forget them.
+
+`BRAIN_FREE_STEPS=all` switches it on in the group too. A message to the brain, by name, by mention or as a
+reply, works as in a private chat. After `answer all`, the brain also takes up messages without its name
+that sound like a request to it, but then it asks "Shall I?" before every change. The group has a chat of
+its own, so nothing from a private chat shows up there. Everyone can go on from what was said, but only
+the person who asked for a change can say yes to it or `undo` it. Versions up to 1.0.3 don't know
+`all` and don't start with it, so set `private` before you go back to one of them.
 
 Your own messages are the better test. Put some in a file under `local/`, which git ignores, one
 per line as `expected | message`. The top of

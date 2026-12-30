@@ -66,8 +66,8 @@ class Settings:
     # How many days before a birthday to post it, at reminder_time; 0 is the day itself.
     birthday_remind_days: list[int] = field(default_factory=lambda: [7, 0])
 
-    # Where the model may look up and change the brain's pages in free steps (free.py): "off", or
-    # "private" for private chats.
+    # Where the model may look up and change the brain's pages in free steps (free.py): "off",
+    # "private" for private chats, or "all" for the group too.
     free_steps: str = "off"
 
     @property
@@ -101,6 +101,6 @@ class Settings:
             todo_remind_days=[int(d) for d in _list(env.get("TODO_REMIND_DAYS", "7,1"))],
             birthday_remind_days=[int(d) for d in _list(env.get("BIRTHDAY_REMIND_DAYS", "7,0"))],
             people=people_mod.parse(env.get("BRAIN_PEOPLE", "")),
-            free_steps=_choice(env.get("BRAIN_FREE_STEPS") or "off", {"off", "private"}),
+            free_steps=_choice(env.get("BRAIN_FREE_STEPS") or "off", {"off", "private", "all"}),
             shared_due=_choice(env.get("SHARED_DUE", "all"), {"all", "off"}),
         )
