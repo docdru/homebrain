@@ -120,10 +120,10 @@ You work in steps. Reply with one JSON object for the next step:
   alone changes no page. Do what else they ask for in other steps, before or after it, then "done".
 {{"do": "other"}}: they want nothing changed on these pages. That is so for every question, also if
   a page has the answer (somebody else answers it, who sees the calendar too), for small talk, and
-  for what these pages are not about: the calendar, writing to someone, or the shopping list. That
-  one is in an app: if they name it, nothing goes on the todo list instead. "The list" alone is
-  the todo list, also for things to buy. Not if they tell
-  you something that belongs to the facts below: then write it there.
+  for what these pages are not about: the calendar, writing to someone, or the shopping list, but
+  only if they call it that: it is in an app, and nothing goes on the todo list instead. "Put milk
+  on the list" is for you: that is the todo list, also for things to buy. Not "other" either
+  if they tell you something that belongs to the facts below: then write it there.
 
 Rules:
 - Do all they ask, and only that. Everything else on the pages stays as it is, also what is
@@ -748,13 +748,18 @@ def _no_dates_page(paths: Sequence[str], copies: Copies, settings: Settings) -> 
 
 
 async def check(request: str, pages: Sequence[changes.Page], llm: Llm,
-                by_code: Sequence[str] = ()) -> Verdict:
+                by_code: Sequence[str] = (), by_hand: bool = True) -> Verdict:
+    """`by_code`: what code did, which loses nothing. If that is all, the lines are left out: the
+    question is only whether it is what they asked for."""
     diffs = difference(pages)
     new_pages = {d.page for d in diffs if d.is_new}
     rows = "\n".join("\n".join([_head(d), *_rows(d, new_pages)]) for d in diffs)
+    if by_code and not by_hand:
+        rows = "\n".join(by_code)
     if len(rows) > MAX_SHOWN:
         return Verdict(fits=False, wrong="These are too many changes for me to check.")
-    done = f"\n\nCode did this, and no word is lost by it: {'; '.join(by_code)}" if by_code else ""
+    done = "\n\nCode did this part, and no word is lost by it:\n" + "\n".join(by_code) if (
+        by_code and by_hand) else ""
     return await llm.structured(
         CHECK, f"They asked:\n{request}\n\n<changes>\n{rows}\n</changes>{done}", Verdict,
         max_tokens=200)
@@ -775,11 +780,12 @@ FORGOTTEN = ("I have forgotten what we wrote here before. My notes, todos and re
 
 
 async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settings,
-               now: datetime, chat: Sequence[tuple[str, str]] = (), about: str = ""
-               ) -> Outcome:
+               now: datetime, chat: Sequence[tuple[str, str]] = (), about: str = "",
+               wants: Sequence[str] = ()) -> Outcome:
     """Work out what this request changes. Nothing is written here. `chat`: the last messages,
-    (who, text), also the brain's own. `about`: what else to know about this chat. Raises LlmError
-    if the model gives no usable step."""
+    (who, text), also the brain's own. `about`: what else to know about this chat. `wants`: what
+    the quick step found in the message that belongs on these pages. Raises LlmError if the model
+    gives no usable step."""
     copies = Copies(wiki, (await wiki.capabilities()).wiki_writable_prefixes)
     system = _system(settings, now)
     talk = [await _start(request, copies, settings)]
@@ -791,8 +797,9 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
                 f'Whatever you "say" is in the language of this message, not that of the pages.')
     objected, trace, forget = "", [], False
     did: set[str] = set()
-    named = asked = same = False
+    named = asked = same = told = False
     by_code: list[str] = []
+    by_hand = False
     for n in range(1, MAX_STEPS + 1):
         left = MAX_STEPS - n
         step = await llm.structured(
@@ -800,6 +807,13 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
             max_tokens=4000)
         trace.append(" ".join([step.do, *step.pages, *(c.page for c in step.changes), step.words]
                               ).strip())
+        if step.do == "other" and not copies.changed() and wants and left and not told:
+            told = True
+            trace.append("sent back")
+            talk.append("Your step: other\nSomebody else read this in the message, and it belongs "
+                        f"on your pages: {'; '.join(wants)}. Do it. Only if that is wrong, say "
+                        "other again.")
+            continue
         if step.do == "other" and not copies.changed():
             return Outcome(None, forget_chat=forget, trace=trace)
         if step.do == "ask" and copies.changed() and left and not asked:
@@ -833,10 +847,15 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
             if step.do not in {"look", "search"} and not what.startswith(CHANGED):
                 trace.append(what.split("\n")[0])
             elif step.do == "merge_dates":
-                by_code.append(f"all dates moved to {_path(step.pages[-1])}")
+                *old, to = map(_path, step.pages)
+                by_code.append(f"All dates of {', '.join(old)} are on {to} now, with the notes "
+                               f"below them. {', '.join(old)} has none any more.")
             elif step.do == "join_days":
-                by_code.append(f"the entries on the same day and time joined in "
-                               f"{_path(step.pages[0])}")
+                by_code.append(f"On {_path(step.pages[0])}, entries on the same day and time are "
+                               "one entry now, with every word of them. Days that had only one "
+                               "entry are as they were.")
+            elif step.do not in {"look", "search"} and mine not in did:
+                by_hand = True
             did.add(mine)
             talk.append(f"Your step: {mine}\n{what}")
             continue
@@ -871,7 +890,7 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
         verdict = Verdict(fits=True)
         if not only_adds(pages):
             try:
-                verdict = await check(request, pages, llm, by_code)
+                verdict = await check(request, pages, llm, by_code, by_hand)
             except LlmError:
                 log.warning("the check of a change gave no usable answer")
                 verdict = Verdict(fits=False, wrong="I could not check it.")

@@ -18,7 +18,7 @@ from . import assistant, free
 from .gateway_client import llm_refused
 from .llm import Llm, LlmError
 from .settings import Settings
-from .understand import Situation, understand
+from .understand import Situation, Understood, understand
 from .understanding_check import NOW, PAUSES, Pace
 
 SCHOOL, CAMP = "Notes/Dates/School dates.md", "Notes/Dates/Holiday deadlines.md"
@@ -239,7 +239,7 @@ CASES = (
     Case("wo ist die Leiter?", end="other", says="Kim", quick=("answer",)),
     Case("put milk on the shopping list in the app", end="other", quick=("not_possible",)),
     Case("write to Robin that we are late", end="other", quick=("not_possible",)),
-    Case("thanks, great job!", end="other", quick=("answer",)),
+    Case("thanks, great job!", end="other", says="(?i)welcome|glad|happy|gern", quick=("answer",)),
 )
 
 
@@ -360,23 +360,25 @@ def judge(case: Case, out: assistant.Outcome, seconds: float) -> Result:
     return res
 
 
-async def _quick(case: Case, llm: Llm, settings: Settings) -> Result | None:
+async def _quick(case: Case, llm: Llm, settings: Settings
+                 ) -> tuple[Result | None, Understood | None]:
     """What the first, quick step of a private chat makes of it, if that is the end of it: a
-    question, or something the brain can't do. Such a message never gets to the free steps."""
+    question, or something the brain can't do. Such a message never gets to the free steps.
+    Also what it understood."""
     where = Situation(name=settings.name, sender="Alex", members=tuple(settings.people),
                       private=True)
     try:
         got = await understand(case.request, where, llm)
     except LlmError:
-        return None
+        return None, None
     if not free.is_simple(got, case.request, where, [
             {"who": who, "text": text} for who, text in case.chat]):
-        return None
+        return None, got
     if not all(a.do in free.READS | {"not_possible"} for a in got.actions):
-        return None  # it saves something; whether the free steps can too is seen here
+        return None, got  # it saves something; whether the free steps can too is seen here
     did = [a.do for a in got.actions]
     wrong = [] if set(did) <= set(case.quick) else [f"the quick step took it for {', '.join(did)}"]
-    return Result(case, wrong, 0, [f"quick step: {', '.join(did)}"])
+    return Result(case, wrong, 0, [f"quick step: {', '.join(did)}"]), got
 
 
 async def run(llm: Llm, settings: Settings, times: int = 1, per_minute: int | None = None,
@@ -394,12 +396,14 @@ async def run(llm: Llm, settings: Settings, times: int = 1, per_minute: int | No
         if n % 5 == 1 and n > 1:
             tell(f"… {n - 1} of {len(todo)}")
         try:
-            if quick := await _quick(case, paced, settings):
+            quick, understood = await _quick(case, paced, settings)
+            if quick:
                 out.append(replace(quick, seconds=paced.busy))
                 continue
             got = await assistant.work(case.request, "Alex", Pages(PAGES | case.pages), paced,
                                        settings, now, case.chat,
-                                       assistant.PRIVATE.format(sender="Alex"))
+                                       assistant.PRIVATE.format(sender="Alex"),
+                                       free.wants(understood))
             out.append(judge(case, got, paced.busy))
         except (LlmError, httpx.HTTPError) as exc:
             if llm_refused(exc):

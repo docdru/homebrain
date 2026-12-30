@@ -417,7 +417,8 @@ async def test_code_merges_and_joins_dates(llm, fake, settings):
                         step("join_days", pages=[COURSES]), DONE, FITS]
     out = await assistant.work(case.request, "Alex", Pages(PAGES | LONG), llm, settings, NOW)
     assert not judge(case, out, 1).wrong
-    assert "no word is lost" in fake.llm_calls[-1]["messages"][1]["content"]
+    asked = fake.llm_calls[-1]["messages"][1]["content"]
+    assert f"All dates of {CLUB} are on {COURSES} now" in asked and "Formular" not in asked
     after = {p.page: p.after for p in out.change.pages}
     assert "Kurs Jonglieren Mittwoch 14:00; Kurs Trommeln Freitag 16:00" in after[COURSES]
     assert "These dates are in Course deadlines 2027 now." in after[CLUB]
@@ -500,3 +501,19 @@ async def test_joining_different_kinds_is_said(fake, llm, settings):
     out = await assistant.work("x", "Alex", Pages(PAGES | {SCHOOL: text}), llm, settings, NOW)
     assert "- 2027-04-17: Open day; Fair" in out.change.pages[0].after
     assert "Sat 17 Apr 2027: Where the old ones were of different kinds" in out.change.done
+
+
+async def test_what_the_quick_step_found_is_not_left_undone(fake, work):
+    add = edit(TODOS, ("add", -1, "- [ ] eggs"))
+    out = await work("eggs on the list", step("other"), add, DONE, wants=['todo "eggs"'])
+    assert 'belongs on your pages: todo "eggs"' in fake.llm_calls[1]["messages"][1]["content"]
+    assert "- [ ] eggs" in out.change.pages[0].after
+    out = await work("eggs on the list", step("other"), step("other"), wants=['todo "eggs"'])
+    assert out.say is None and out.change is None
+
+
+async def test_lines_changed_by_hand_are_checked_line_by_line(fake, work):
+    await work("x", step("merge_dates", pages=[CAMP, SCHOOL]),
+               edit(TODOS, ("replace", 3, "- [ ] coffee money")), DONE, FITS)
+    asked = fake.llm_calls[-1]["messages"][1]["content"]
+    assert "coffee money" in asked and "no word is lost" in asked

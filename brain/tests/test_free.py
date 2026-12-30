@@ -272,3 +272,9 @@ def test_the_setting(monkeypatch):
     monkeypatch.setenv("BRAIN_FREE_STEPS", "all")
     with pytest.raises(ValueError):
         Settings.from_env()
+
+
+def test_what_belongs_on_the_pages():
+    got = Understood.model_validate(json.loads(wants(
+        ("todo", "eggs"), ("answer", "when?"), ("not_possible", "call Robin"))))
+    assert free.wants(got) == ['todo "eggs"'] and free.wants(None) == []
