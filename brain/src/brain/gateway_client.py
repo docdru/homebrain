@@ -165,7 +165,8 @@ class Gateway:
 
     async def wiki_write(self, path: str, content: str, message: str,
                          replaces: str | None = None) -> None:
-        """`replaces`: the page's text this is a change to; PageChanged if it is different now."""
+        """`replaces`: the page's text this is a change to, or "" if there must be no page yet;
+        PageChanged if it is different now."""
         body = {"content": content, "message": message}
         if replaces is not None:
             body["replaces"] = hashlib.sha256(replaces.encode()).hexdigest()
@@ -234,7 +235,11 @@ class Gateway:
             body["to"] = to
         if in_reply_to is not None:
             body["in_reply_to"] = in_reply_to
-        resp = await self.http.post("/v1/messages", json=body, timeout=WRITE_SECONDS)
+        try:
+            resp = await self.http.post("/v1/messages", json=body, timeout=WRITE_SECONDS)
+        except httpx.ReadTimeout:
+            log.warning("the gateway did not answer in time; the message counts as sent")
+            return
         if resp.status_code == 504:
             log.warning("Signal did not answer in time; the message counts as sent")
             return

@@ -211,9 +211,10 @@ async def carry_out(change: Change, msg: InboundMessage, gw: Gateway, store: Sto
     for p in change.pages:
         try:
             if not p.before:  # there was no such page
-                if (await gw.wiki_page(p.page) or "").strip():
+                blank = await gw.wiki_page(p.page) or ""
+                if blank.strip():
                     raise PageChanged(p.page)
-                await gw.wiki_write(p.page, p.after, change.message)
+                await gw.wiki_write(p.page, p.after, change.message, replaces=blank)
                 written.append(p)
                 record(store, msg, joined([*earlier, *written]), now)
                 continue
@@ -257,7 +258,7 @@ async def undo(msg: InboundMessage, gw: Gateway, store: Store, now: datetime) ->
             if p.after:
                 await _replace(gw, p.page, p.after, p.before, f"Undo: {msg.sender}")
             elif p.before:
-                await gw.wiki_write(p.page, p.before, f"Undo: {msg.sender}")
+                await gw.wiki_write(p.page, p.before, f"Undo: {msg.sender}", replaces="")
         except PageChanged:
             return (f"Someone is editing {p.name} right now, so I stopped. Please check it in "
                     "the wiki.")

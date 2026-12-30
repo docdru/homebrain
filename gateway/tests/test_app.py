@@ -184,7 +184,11 @@ def test_wiki_delete_only_the_page_that_was_read(api, wiki_remote, tmp_path):
     check = tmp_path / "check"
     git("clone", str(wiki_remote), str(check), cwd=tmp_path)
     assert not (check / "Notes/Old.md").exists()
-    assert api.put(url, json={"content": "# Old\n"}).status_code == 200
+    assert delete("Notes/Old.md", "").status_code == 409
+    # Only if nobody made it in the meantime.
+    new = {"content": "# Old\n", "replaces": hashlib.sha256(b"").hexdigest()}
+    assert api.put(url, json=new).status_code == 200
+    assert api.put(url, json=new | {"content": "# Mine\n"}).status_code == 409
     assert api.get(url).json()["content"] == "# Old\n"
 
 

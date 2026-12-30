@@ -154,7 +154,8 @@ class WikiConnector:
         for attempt in range(3):
             self._pull(True)
             current = full.read_text(encoding="utf-8") if full.is_file() else None
-            if current is None or hashlib.sha256(current.encode()).hexdigest() != replaces:
+            if hashlib.sha256((current or "").encode()).hexdigest() != replaces or (
+                    current is None and content is None):
                 raise PageChanged(rel)
             if current == content:
                 return
@@ -162,6 +163,7 @@ class WikiConnector:
             if content is None:
                 full.unlink()
             else:
+                full.parent.mkdir(parents=True, exist_ok=True)
                 full.write_text(content, encoding="utf-8")
             try:
                 self._commit_and_push(rel, message, retry=False)
@@ -269,7 +271,7 @@ class WikiConnector:
 
     async def write(self, path: str, content: str, message: str | None,
                     replaces: str | None = None) -> str:
-        """`replaces`: the SHA-256 of the page this is a change to."""
+        """`replaces`: the SHA-256 of the page this is a change to, or of "" for a new page."""
         rel, full = self._page(path)
         if not self.writable(rel):
             raise PathRefused(f"the brain may not write {rel!r}")

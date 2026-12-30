@@ -79,6 +79,7 @@ async def test_sigterm_ends_the_run(settings, monkeypatch, tmp_path):
 
 @pytest.mark.parametrize(("status", "texts"), [
     (200, ["the answer"]),
+    (None, ["the answer"]),  # the gateway itself did not answer in time
     (504, ["the answer"]),  # Signal was slow, and it may have arrived
     (502, ["the answer", runner.NOT_SENT])])
 async def test_an_answer_that_is_not_sent_is_no_failed_request(make, monkeypatch, status, texts):
@@ -90,6 +91,8 @@ async def test_an_answer_that_is_not_sent_is_no_failed_request(make, monkeypatch
                 {"id": 1, "sender": "Alex", "sender_id": "s-alex", "text": "yes",
                  "timestamp": 1, "in_group": False}]})
         sent.append(json.loads(request.content)["text"])
+        if status is None:
+            raise httpx.ReadTimeout("", request=request)
         return httpx.Response(status if len(sent) == 1 else 200, json={})
 
     async def answer(*_):

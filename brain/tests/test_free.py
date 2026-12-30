@@ -100,6 +100,22 @@ async def test_a_page_is_deleted_after_a_yes_and_undo_brings_it_back(fake, say):
     assert fake.pages == before
 
 
+async def test_undo_does_not_overwrite_a_page_made_at_that_moment(fake, gw, say, monkeypatch):
+    fake.understood = [wants(("remove_set", "delete the school dates"))]
+    fake.llm_replies = [step("delete", pages=[SCHOOL]), DONE, FITS]
+    await say("delete the school dates")
+    await say("yes")
+    look = gw.wiki_page
+
+    async def then_someone_writes(path):
+        found = await look(path)
+        fake.pages[path] = "# Mine\n"
+        return found
+    monkeypatch.setattr(gw, "wiki_page", then_someone_writes)
+    assert "Someone is editing" in await say("undo")
+    assert fake.pages[SCHOOL] == "# Mine\n"
+
+
 async def test_a_page_edited_since_is_not_deleted(fake, say):
     fake.understood = [wants(("remove_set", "delete the school dates"))]
     fake.llm_replies = [step("delete", pages=[SCHOOL]), DONE, FITS]
