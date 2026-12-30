@@ -12,7 +12,7 @@ import asyncio
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from importlib.resources import files
@@ -219,13 +219,25 @@ def _change_text(c: EntryChange) -> str:
     return " ".join(out)
 
 
-def _rework_text(r: Rework) -> str:
-    """Which entries are joined, changed or left out. Not the texts: many can be right."""
+def _rework_text(r: Rework, entries: Sequence[str]) -> str:
+    """Which entries are joined, changed or left out. A new text is shown in brackets but not
+    compared: many can be right. What is as it was before is no change."""
+    def day(n: int) -> str:
+        m = re.search(r"\d{1,2} \w{3} \d{4}", entries[n - 1]) if 1 <= n <= len(entries) else None
+        return datetime.strptime(m[0], "%d %b %Y").date().isoformat() if m else ""
+
     out = []
     for e in sorted(r.entries, key=lambda e: sorted(e.old)):
         numbers = sorted(set(e.old))
+        moved = e.date and e.date not in map(day, numbers)
+        same = len(numbers) == 1 and 1 <= numbers[0] <= len(entries) and (
+            not e.text or f": {' '.join(e.text.split())} [" in entries[numbers[0] - 1])
+        if same and not moved:
+            continue
         out.append(("join " if len(numbers) > 1 else "text ") + " ".join(map(str, numbers))
-                   + (f" date={e.date}" if e.date else ""))
+                   + (f" date={e.date}" if moved else "")
+                   + (f" [{re.sub(r'[][,]', ' ', e.text)}]" if not same and len(numbers) == 1
+                      else ""))
     out += [f"out {' '.join(map(str, sorted(set(r.leave_out))))}"] if r.leave_out else []
     return ", ".join(out + ([] if r.complete else ["partly"])) or "none"
 
@@ -249,7 +261,8 @@ async def _try(case: Case, llm: Llm) -> Result:
         elif case.kind == "changes":
             got = _change_text(await entry_change(case.text, case.entries, llm, NOW))
         elif case.kind == "rework":
-            got = _rework_text(await rework(case.text, case.entries, llm, NOW))
+            got = _rework_text(await rework(case.text, case.entries, llm, NOW), case.entries)
+            return result(got, re.sub(r" \[[^]]*\]", "", got) in case.expected)
         elif case.kind == "which":
             got = " ".join(map(str, sorted(await which(case.text, case.entries, llm)))) or "none"
         elif case.kind == "reminders":

@@ -559,6 +559,27 @@ async def merge(sets_said: str, msg: InboundMessage, gw: Gateway, settings: Sett
     return text
 
 
+def moving(source: DateSet, target: DateSet) -> tuple[_Added, str, bool]:
+    """The target with the dates of the source and the notes below them, what is left of the
+    source, and whether the dates are marked as optional because the source was."""
+    # What was optional because of its page stays optional.
+    ideas = source.quiet and not target.quiet
+    target, source = (replace(s, text=flat(s.text)) for s in (target, source))
+    moved = [replace(d, sign=d.sign or IDEA) if ideas else d for d in source.dates]
+    added = _into(target, moved, [x for x in (source.source, *source.merged) if x])
+    rows, rest = source.text.rstrip("\n").split("\n"), []
+    while rows:
+        below = notes_below(rows, 0) if (d := parse_line(rows[0], "")) else []
+        if d and below:
+            added.text = with_notes(added.text, replace(d, sign=d.sign or IDEA) if ideas else d,
+                                    below)
+        elif not d:
+            rest.append(rows[0])
+        del rows[:1 + len(below)]
+    emptied = _head(_head("\n".join(rest), "source", None), "merged", None)
+    return added, emptied.rstrip(), ideas
+
+
 def merging(source: DateSet, target: DateSet, msg: InboundMessage, now: datetime,
             alike: bool = True) -> tuple[str, changes.Change | None]:
     """What to say, and the change to ask about if there is one. `alike`: also name the entries
@@ -568,26 +589,12 @@ def merging(source: DateSet, target: DateSet, msg: InboundMessage, now: datetime
     if reserved(source.name):
         return (f"{source.name} has dates from many documents, so I can't empty it. I can merge "
                 "another set into it."), None
-    # What was optional because of its page stays optional.
-    ideas = source.quiet and not target.quiet
-    before = target.text, source.text
-    target, source = (replace(s, text=flat(s.text)) for s in (target, source))
-    moved = [replace(d, sign=d.sign or IDEA) if ideas else d for d in source.dates]
-    added = _into(target, moved, [x for x in (source.source, *source.merged) if x])
+    added, emptied, ideas = moving(source, target)
     note = (f"{todo_mod.one_line(msg.sender, 40)} moved these dates to {target.name} on "
             f"{now.date().isoformat()}.")
-    rows, rest = source.text.rstrip("\n").split("\n"), []
-    while rows:
-        below = notes_below(rows, 0) if (d := parse_line(rows[0], "")) else []
-        if d and below:
-            added.text = with_notes(added.text, d, below)
-        elif not d:
-            rest.append(rows[0])
-        del rows[:1 + len(below)]
-    emptied = _head(_head("\n".join(rest), "source", None), "merged", None)
-    pages = [changes.Page(page=target.page, before=before[0], after=added.text),
-             changes.Page(page=source.page, before=before[1],
-                          after=f"{emptied.rstrip()}\n\n{note}\n")]
+    pages = [changes.Page(page=target.page, before=target.text, after=added.text),
+             changes.Page(page=source.page, before=source.text,
+                          after=f"{emptied}\n\n{note}\n")]
     total = len(target.dates) + len(added.new)
     change = changes.Change(
         t=now.timestamp(), pages=pages, message=f"Merge dates: {source.name} into {target.name}",

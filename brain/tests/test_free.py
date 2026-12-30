@@ -246,6 +246,9 @@ ASKS = [{"who": "you", "text": "Which one?", "asks": True}]
     ("the bin is blue now", [], False), ("the bin is blue now", [("answer", "")], False),
     ("tell me about the camp", [("answer", "")], True),
     ("what's on, and show the todos", [("answer", ""), ("show_todos", "")], True),
+    ("put milk on the shopping list in the app", [("not_possible", "milk")], True),
+    ("Milch auf die Einkaufsliste", [("not_possible", "Milch")], True),
+    ("sort the todos", [("not_possible", "sort the todos")], False),
     ("antworte nur mit Namen", [("switch_answering", "")], True)])
 def test_what_is_simple(text, actions, simple):
     got = Understood.model_validate(json.loads(wants(*actions)))

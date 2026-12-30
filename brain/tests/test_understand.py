@@ -276,3 +276,16 @@ def test_own_messages_are_read_strictly():
     for bad in ("no bar here", "@ somewhere\n- | hi", "@ group; cat 3\n- | hi"):
         with pytest.raises(ValueError):
             parse(bad)
+
+
+def test_what_stays_as_it_was_is_no_change_of_an_entry():
+    from brain.understand import Rework
+    from brain.understanding_check import _rework_text
+    entries = ["Wed 10 Mar 2027: Camp [A]", "⏳ Wed 10 Mar 2027: Club [B]",
+               "Sat 20 Mar 2027: Fair [B]"]
+    plan = Rework.model_validate({"entries": [
+        {"old": [1, 2], "text": "Camp; Club", "date": "2027-03-10"}, {"old": [3], "text": "Fair"}]})
+    assert _rework_text(plan, entries) == "join 1 2"
+    plan = Rework.model_validate({"entries": [
+        {"old": [1], "text": "Trip"}, {"old": [3], "date": "2027-03-21"}]})
+    assert _rework_text(plan, entries) == "text 1 [Trip], text 3 date=2027-03-21"

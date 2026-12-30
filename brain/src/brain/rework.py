@@ -164,14 +164,36 @@ class _Page:
         return "\n".join(r for r in self.rows if r is not None)
 
 
+def join_days(text: str, now: datetime) -> tuple[str, int, list[date]]:
+    """The page with one entry for all that are on the same day at the same time, every word and
+    note kept. Also: how many entries were joined, and the days that still have several, because
+    of other times or because only some are on the todo list."""
+    page = _Page(dates.flat(text))
+    groups: dict[tuple, list[tuple[int, Saved]]] = {}
+    for i, row in enumerate(page.rows):
+        if row and (d := parse_line(row, "")):
+            groups.setdefault((*_when(d), d.sign == TAKEN), []).append((i, d))
+    joined = 0
+    for group in groups.values():
+        old = [d for _, d in group]
+        if len(group) < 2 or not (new := _new(NewEntry(old=[1]), old, now, False)):
+            continue
+        below = [b for i, _ in group for b in page.take(i)]
+        page.rows[group[0][0]] = "\n".join([new.line, *dict.fromkeys(below)])
+        joined += len(group)
+    days = [when[0] for when in groups]
+    return page.text, joined, sorted({d for d in days if days.count(d) > 1})
+
+
 def _carry_out(plan: Rework, text: str, listed: list[tuple[int, Saved]], settings: Settings,
-               now: datetime) -> _Result:
+               now: datetime, merge: bool = False) -> _Result:
     page = _Page(text)
     todo: list[tuple[list[int], Saved, str, bool]] = []
     res = _Result(text)
     used: set[int] = set()
     size, partly, kinds, on_list = 0, not plan.complete, False, False
     apart: list[date] = []
+    kept_texts = False
 
     def fits(shown: str) -> bool:
         nonlocal size
@@ -187,6 +209,10 @@ def _carry_out(plan: Rework, text: str, listed: list[tuple[int, Saved]], setting
             partly = True
             continue
         old = [listed[n - 1][1] for n in numbers]
+        if merge and len(old) == 1 and not plan.reword and c.text:
+            if dates.clean(c.text, MAX_TITLE) != old[0].title:
+                kept_texts = True
+            c = c.model_copy(update={"text": ""})  # they asked for no other texts
         if len({d.sign == TAKEN for d in old}) > 1:
             apart.append(old[0].day)
             continue
@@ -248,6 +274,9 @@ def _carry_out(plan: Rework, text: str, listed: list[tuple[int, Saved]], setting
         res.notes.append(f"{count(res.left, 'more change does', 'more changes do')} not fit in "
                          "this message, so those entries stay for now. After your \"yes\", ask me "
                          "again for the rest.")
+    if kept_texts:
+        res.notes.append("I keep the texts of single entries as they are. If you want other ones, "
+                         "tell me which.")
     if partly:
         res.notes.append(PART)
     res.text = page.text
@@ -255,7 +284,7 @@ def _carry_out(plan: Rework, text: str, listed: list[tuple[int, Saved]], setting
 
 
 async def _work_out(words: str, text: str, names: dict[tuple, str], group: str, llm: Llm,
-                    settings: Settings, now: datetime) -> _Result:
+                    settings: Settings, now: datetime, merge: bool = False) -> _Result:
     """What becomes of the entries on this page. `names`: which set an entry is from."""
     listed = sorted(((i, d) for i, row in enumerate(text.split("\n"))
                      if (d := parse_line(row, group)) and d.last >= now.date()),
@@ -272,7 +301,7 @@ async def _work_out(words: str, text: str, names: dict[tuple, str], group: str, 
     except LlmError:
         log.warning("no usable proposal for the entries of a set")
         return _Result(text, notes=[NOT_WORKED_OUT])
-    return _carry_out(plan, text, listed, settings, now)
+    return _carry_out(plan, text, listed, settings, now, merge)
 
 
 async def said(words: str, msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
@@ -302,7 +331,7 @@ async def _merge(words: str, source: DateSet, target: DateSet, msg: InboundMessa
         return plain, None
     page = change.pages[0]
     names = {dates.exactly(d): s.name for s in (source, target) for d in s.dates}
-    res = await _work_out(words, page.after, names, target.name, llm, settings, now)
+    res = await _work_out(words, page.after, names, target.name, llm, settings, now, True)
     if not res.lines:
         rows = plain.split("\n")
         return "\n".join([*rows[:-1], *res.notes, rows[-1]]), change

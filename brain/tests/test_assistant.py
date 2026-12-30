@@ -205,7 +205,9 @@ async def test_the_check_runs_and_reports(fake, llm, settings, monkeypatch):
     monkeypatch.setattr(understanding_check, "PER_MINUTE", 1_000_000)
     monkeypatch.setattr(assistant_check, "Pace", lambda llm, n: understanding_check.Pace(
         llm, 1_000_000))
-    fake.llm_replies = [edit(TODOS, ("add", -1, "- [ ] milk and bread")), DONE, step("other")]
+    fake.understood = [json.dumps({"for_me": True, "about": [], "actions": [
+        {"do": do, "words": "milk and bread"}]}) for do in ("todo", "answer")]
+    fake.llm_replies = [edit(TODOS, ("add", -1, "- [ ] milk and bread")), DONE]
     cases = [c for c in CASES if c.request in {"put milk and bread on the list",
                                                "when is the ski camp?"}]
     text, passed = assistant_check.summary(await assistant_check.run(
@@ -357,7 +359,8 @@ async def test_a_name_nobody_said_is_questioned_once(fake, work):
 
 
 @pytest.mark.parametrize(("says", "wrong"), [
-    ("Am 12. März.", False), ("On 13 March.", True), (None, False)])
+    ("Am 12. März.", False), ("It is on March 12th.", False), ("On 13 March.", True),
+    (None, False)])
 def test_a_right_answer_from_the_pages_is_fine(says, wrong):
     case = next(c for c in CASES if c.request == "when is the ski camp?")
     assert bool(judge(case, assistant.Outcome(says), 1).wrong) is wrong
@@ -405,3 +408,67 @@ def test_an_indented_date_is_the_same_date_at_the_margin():
     page = changes.Page(page=SCHOOL, before=f"- 2027-04-10: A\n  {row}\n",
                         after=f"- 2027-04-10: A\n{row}\n")
     assert "Fair" not in assistant.report([page])
+
+
+async def test_code_merges_and_joins_dates(llm, fake, settings):
+    from brain.assistant_check import CLUB, COURSES, LONG
+    case = next(c for c in CASES if c.request.startswith("merge Club"))
+    fake.llm_replies = [step("merge_dates", pages=[CLUB, COURSES]),
+                        step("join_days", pages=[COURSES]), DONE, FITS]
+    out = await assistant.work(case.request, "Alex", Pages(PAGES | LONG), llm, settings, NOW)
+    assert not judge(case, out, 1).wrong
+    assert "no word is lost" in fake.llm_calls[-1]["messages"][1]["content"]
+    after = {p.page: p.after for p in out.change.pages}
+    assert "Kurs Jonglieren Mittwoch 14:00; Kurs Trommeln Freitag 16:00" in after[COURSES]
+    assert "These dates are in Course deadlines 2027 now." in after[CLUB]
+    case = next(c for c in CASES if c.request.startswith("in Course"))
+    fake.llm_replies = [step("join_days", pages=[COURSES]), DONE, FITS]
+    out = await assistant.work(case.request, "Alex", Pages(PAGES | LONG), llm, settings, NOW)
+    assert not judge(case, out, 1).wrong
+
+
+async def test_two_sets_into_a_new_one(work):
+    new = "Notes/Dates/Schuljahr 2027.md"
+    case = next(c for c in CASES if c.request.startswith("leg die"))
+    out = await work(case.request, step("merge_dates", pages=[SCHOOL, CAMP, new]), DONE, FITS)
+    assert not judge(case, out, 1).wrong
+
+
+@pytest.mark.parametrize(("do", "pages", "says"), [
+    ("merge_dates", [CAMP], "needs the pages"), ("merge_dates", [TODOS, CAMP], "is not in"),
+    ("merge_dates", ["Notes/Dates/None", CAMP], "has no dates"),
+    ("join_days", [CAMP], "no two entries"), ("join_days", [CAMP, SCHOOL], "needs one page")])
+async def test_what_code_cannot_merge(fake, work, do, pages, says):
+    out = await work("x", step(do, pages=pages), step("done", say="No."))
+    assert says in fake.llm_calls[1]["messages"][1]["content"] and out.change is None
+
+
+async def test_joining_days_keeps_other_times_and_wanted_deadlines_apart():
+    from brain import rework
+    text = ("- 2027-04-01 10:00: A (remind: 2027-03-31 18:00)\n  a\n- 2027-04-01 10:00: ⏳ B\n  b\n"
+            "- 2027-04-01: C\n- 2027-04-02: ☑ D\n- 2027-04-02: E\n")
+    new, joined, apart = rework.join_days(text, NOW)
+    assert joined == 2 and [d.day for d in apart] == [1, 2]
+    assert new.startswith("- 2027-04-01 10:00: A; B (remind: 2027-03-31 18:00)\n  a\n  b\n"
+                          "- 2027-04-01: C\n")
+
+
+async def test_only_other_spaces_are_not_enough(fake, work):
+    again = step("change", changes=[{"page": SCHOOL, "whole": PAGES[SCHOOL].replace(
+        "- 2027-04-17", "  - 2027-04-17")}])
+    out = await work("one entry a day", again, DONE, DONE)
+    assert "only spaces" in fake.llm_calls[2]["messages"][1]["content"] and out.change
+
+
+async def test_the_check_goes_the_way_of_a_private_chat(fake, llm, settings, monkeypatch):
+    from brain import assistant_check, understanding_check
+    monkeypatch.setattr(assistant_check, "Pace", lambda llm, n: understanding_check.Pace(
+        llm, 1_000_000))
+    cases = [c for c in CASES if c.request == "put milk on the shopping list in the app"
+             or c.request == "take the open day out"]
+    fake.understood = [json.dumps({"for_me": True, "about": [], "actions": [
+        {"do": do, "words": "x"}]}) for do in ("answer", "not_possible")]
+    fake.llm_replies = [step("other")]
+    got = await assistant_check.run(llm, settings, cases=cases)
+    assert [bool(r.wrong) for r in got] == [True, False]
+    assert got[1].trace == ["quick step: not_possible"]

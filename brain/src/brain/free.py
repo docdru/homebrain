@@ -46,6 +46,11 @@ _BY_WHEN = re.compile(r"\d|\b(?:until|till|by|before|bis|vor|due|today|tonight|t
                       re.IGNORECASE)
 
 
+# Has a fixed name and is in an app of its own. The free steps would put it on the todo list.
+_SHOPPING = re.compile(r"\b(?:shopping[ -]?(?:list|app)|einkaufs(?:liste|zettel|app))\b",
+                       re.IGNORECASE)
+
+
 def on(settings: Settings, msg: InboundMessage) -> bool:
     return settings.free_steps == "private" and not msg.in_group
 
@@ -70,6 +75,8 @@ def is_simple(got: Understood, text: str, where: Situation, chat: list[dict]) ->
     if not do or _FORGETS.search(text):
         return False
     answers_us = where.asked or _open(chat)
+    if do == {"not_possible"} and _SHOPPING.search(text):
+        return True
     if do <= READS:
         # Telling something is no question: maybe a correction, or something to remember.
         return "answer" not in do or "?" in text or (
