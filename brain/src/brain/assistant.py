@@ -819,7 +819,7 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
             trace.append("sent back")
             talk.append(f"Your step: {step.do}\nNothing is changed yet. Somebody else "
                         "read this in the message, and it belongs on your pages: "
-                        f" {'; '.join(wants)}. Do it. Only if that is wrong or "
+                        f"{'; '.join(wants)}. Do it. Only if that is wrong or "
                         f"can't be done, say {step.do} again.")
             continue
         if step.do == "other" and not copies.changed():
