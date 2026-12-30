@@ -22,7 +22,9 @@ services:
     volumes:
       - ./config/access.yaml:/config/access.yaml:ro
       - ./secrets:/run/secrets:ro
-      - gateway_data:/data
+      # Here and below: a folder instead of the volume, if .env sets one (docs/setup-server.md,
+      # parts 4 and 5).
+      - ${GATEWAY_DATA:-gateway_data}:/data
     networks: [brain_net, egress_net]
     extra_hosts: ["host.docker.internal:host-gateway"]
 
@@ -51,8 +53,6 @@ services:
       BIRTHDAY_REMIND_DAYS: ${BIRTHDAY_REMIND_DAYS-7,0}
       SHARED_DUE: ${SHARED_DUE:-all}
     volumes:
-      # A folder instead of the volume, if .env sets one: tap-deploy can only copy files below this
-      # folder (docs/setup-server.md, part 5).
       - ${BRAIN_DATA:-brain_data}:/data
     networks: [brain_net]
     depends_on:
@@ -65,7 +65,7 @@ services:
     environment:
       MODE: json-rpc
     volumes:
-      - signal_data:/home/.local/share/signal-cli
+      - ${SIGNAL_DATA:-signal_data}:/home/.local/share/signal-cli
     networks: [egress_net]
 
 networks:

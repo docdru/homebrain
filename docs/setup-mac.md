@@ -56,7 +56,7 @@ docker compose run --rm brain brain brief --send   # sends it and saves the wiki
 docker compose logs -f gateway brain
 ```
 
-The gateway's audit log is in its volume: `docker compose exec gateway tail /data/audit/audit.jsonl`.
+The gateway's audit log is in its data: `docker compose exec gateway tail /data/audit/audit.jsonl`.
 
 ## 4. The 07:00 brief and a sleeping laptop
 
