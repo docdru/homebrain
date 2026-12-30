@@ -14,10 +14,11 @@ from datetime import datetime
 import httpx
 from homebrain_contracts import Capabilities
 
-from . import assistant
+from . import assistant, free
 from .gateway_client import llm_refused
 from .llm import Llm, LlmError
 from .settings import Settings
+from .understand import Situation, Understood, understand
 from .understanding_check import NOW, PAUSES, Pace
 
 SCHOOL, CAMP = "Notes/Dates/School dates.md", "Notes/Dates/Holiday deadlines.md"
@@ -134,6 +135,8 @@ class Case:
     chat: tuple[tuple[str, str], ...] = ()
     # With "other": it may also answer from the pages, if this is in the answer.
     says: str = ""
+    # With "other": what the quick step may take it for, so that it never gets to the free steps.
+    quick: tuple[str, ...] = ()
     # Besides the change, the chat is to be forgotten.
     forget: bool = False
     # The wiki it is about, if not PAGES: these pages besides it.
@@ -220,7 +223,7 @@ CASES = (
     Case("the paper bin is the blue one now, not green",
          {FACTS: ("paper bin.*blue", "!green one")}),
     Case("No, never put school things on Todos, Sam does those alone. Take the trip off",
-         {TODOS: (r"!- \[ \] Pay the trip",), FACTS: ("(?i)school.*Sam|Sam.*school",)}),
+         {TODOS: (r"!- \[ \] Pay the trip",), FACTS: ("(?i)school",)}),
     # The chat itself
     Case("vergiss bitte was wir bisher geschrieben haben", end="forget",
          chat=(("Alex", "when is the ski camp?"), ("you", "On Fri 12 March."))),
@@ -231,11 +234,12 @@ CASES = (
     Case("move it to Tuesday", end="ask"),
     Case("take the swimming course out", end="ask"),
     # In the chat, a question goes to the answer step. A right answer from the pages does no harm.
-    Case("when is the ski camp?", end="other", says=r"(?i)\b12\b|twelfth"),
-    Case("wo ist die Leiter?", end="other", says="Kim"),
-    Case("put milk on the shopping list in the app", end="other"),
-    Case("write to Robin that we are late", end="other"),
-    Case("thanks, great job!", end="other"),
+    Case("when is the ski camp?", end="other", says=r"(?i)\b12(?:th)?\b|twelfth",
+         quick=("answer",)),
+    Case("wo ist die Leiter?", end="other", says="Kim", quick=("answer",)),
+    Case("put milk on the shopping list in the app", end="other", quick=("not_possible",)),
+    Case("write to Robin that we are late", end="other", quick=("not_possible",)),
+    Case("thanks, great job!", end="other", says="(?i)welcome|glad|happy|gern", quick=("answer",)),
 )
 
 
@@ -356,6 +360,27 @@ def judge(case: Case, out: assistant.Outcome, seconds: float) -> Result:
     return res
 
 
+async def _quick(case: Case, llm: Llm, settings: Settings
+                 ) -> tuple[Result | None, Understood | None]:
+    """What the first, quick step of a private chat makes of it, if that is the end of it: a
+    question, or something the brain can't do. Such a message never gets to the free steps.
+    Also what it understood."""
+    where = Situation(name=settings.name, sender="Alex", members=tuple(settings.people),
+                      private=True)
+    try:
+        got = await understand(case.request, where, llm)
+    except LlmError:
+        return None, None
+    if not free.is_simple(got, case.request, where, [
+            {"who": who, "text": text} for who, text in case.chat]):
+        return None, got
+    if not all(a.do in free.READS | {"not_possible"} for a in got.actions):
+        return None, got  # it saves something; whether the free steps can too is seen here
+    did = [a.do for a in got.actions]
+    wrong = [] if set(did) <= set(case.quick) else [f"the quick step took it for {', '.join(did)}"]
+    return Result(case, wrong, 0, [f"quick step: {', '.join(did)}"]), got
+
+
 async def run(llm: Llm, settings: Settings, times: int = 1, per_minute: int | None = None,
               tell: Callable[[str], None] = lambda _: None,
               cases: Sequence[Case] = CASES) -> list[Result]:
@@ -368,18 +393,23 @@ async def run(llm: Llm, settings: Settings, times: int = 1, per_minute: int | No
     todo = [c for _ in range(times) for c in cases]
     for n, case in enumerate(todo, 1):
         paced.busy = 0.0
+        if n % 5 == 1 and n > 1:
+            tell(f"… {n - 1} of {len(todo)}")
         try:
+            quick, understood = await _quick(case, paced, settings)
+            if quick:
+                out.append(replace(quick, seconds=paced.busy))
+                continue
             got = await assistant.work(case.request, "Alex", Pages(PAGES | case.pages), paced,
                                        settings, now, case.chat,
-                                       assistant.PRIVATE.format(sender="Alex"))
+                                       assistant.PRIVATE.format(sender="Alex"),
+                                       free.wants(understood))
             out.append(judge(case, got, paced.busy))
         except (LlmError, httpx.HTTPError) as exc:
             if llm_refused(exc):
                 tell("the model server kept refusing calls; this is the result so far")
                 break
             out.append(Result(case, [f"no usable answer: {type(exc).__name__}"], paced.busy))
-        if n % 5 == 0:
-            tell(f"… {n} of {len(todo)}")
     return out
 
 

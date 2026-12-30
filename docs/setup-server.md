@@ -134,7 +134,8 @@ back and only counted.
 
 `check-assistant` tries the next way of working, where the model looks up and changes the brain's
 pages in free steps instead of picking from a list of actions. It gives the model invented pages and
-requests, and compares the pages afterwards with what they should be. Your real pages are neither
+requests, and compares the pages afterwards with what they should be. As in a private chat, a quick
+step first sorts out plain questions and what the brain can't do. Your real pages are neither
 read nor changed. It takes about five to ten minutes:
 
 ```sh

@@ -5,6 +5,9 @@ questions from them, so write them as the brain speaking to the family: what the
 say, no code or setup details, one line each, no names or other private details. The date is the
 day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
+## 2026-12-30
+- When you merge sets of dates, single entries keep their text unless you ask me to change it.
+
 ## 2026-12-29
 - Merging sets of dates no longer leaves entries there twice when their lines are indented, which you can't see in the wiki. Joined entries keep every word, and long merges are done in one go after your "yes".
 - When you ask me to make a date important, I now say if it is important already. A registration deadline I saved earlier without its ⏳ also goes on the todo list then, and "want ski camp" finds it too.

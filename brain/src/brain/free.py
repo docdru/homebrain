@@ -46,6 +46,17 @@ _BY_WHEN = re.compile(r"\d|\b(?:until|till|by|before|bis|vor|due|today|tonight|t
                       re.IGNORECASE)
 
 
+# Has a fixed name and is in an app of its own. The free steps would put it on the todo list.
+_SHOPPING = re.compile(r"\b(?:shopping[ -]?(?:list|app)|einkaufs(?:liste|zettel|app))\b",
+                       re.IGNORECASE)
+
+
+def wants(got: Understood | None) -> list[str]:
+    """What the quick step found that belongs on the brain's pages."""
+    return [f'{a.do} "{a.words}"' for a in (got.actions if got else [])
+            if a.do not in HARMLESS | ONLY_CODE | {"undo"}]
+
+
 def on(settings: Settings, msg: InboundMessage) -> bool:
     return settings.free_steps == "private" and not msg.in_group
 
@@ -70,6 +81,8 @@ def is_simple(got: Understood, text: str, where: Situation, chat: list[dict]) ->
     if not do or _FORGETS.search(text):
         return False
     answers_us = where.asked or _open(chat)
+    if do == {"not_possible"} and _SHOPPING.search(text):
+        return True
     if do <= READS:
         # Telling something is no question: maybe a correction, or something to remember.
         return "answer" not in do or "?" in text or (
@@ -100,7 +113,7 @@ async def work(text: str, got: Understood | None, chat: list[dict], msg: Inbound
             return await assistant.work(
                 text, msg.sender, gw, llm, settings, now, [(t["who"], t["text"]) for t in chat],
                 about=assistant.PRIVATE.format(sender=msg.sender)
-                + (f" {assistant.ANSWERED}" if asks else ""))
+                + (f" {assistant.ANSWERED}" if asks else ""), wants=wants(got))
     except TimeoutError:
         log.warning("message %s: the free steps took too long", msg.id)
         return assistant.Outcome(TOO_SLOW)

@@ -164,7 +164,8 @@ async def test_which_set_is_meant(fake, say):  # noqa: F811
     " and shorten their names", " and leave out the concerts", ", without the concerts",
     ". Leave out the party", " und kürze die Namen"])
 async def test_the_short_command_with_any_other_wish(fake, say, more):  # noqa: F811
-    fake.llm_replies = ['{"numbers": [1, 2]}', '{"entries": [{"old": [1], "text": "Short"}]}']
+    fake.llm_replies = ['{"numbers": [1, 2]}',
+                        '{"entries": [{"old": [1], "text": "Short"}], "reword": true}']
     assert "Short" in await say(f"merge dates Camp into School dates{more}")
 
 
@@ -274,3 +275,12 @@ def test_a_date_added_to_an_indented_page_is_not_a_parent():
     new = dates.parse_line(f"- {day(2)}: B", "")
     assert dates._adding(text, [new], dates.exactly).text == (
         f"# S\n\n- {day(1)}: A\n  note\n- {day(2)}: B\n- {day(3)}: C\n")
+
+
+async def test_a_merge_changes_no_text_unasked(fake, say, ask):  # noqa: F811
+    reply = await ask("merge Camp with School dates", "Camp", "School dates",
+                      new=[(["Party"], "Big party")])
+    assert "Big party" not in reply and "I keep the texts" in reply and "8 dates" in reply
+    reply = await ask("merge Camp with School dates, and call the party Big party", "Camp",
+                      "School dates", new=[(["Party"], "Big party")], reword=True)
+    assert "Big party" in reply

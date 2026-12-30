@@ -246,6 +246,9 @@ ASKS = [{"who": "you", "text": "Which one?", "asks": True}]
     ("the bin is blue now", [], False), ("the bin is blue now", [("answer", "")], False),
     ("tell me about the camp", [("answer", "")], True),
     ("what's on, and show the todos", [("answer", ""), ("show_todos", "")], True),
+    ("put milk on the shopping list in the app", [("not_possible", "milk")], True),
+    ("Milch auf die Einkaufsliste", [("not_possible", "Milch")], True),
+    ("sort the todos", [("not_possible", "sort the todos")], False),
     ("antworte nur mit Namen", [("switch_answering", "")], True)])
 def test_what_is_simple(text, actions, simple):
     got = Understood.model_validate(json.loads(wants(*actions)))
@@ -269,3 +272,9 @@ def test_the_setting(monkeypatch):
     monkeypatch.setenv("BRAIN_FREE_STEPS", "all")
     with pytest.raises(ValueError):
         Settings.from_env()
+
+
+def test_what_belongs_on_the_pages():
+    got = Understood.model_validate(json.loads(wants(
+        ("todo", "eggs"), ("answer", "when?"), ("not_possible", "call Robin"))))
+    assert free.wants(got) == ['todo "eggs"'] and free.wants(None) == []

@@ -29,7 +29,7 @@ from typing import Literal, Protocol
 from homebrain_contracts import Capabilities
 from pydantic import BaseModel, Field
 
-from . import changes, dates, people
+from . import changes, dates, people, rework
 from . import todos as todo_mod
 from .llm import Llm, LlmError
 from .settings import Settings
@@ -76,7 +76,8 @@ class PageEdit(BaseModel):
 
 
 class Step(BaseModel):
-    do: Literal["look", "search", "change", "rename", "done", "ask", "forget_chat", "other"]
+    do: Literal["look", "search", "change", "rename", "merge_dates", "join_days", "done", "ask",
+                "forget_chat", "other"]
     pages: list[str] = Field(default_factory=list, max_length=20)
     words: str = ""
     changes: list[PageEdit] = Field(default_factory=list, max_length=20)
@@ -103,6 +104,11 @@ You work in steps. Reply with one JSON object for the next step:
   "whole" instead of "edits".
 {{"do": "rename", "pages": ["Notes/A.md", "Notes/B.md"]}}: give the first page, such as a set of
   dates, a new name. All of its text goes along. Changing only its title is not enough.
+{{"do": "merge_dates", "pages": ["{dates}A.md", "{dates}B.md"]}}: code moves all dates of the
+  pages to the last one, which can be a new page, and empties the others
+{{"do": "join_days", "pages": ["{dates}B.md"]}}: code makes one entry of all that are on the same
+  day of this page, and keeps every word. Always use these two for sets of dates, one after the
+  other if they want both, not "change". You can still change lines afterwards.
 {{"do": "done", "say": "..."}}: everything they asked for is done. say: one or two short sentences
   in the language of their message, whatever language the pages have. The family sees the exact
   changes below it, so don't list them.
@@ -114,9 +120,10 @@ You work in steps. Reply with one JSON object for the next step:
   alone changes no page. Do what else they ask for in other steps, before or after it, then "done".
 {{"do": "other"}}: they want nothing changed on these pages. That is so for every question, also if
   a page has the answer (somebody else answers it, who sees the calendar too), for small talk, and
-  for what these pages are not about: the calendar, writing to someone, or the shopping list, if
-  they call it that. "The list" alone is the todo list, also for things to buy. Not if they tell
-  you something that belongs to the facts below: then write it there.
+  for what these pages are not about: the calendar, writing to someone, or the shopping list, but
+  only if they call it that: it is in an app, and nothing goes on the todo list instead. "Put milk
+  on the list" is for you: that is the todo list, also for things to buy. Not "other" either
+  if they tell you something that belongs to the facts below: then write it there.
 
 Rules:
 - Do all they ask, and only that. Everything else on the pages stays as it is, also what is
@@ -136,7 +143,9 @@ How lines must look, because other code reads them:
   - 2027-01-12 to 2027-01-16 08:00: Ski camp (remind: 2027-01-11 18:00)
   - 2027-01-14 19:00-21:00: Parents' evening
   The reminder is posted in the family group at that time. Without another wish: 18:00 the evening
-  before. A reminder for a date on these pages goes on its line, not on the page of reminders.
+  before. A reminder of a date on these pages goes on its line, not on the page of reminders. If
+  they want to be reminded to do something else that day or before it, such as to call someone,
+  that is a reminder of its own on the page of reminders, and the date stays as it is.
   A sign before the title says what kind it is: none is important and in the daily brief;
   💡 is optional and not in the brief; ⏳ is the last day to register for something, nobody has
   decided yet; ☑ is such a deadline they want, then it also has a todo with the same due date.
@@ -185,6 +194,12 @@ class Copies:
     prefixes: list[str]
     before: dict[str, str] = field(default_factory=dict)
     now: dict[str, str] = field(default_factory=dict)
+    # What the family has to know about the changes, besides the difference.
+    notes: list[str] = field(default_factory=list)
+    # They have to agree first, because the brief would no longer show some dates.
+    ask: bool = False
+    # What code did by itself, for the second call.
+    by_code: list[str] = field(default_factory=list)
 
     async def load(self, page: str) -> str:
         if page not in self.now:
@@ -497,6 +512,9 @@ def _renamed(diff: Difference, new_pages: set[str]) -> str:
     return to if all_there and not diff.kept else ""
 
 
+SPACES = "only spaces or empty lines"
+
+
 def _rows(diff: Difference, new_pages: set[str]) -> list[str]:
     # What every new page of dates starts with.
     usual = {"---", "type: dates", f"# {PurePosixPath(diff.page).stem}"} if diff.is_new else set()
@@ -514,7 +532,7 @@ def _rows(diff: Difference, new_pages: set[str]) -> list[str]:
     out += [f"↕ now below {place}: {row}" for place, rows in diff.placed.items() for row in rows]
     if diff.reordered:
         out.append("↕ some lines are in another order")
-    return out or ["a new page" if diff.is_new else "only spaces or empty lines"]
+    return out or ["a new page" if diff.is_new else SPACES]
 
 
 def _head(diff: Difference) -> str:
@@ -661,7 +679,7 @@ async def _rename(pages: Sequence[str], copies: Copies, settings: Settings) -> s
     if not text.strip():
         return f"Nothing changed: there is no page {old}."
     if (await copies.load(new)).strip():
-        return f"Nothing changed: {new} is there already."
+        return f"Nothing changed: {new} is there already. To put dates into it, use merge_dates."
     was, name = PurePosixPath(old).stem, PurePosixPath(new).stem
     title = re.compile(rf"^# {re.escape(was)}[ \t]*$", re.MULTILINE)
     head = "---\ntype: dates\n---\n\n" if old.startswith(settings.dates_prefix) else ""
@@ -670,14 +688,87 @@ async def _rename(pages: Sequence[str], copies: Copies, settings: Settings) -> s
     return CHANGED + await _look([new], copies)
 
 
-async def check(request: str, pages: Sequence[changes.Page], llm: Llm) -> Verdict:
+async def _merge_dates(pages: Sequence[str], copies: Copies, settings: Settings) -> str:
+    """All dates of these pages go to the last one."""
+    paths = [_path(p) for p in pages]
+    paths = [*dict.fromkeys(p for p in paths if p != paths[-1]), *paths[-1:]]
+    if len(paths) < 2:
+        return 'Nothing changed: "pages" needs the pages to empty and, last, the one to fill.'
+    if wrong := _no_dates_page(paths, copies, settings):
+        return wrong
+    *sources, to = paths
+    name = PurePosixPath(to).stem
+    text = await copies.load(to)
+    text = text if text.strip() else f"---\ntype: dates\n---\n\n# {name}\n"
+    new: dict[str, str] = {}
+    notes, hides = [], False
+    for page in sources:
+        source = dates.parse_page(page, await copies.load(page))
+        if not source.dates:
+            return f"Nothing changed: {page} has no dates."
+        if dates.reserved(source.name):
+            return f"Nothing changed: {page} has dates from many documents and can't be emptied."
+        target = dates.parse_page(to, text)
+        added, left, ideas = dates.moving(source, target)
+        if ideas:
+            notes.append(dates.kept_out(source))
+        elif target.quiet and not source.quiet:
+            notes.append(dates.now_quiet(source, target))
+            hides = True
+        text = added.text
+        new[page] = f"{left}\n\nThese dates are in {name} now.\n"
+    copies.now.update({**new, to: text})
+    copies.notes += notes
+    copies.ask = copies.ask or hides
+    copies.by_code.append(f"All dates of {', '.join(sources)} are on {to} now, with the notes "
+                          f"below them. {', '.join(sources)} has none any more.")
+    return CHANGED + await _look([to, *sources], copies)
+
+
+async def _join_days(pages: Sequence[str], copies: Copies, settings: Settings, now: datetime
+                     ) -> str:
+    paths = list(dict.fromkeys(map(_path, pages)))
+    if len(paths) != 1:
+        return 'Nothing changed: "pages" needs one page.'
+    if wrong := _no_dates_page(paths, copies, settings):
+        return wrong
+    text, joined, apart, mixed = rework.join_days(await copies.load(paths[0]), now)
+    if not joined:
+        return f"Nothing changed: {paths[0]} has no two entries for the same day and time."
+    copies.now[paths[0]] = text
+    copies.by_code.append(f"On {paths[0]}, entries on the same day and time are one entry now, "
+                          "with every word of them. Days that had only one entry are as they were.")
+    if mixed:
+        copies.notes.append(f"{', '.join(map(dates.fmt, mixed))}: {rework.KINDS}")
+    more = (f"Still apart, because of other times or because only some are on the todo list (☑): "
+            f"{', '.join(d.isoformat() for d in apart)}.\n" if apart else "")
+    return CHANGED + more + await _look(paths, copies)
+
+
+def _no_dates_page(paths: Sequence[str], copies: Copies, settings: Settings) -> str:
+    for page in paths:
+        if not page.startswith(settings.dates_prefix):
+            return f"Nothing changed: {page} is not in {settings.dates_prefix}."
+        if not _may_write(page, copies, settings):
+            return f"Nothing changed: you can't write {page}."
+    return ""
+
+
+async def check(request: str, pages: Sequence[changes.Page], llm: Llm,
+                by_code: Sequence[str] = (), by_hand: bool = True) -> Verdict:
+    """`by_code`: what code did, which loses nothing. If that is all, the lines are left out: the
+    question is only whether it is what they asked for."""
     diffs = difference(pages)
     new_pages = {d.page for d in diffs if d.is_new}
     rows = "\n".join("\n".join([_head(d), *_rows(d, new_pages)]) for d in diffs)
+    if by_code and not by_hand:
+        rows = "\n".join(by_code)
     if len(rows) > MAX_SHOWN:
         return Verdict(fits=False, wrong="These are too many changes for me to check.")
+    done = "\n\nCode did this part, and no word is lost by it:\n" + "\n".join(by_code) if (
+        by_code and by_hand) else ""
     return await llm.structured(
-        CHECK, f"They asked:\n{request}\n\n<changes>\n{rows}\n</changes>", Verdict,
+        CHECK, f"They asked:\n{request}\n\n<changes>\n{rows}\n</changes>{done}", Verdict,
         max_tokens=200)
 
 
@@ -696,11 +787,12 @@ FORGOTTEN = ("I have forgotten what we wrote here before. My notes, todos and re
 
 
 async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settings,
-               now: datetime, chat: Sequence[tuple[str, str]] = (), about: str = ""
-               ) -> Outcome:
+               now: datetime, chat: Sequence[tuple[str, str]] = (), about: str = "",
+               wants: Sequence[str] = ()) -> Outcome:
     """Work out what this request changes. Nothing is written here. `chat`: the last messages,
-    (who, text), also the brain's own. `about`: what else to know about this chat. Raises LlmError
-    if the model gives no usable step."""
+    (who, text), also the brain's own. `about`: what else to know about this chat. `wants`: what
+    the quick step found in the message that belongs on these pages. Raises LlmError if the model
+    gives no usable step."""
     copies = Copies(wiki, (await wiki.capabilities()).wiki_writable_prefixes)
     system = _system(settings, now)
     talk = [await _start(request, copies, settings)]
@@ -712,7 +804,8 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
                 f'Whatever you "say" is in the language of this message, not that of the pages.')
     objected, trace, forget = "", [], False
     did: set[str] = set()
-    named = asked = False
+    named = asked = same = told = False
+    by_hand = False
     for n in range(1, MAX_STEPS + 1):
         left = MAX_STEPS - n
         step = await llm.structured(
@@ -720,6 +813,15 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
             max_tokens=4000)
         trace.append(" ".join([step.do, *step.pages, *(c.page for c in step.changes), step.words]
                               ).strip())
+        if (step.do in {"other", "done"} and not copies.changed() and wants and left
+                and not told):
+            told = True
+            trace.append("sent back")
+            talk.append(f"Your step: {step.do}\nNothing is changed yet. Somebody else "
+                        "read this in the message, and it belongs on your pages: "
+                        f"{'; '.join(wants)}. Do it. Only if that is wrong or "
+                        f"can't be done, say {step.do} again.")
+            continue
         if step.do == "other" and not copies.changed():
             return Outcome(None, forget_chat=forget, trace=trace)
         if step.do == "ask" and copies.changed() and left and not asked:
@@ -738,16 +840,22 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
                         "so. If they asked for anything else, do it now. Then say done, with an "
                         'empty "say" if there was nothing else.')
             continue
-        if step.do in {"look", "search", "change", "rename"}:
+        if step.do in {"look", "search", "change", "rename", "merge_dates", "join_days"}:
             # It must see what it did, or it does the same again.
             mine = step.model_dump_json(exclude_defaults=True)
             what = (AGAIN if step.do == "change" and mine in did else
                     await _look(step.pages, copies) if step.do == "look" else
                     await _search(step.words, copies, settings) if step.do == "search" else
                     await _rename(step.pages, copies, settings) if step.do == "rename" else
+                    await _merge_dates(step.pages, copies, settings)
+                    if step.do == "merge_dates" else
+                    await _join_days(step.pages, copies, settings, now)
+                    if step.do == "join_days" else
                     await _apply(step.changes, copies, settings))
-            if step.do in {"change", "rename"} and not what.startswith(CHANGED):
+            if step.do not in {"look", "search"} and not what.startswith(CHANGED):
                 trace.append(what.split("\n")[0])
+            elif step.do in {"change", "rename"} and mine not in did:
+                by_hand = True
             did.add(mine)
             talk.append(f"Your step: {mine}\n{what}")
             continue
@@ -772,26 +880,35 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
                         "the new page a name, use exactly that, in their language. If they gave "
                         "none, or it is from the chat before, say done.")
             continue
+        if left and not same and all(
+                _rows(d, set()) == [SPACES] for d in difference(pages)):
+            same = True
+            trace.append("only spaces changed")
+            talk.append("Not done yet: so far only spaces or empty lines are different. If they "
+                        "asked for more, do it now.")
+            continue
         verdict = Verdict(fits=True)
         if not only_adds(pages):
             try:
-                verdict = await check(request, pages, llm)
+                verdict = await check(request, pages, llm, copies.by_code, by_hand)
             except LlmError:
                 log.warning("the check of a change gave no usable answer")
                 verdict = Verdict(fits=False, wrong="I could not check it.")
         if not verdict.fits and not objected and left:
             objected = verdict.wrong or "something does not fit"
             trace.append(f"objection: {objected}")
-            talk.append(f"Somebody else looked at your changes and says: {objected}\nCorrect them "
+            talk.append(f"Somebody else looked at your changes and says: {objected}\nSo far you "
+                        f"changed this:\n{report(pages)}\nCorrect it "
                         "if that is right, or stay with them, and then say done.")
             continue
         much = lost(pages)
-        ask = not verdict.fits or much > MAX_LOST
+        ask = not verdict.fits or much > MAX_LOST or copies.ask
+        notes = "\n".join(dict.fromkeys(copies.notes))
         done = "\n\n".join(filter(None, [
-            FORGOTTEN if forget and not ask else "", step.say.strip(), report(pages)]))
+            FORGOTTEN if forget and not ask else "", step.say.strip(), report(pages), notes]))
         # A "yes" is to all of it, so nothing is left out then; `changes.ask` limits it.
-        said = [FORGOTTEN if forget else "", "I would change this:", report(pages, 10**6)
-                ] if ask else [done]
+        said = [FORGOTTEN if forget else "", "I would change this:", report(pages, 10**6),
+                notes] if ask else [done]
         if not verdict.fits:
             said.append(f"I'm not sure about this: {verdict.wrong}")
         if much > MAX_LOST:
