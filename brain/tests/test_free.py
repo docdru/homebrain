@@ -5,6 +5,7 @@ import json
 from dataclasses import replace
 from datetime import datetime
 
+import httpx
 import pytest
 from brain.chat import _conversation, recent
 from brain.settings import Settings
@@ -360,6 +361,29 @@ async def test_the_free_steps_can_still_find_it_was_not_for_him(fake, group, sto
         fake.understood, fake.llm_replies = [wants(("change_entry", "x"))], [*did, "SKIP"]
         assert await group("we should tidy up the club dates sometime") is None
     assert fake.pages == before and store.get("history:group")
+
+
+async def test_a_failure_without_the_name_leaves_no_eyes(fake, group, monkeypatch):
+    async def fails(*_, **__):
+        raise httpx.ConnectError("no")
+    await group("Brain, answer all")
+    seen = list(fake.seen)
+    monkeypatch.setattr(free, "work", fails)
+    fake.understood = [wants(("todo", "eggs"))]
+    assert await group("we need eggs, put them on the list") is None
+    assert fake.seen == seen and len(fake.ever_seen) == len(seen) + 1
+
+
+async def test_shall_i_is_shown_also_if_the_answer_beside_it_fails(fake, group):
+    await group("Brain, answer all")
+    fake.understood = [wants(("todo", "eggs"), ("answer", "when is the camp"))]
+
+    def then_fails(_):
+        fake.llm_fails = True
+        return DONE
+    fake.llm_replies = [edit(TODOS, ("add", -1, "- [ ] eggs")), then_fails]
+    reply = await group("put eggs on the list, and when is the camp?")
+    assert chat.NOT_ANSWERED in reply and reply.endswith(changes.SHALL_I)
 
 
 async def test_going_on_from_his_question_without_the_name(fake, group):

@@ -452,6 +452,9 @@ async def _handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings
     return reply or None
 
 
+NOT_ANSWERED = "I could not answer your question just now. Please ask it again."
+
+
 async def _wished(cmd: Command, shared: list[papers.Shared], msg: InboundMessage, gw: Gateway,
                   llm: Llm, settings: Settings, store: Store, now: datetime
                   ) -> tuple[list[str], str | None]:
@@ -512,7 +515,7 @@ async def _wished(cmd: Command, shared: list[papers.Shared], msg: InboundMessage
             if not parts and not question:
                 raise
             log.warning("message %s, the question in it: %s", msg.id, type(exc).__name__)
-            parts.append("I could not answer your question just now. Please ask it again.")
+            parts.append(NOT_ANSWERED)
     return parts, question
 
 
@@ -533,17 +536,26 @@ async def _took_up(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm, set
     mark = not audience.is_question(cmd.text)
     if mark:
         await gw.seen(msg.id)
-    did = await free.work(cmd.text, got, before, msg, gw, llm, settings, now, where.heard,
-                          overheard=True)
-    # Forgetting the chat can't be undone, so that needs the name.
-    if did is None or did.say is None or did.forget_chat:
-        if mark:
+    parts: list[str] = []
+    question = None
+    try:
+        did = await free.work(cmd.text, got, before, msg, gw, llm, settings, now, where.heard,
+                              overheard=True)
+        # Forgetting the chat can't be undone, so that needs the name.
+        if did and did.say is not None and not did.forget_chat:
+            parts, question = await free.carry_out(did, msg, gw, settings, store, now)
+    finally:
+        if mark and not parts and not question:  # it says nothing, or failed
             await gw.seen(msg.id, remove=True)
+    if not parts and not question:
         return None
-    parts, question = await free.carry_out(did, msg, gw, settings, store, now)
     if any(a.do in free.READS for a in free.rest(got).actions):
-        parts.append(await _answer(cmd, msg, gw, llm, settings, store, now,
-                                   already="\n".join(filter(None, [*parts, question]))) or "")
+        try:
+            parts.append(await _answer(cmd, msg, gw, llm, settings, store, now, already="\n".join(
+                filter(None, [*parts, question]))) or "")
+        except Exception as exc:  # noqa: BLE001 - a "yes" may wait, so they must see the question
+            log.warning("message %s, the question in it: %s", msg.id, type(exc).__name__)
+            parts.append(NOT_ANSWERED)
     return changes.fit(parts, settings.people, question)
 
 
