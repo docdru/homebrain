@@ -58,6 +58,7 @@ def test_routes_are_the_documented_ones(api):
                     if m not in {"GET", "HEAD"})
     assert writes == [
         ("DELETE", "/v1/messages/{message_id}/seen"),
+        ("DELETE", "/v1/wiki/pages/{path:path}"),
         ("POST", "/v1/llm/chat/completions"),
         ("POST", "/v1/messages"),
         ("POST", "/v1/wiki/append/{path:path}"),
@@ -165,6 +166,26 @@ def test_wiki_change_only_to_the_page_that_was_read(api, wiki_remote, tmp_path):
     assert put("- [ ] Two\n", "- [ ] By hand\n").status_code == 200
     assert api.put("/v1/wiki/pages/Notes/New.md", json={
         "content": "x", "replaces": "0" * 64}).status_code == 409
+
+
+def test_wiki_delete_only_the_page_that_was_read(api, wiki_remote, tmp_path):
+    def delete(page: str, read: str):
+        return api.request("DELETE", f"/v1/wiki/pages/{page}", json={
+            "replaces": hashlib.sha256(read.encode()).hexdigest()})
+
+    url = "/v1/wiki/pages/Notes/Old.md"
+    api.put(url, json={"content": "# Old\n"})
+    assert delete("Notes/Old.md", "# Older\n").status_code == 409
+    assert delete("Family/Private.md", "x").status_code == 403
+    assert api.request("DELETE", url, json={}).status_code == 422
+    assert delete("Notes/Old", "# Old\n").json() == {"path": "Notes/Old.md"}
+    assert api.get(url).status_code == 404
+    assert delete("Notes/Old.md", "# Old\n").status_code == 409  # it is gone
+    check = tmp_path / "check"
+    git("clone", str(wiki_remote), str(check), cwd=tmp_path)
+    assert not (check / "Notes/Old.md").exists()
+    assert api.put(url, json={"content": "# Old\n"}).status_code == 200
+    assert api.get(url).json()["content"] == "# Old\n"
 
 
 def test_wiki_merges_concurrent_edits(api, wiki_remote, tmp_path):
@@ -480,6 +501,13 @@ def envelope_uuid(uuid: str, text: str) -> dict:
                          "timestamp": 1,
                          "dataMessage": {"message": text,
                                          "groupInfo": {"groupId": GROUP_INTERNAL}}}}
+
+
+def test_a_message_that_signal_takes_too_long_for_may_be_sent(api, upstreams, monkeypatch):
+    def slow(request):
+        raise httpx.ReadTimeout("", request=request)
+    monkeypatch.setattr(api.app.state.signal, "transport", httpx.MockTransport(slow))
+    assert api.post("/v1/messages", json={"text": "hi"}).status_code == 504
 
 
 def test_senders_can_be_uuids_when_numbers_are_hidden(api):

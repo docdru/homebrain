@@ -29,6 +29,7 @@ from homebrain_contracts import (
     WikiHit,
     WikiList,
     WikiPage,
+    WikiPageDelete,
     WikiPageWrite,
     WikiSearchResult,
 )
@@ -279,6 +280,20 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
         audit.record("wiki.write", True, path=rel)
         return WikiPage(path=rel, content=body.content)
 
+    @app.delete("/v1/wiki/pages/{path:path}")
+    async def wiki_delete(path: str, body: WikiPageDelete) -> dict[str, str]:
+        w = need_wiki("wiki.delete")
+        try:
+            rel = await w.delete(path, body.message, body.replaces)
+        except PathRefused as exc:
+            raise deny("wiki.delete", 403, str(exc), path=path) from exc
+        except PageChanged as exc:
+            raise deny("wiki.delete", 409, "the page has changed", path=path) from exc
+        except WikiError as exc:
+            raise upstream_failed("wiki.delete", exc) from exc
+        audit.record("wiki.delete", True, path=rel)
+        return {"path": rel}
+
     @app.post("/v1/wiki/append/{path:path}")
     async def wiki_append(path: str, body: WikiAppend) -> dict[str, str]:
         w = need_wiki("wiki.append")
@@ -474,6 +489,14 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
             await signal.send(body.text, recipient, body.in_reply_to)
         except SendRefused as exc:
             raise deny("messages.send", 429, str(exc)) from exc
+        except httpx.ReadTimeout as exc:
+            # Signal took the message and often still sends it, so nobody may send it again or
+            # say that it failed.
+            audit.record("messages.send", False, reason="no answer in time",
+                         private=body.to is not None)
+            log.warning("messages.send: Signal did not answer in time; the message may have been "
+                        "sent anyway")
+            raise HTTPException(504, "messages.send: no answer in time") from exc
         except httpx.HTTPError as exc:
             raise upstream_failed("messages.send", exc) from exc
         audit.record("messages.send", True, chars=len(body.text), private=body.to is not None)

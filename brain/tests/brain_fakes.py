@@ -135,6 +135,14 @@ class FakeGateway:
                     return httpx.Response(502, json={"detail": "wiki.write failed"})
                 self.pages[page] = body["content"]
                 return httpx.Response(200, json={"path": page, "content": body["content"]})
+            if method == "DELETE":
+                if body["replaces"] != hashlib.sha256(
+                        self.pages.get(page, "").encode()).hexdigest():
+                    return httpx.Response(409)
+                if page in self.broken_pages:
+                    return httpx.Response(502, json={"detail": "wiki.delete failed"})
+                del self.pages[page]
+                return httpx.Response(200, json={"path": page})
             if page not in self.pages:
                 return httpx.Response(404)
             return httpx.Response(200, json={"path": page, "content": self.pages[page]})

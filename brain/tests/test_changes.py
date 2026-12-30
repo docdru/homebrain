@@ -131,7 +131,7 @@ async def test_undo_does_not_reach_past_something_else(say):  # noqa: F811
     await say("merge dates Swimming into School dates")
     await say("yes")
     await say("note: something")
-    assert "Notes/Inbox is as it was" in await say("undo")
+    assert "Notes/Inbox is gone again" in await say("undo")
     assert "nothing to undo" in await say("undo")
 
 

@@ -135,6 +135,12 @@ class WikiPageWrite(BaseModel):
     replaces: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
+class WikiPageDelete(BaseModel):
+    message: str | None = Field(default=None, max_length=200)
+    # As in WikiPageWrite, but always needed: only a page the brain has read can go.
+    replaces: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class WikiAppend(BaseModel):
     text: str
     message: str | None = Field(default=None, max_length=200)

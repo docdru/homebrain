@@ -37,7 +37,9 @@ CHANGED = ("Someone has edited {page} in the meantime, so I changed nothing. Ple
 
 class Page(BaseModel):
     page: str
+    # Empty: there was no such page.
     before: str
+    # Empty: it is deleted.
     after: str
 
     @property
@@ -215,7 +217,7 @@ async def carry_out(change: Change, msg: InboundMessage, gw: Gateway, store: Sto
                 written.append(p)
                 record(store, msg, joined([*earlier, *written]), now)
                 continue
-            await gw.wiki_write(p.page, p.after, change.message, replaces=p.before)
+            await _replace(gw, p.page, p.before, p.after, change.message)
         except Exception as exc:
             if not written:
                 if isinstance(exc, PageChanged):
@@ -229,6 +231,13 @@ async def carry_out(change: Change, msg: InboundMessage, gw: Gateway, store: Sto
     return change.done
 
 
+async def _replace(gw: Gateway, page: str, old: str, new: str, message: str) -> None:
+    if new:
+        await gw.wiki_write(page, new, message, replaces=old)
+    else:
+        await gw.wiki_delete(page, message, replaces=old)
+
+
 async def undo(msg: InboundMessage, gw: Gateway, store: Store, now: datetime) -> str:
     change = _get(store, DONE_PREFIX + _chat(msg), now, UNDO_MINUTES)
     if not change:
@@ -237,7 +246,7 @@ async def undo(msg: InboundMessage, gw: Gateway, store: Store, now: datetime) ->
                 "wiki page's history.")
     # Look at all of them first, so it is all or nothing if someone edited one.
     for p in change.pages:
-        if await gw.wiki_page(p.page) != p.after:
+        if (await gw.wiki_page(p.page) or "") != p.after:
             return (f"Someone has edited {p.name} since, so I left everything as it is. The "
                     "older version is in the page's history in the wiki.")
     left = list(change.pages)
@@ -245,7 +254,10 @@ async def undo(msg: InboundMessage, gw: Gateway, store: Store, now: datetime) ->
     while left:
         p = left[-1]
         try:
-            await gw.wiki_write(p.page, p.before, f"Undo: {msg.sender}", replaces=p.after)
+            if p.after:
+                await _replace(gw, p.page, p.after, p.before, f"Undo: {msg.sender}")
+            elif p.before:
+                await gw.wiki_write(p.page, p.before, f"Undo: {msg.sender}")
         except PageChanged:
             return (f"Someone is editing {p.name} right now, so I stopped. Please check it in "
                     "the wiki.")
@@ -253,8 +265,10 @@ async def undo(msg: InboundMessage, gw: Gateway, store: Store, now: datetime) ->
         record(store, msg, left, now, change.answer_all)
     forget(store, msg)
     out = ["Undone."]
-    if change.pages:
-        out.append(f"{' and '.join(p.name for p in change.pages)} is as it was before.")
+    if was := [p.name for p in change.pages if p.before]:
+        out.append(f"{' and '.join(was)} is as it was before.")
+    if new := [p.name for p in change.pages if not p.before]:
+        out.append(f"{' and '.join(new)} is gone again, because it was new.")
     if change.answer_all is not None:
         audience.set_answers_all(store, change.answer_all)
         out.append("I answer everything in the group again." if change.answer_all else

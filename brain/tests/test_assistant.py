@@ -195,8 +195,9 @@ def test_the_cases_are_sound():
     for c in CASES:
         assert (c.end == "change") == bool(c.want), c
         # Without any change, every case fails.
+        pages = PAGES | c.pages
         assert not c.want or any(
-            bool(re.search(p.removeprefix("!"), PAGES.get(page, ""))) == p.startswith("!")
+            bool(re.search(p.removeprefix("!"), pages.get(page, ""))) == p.startswith("!")
             for page, ps in c.want.items() for p in ps), c
 
 
@@ -526,3 +527,33 @@ async def test_lines_changed_by_hand_are_checked_line_by_line(fake, work):
                edit(TODOS, ("replace", 3, "- [ ] coffee money")), DONE, FITS)
     asked = fake.llm_calls[-1]["messages"][1]["content"]
     assert "coffee money" in asked and "no word is lost" in asked
+
+
+@pytest.mark.parametrize(("page", "why"), [
+    (TODOS, "always needed"), ("Notes/Dates/Important", "always needed"),
+    ("Briefs/2027-03-01.md", "can't delete"), ("Notes/Nothing", "there is no page")])
+async def test_some_pages_can_not_be_deleted(fake, work, page, why):
+    out = await work("x", step("delete", pages=[page]), DONE)
+    assert out.change is None and why in fake.llm_calls[1]["messages"][1]["content"]
+
+
+async def test_a_fixed_page_keeps_at_least_a_line(fake, work):
+    n = len(PAGES[TODOS].rstrip("\n").split("\n"))
+    out = await work("x", edit(TODOS, ("delete", 1, "", n)), DONE)
+    assert out.change is None and "its title" in fake.llm_calls[1]["messages"][1]["content"]
+
+
+async def test_a_page_whose_dates_are_elsewhere_first(work):
+    out = await work("put the deadlines into School dates and delete the page",
+                     step("merge_dates", pages=[CAMP, SCHOOL]), step("delete", pages=[CAMP]), DONE,
+                     FITS)
+    assert out.ask and [(p.page, bool(p.after)) for p in out.change.pages] == [
+        (SCHOOL, True), (CAMP, False)]
+    assert "(page deleted):\n3 lines are in Notes/Dates/School dates now" in out.say
+
+
+def test_a_long_page_is_shown_in_short():
+    text = "# Old\n\n" + "".join(f"- line {n}\n" for n in range(30))
+    shown = report([changes.Page(page="Notes/Old.md", before=text, after="")])
+    assert shown.startswith("Notes/Old (page deleted):\n− - line 0\n")
+    assert shown.endswith("… and 22 more lines")

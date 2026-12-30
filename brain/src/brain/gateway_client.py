@@ -66,6 +66,10 @@ class _Watched(httpx.AsyncClient):
             self.last_end = time.monotonic()
 
 
+# For what must not be given up halfway: the gateway may be done a moment later.
+WRITE_SECONDS = 150
+
+
 class Gateway:
     def __init__(self, base_url: str, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.http = _Watched(base_url=base_url.rstrip("/"), timeout=60, transport=transport)
@@ -165,14 +169,24 @@ class Gateway:
         body = {"content": content, "message": message}
         if replaces is not None:
             body["replaces"] = hashlib.sha256(replaces.encode()).hexdigest()
-        resp = await self.http.put(f"/v1/wiki/pages/{path}", json=body)
+        resp = await self.http.put(f"/v1/wiki/pages/{path}", json=body, timeout=WRITE_SECONDS)
+        if resp.status_code == 409:
+            raise PageChanged(path)
+        resp.raise_for_status()
+
+    async def wiki_delete(self, path: str, message: str, replaces: str) -> None:
+        """`replaces`: the page's text as it was read; PageChanged if it is different now."""
+        resp = await self.http.request("DELETE", f"/v1/wiki/pages/{path}", json={
+            "message": message, "replaces": hashlib.sha256(replaces.encode()).hexdigest()},
+            timeout=WRITE_SECONDS)
         if resp.status_code == 409:
             raise PageChanged(path)
         resp.raise_for_status()
 
     async def wiki_append(self, path: str, text: str, message: str) -> None:
         resp = await self.http.post(f"/v1/wiki/append/{path}",
-                                    json={"text": text, "message": message})
+                                    json={"text": text, "message": message},
+                                    timeout=WRITE_SECONDS)
         resp.raise_for_status()
 
     async def files(self, directory: str) -> FileList:
@@ -213,13 +227,17 @@ class Gateway:
 
     async def send(self, text: str, to: str | None = None,
                    in_reply_to: int | None = None) -> None:
-        """To the family group, or privately to one family member (their sender_id)."""
+        """To the family group, or privately to one family member (their sender_id). If Signal
+        doesn't answer in time, the message counts as sent: it often still is."""
         body: dict[str, object] = {"text": text}
         if to:
             body["to"] = to
         if in_reply_to is not None:
             body["in_reply_to"] = in_reply_to
-        resp = await self.http.post("/v1/messages", json=body)
+        resp = await self.http.post("/v1/messages", json=body, timeout=WRITE_SECONDS)
+        if resp.status_code == 504:
+            log.warning("Signal did not answer in time; the message counts as sent")
+            return
         resp.raise_for_status()
 
     async def seen(self, message_id: int, remove: bool = False) -> None:

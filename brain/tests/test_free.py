@@ -87,6 +87,28 @@ async def test_what_he_asks_first_waits_for_a_yes(fake, say):
     assert "Concert" not in fake.pages[SCHOOL]
 
 
+async def test_a_page_is_deleted_after_a_yes_and_undo_brings_it_back(fake, say):
+    before = dict(fake.pages)
+    fake.understood = [wants(("remove_set", "delete everything with ski camp in it"))]
+    fake.llm_replies = [step("delete", pages=[SCHOOL]), DONE, FITS]
+    reply = await say("delete everything with ski camp in it")
+    assert "School dates (page deleted):" in reply and reply.endswith(changes.SHALL_I)
+    assert fake.pages == before
+    assert "page deleted" in await say("yes")
+    assert SCHOOL not in fake.pages
+    assert "School dates is as it was before" in await say("undo")
+    assert fake.pages == before
+
+
+async def test_a_page_edited_since_is_not_deleted(fake, say):
+    fake.understood = [wants(("remove_set", "delete the school dates"))]
+    fake.llm_replies = [step("delete", pages=[SCHOOL]), DONE, FITS]
+    await say("delete the school dates")
+    fake.pages[SCHOOL] += f"- {day(25)}: Fair\n"
+    assert "Someone has edited" in await say("yes")
+    assert "Fair" in fake.pages[SCHOOL]
+
+
 async def test_too_much_for_one_question_is_not_asked(fake, say):
     fake.pages[SCHOOL] += "".join(f"- {day(30 + i)}: Number {i} {'long ' * 18}\n"
                                   for i in range(40))

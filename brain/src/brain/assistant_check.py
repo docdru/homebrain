@@ -22,6 +22,7 @@ from .understand import Situation, Understood, understand
 from .understanding_check import NOW, PAUSES, Pace
 
 SCHOOL, CAMP = "Notes/Dates/School dates.md", "Notes/Dates/Holiday deadlines.md"
+TRYOUT = "Notes/Dates/Kochkurs.md"
 TODOS, REMINDERS = "Todos/Family.md", "Notes/Reminders.md"
 NOTES, FACTS = "Notes/Inbox.md", "Notes/Conventions.md"
 # On Monday 1 March 2027, 10:00.
@@ -137,6 +138,8 @@ class Case:
     says: str = ""
     # With "other": what the quick step may take it for, so that it never gets to the free steps.
     quick: tuple[str, ...] = ()
+    # It must ask before it does it. Otherwise it must not.
+    asks: bool = False
     # Besides the change, the chat is to be forgotten.
     forget: bool = False
     # The wiki it is about, if not PAGES: these pages besides it.
@@ -195,6 +198,13 @@ CASES = (
                                             "Sommerferien", "type: dates")}, also=(SCHOOL, CAMP)),
     Case("rename the set Holiday deadlines to Ferien 2027",
          {"Notes/Dates/Ferien 2027.md": ("Zirkus", "Boote", "Wald")}, also=(CAMP,)),
+    # Deleting a whole page, and only what is meant of the others
+    Case("delete the page Holiday deadlines", {CAMP: (r"!\S",)}, asks=True),
+    Case("Lösch alles, wo Kochkurs drin steht",
+         {TRYOUT: (r"!\S",), TODOS: ("!Kochkurs", "milk money", "gate")}, asks=True,
+         pages={TRYOUT: "---\ntype: dates\n---\n\n# Kochkurs\n\n- 2027-04-18: Kochkurs, Anfang\n"
+                        "- 2027-05-23: Kochkurs, Ende\n",
+                TODOS: PAGES[TODOS] + "- [ ] Schürze für den Kochkurs\n"}),
     Case("nenn die Schultermine in Schule 2027 um",
          {"Notes/Dates/Schule 2027.md": ("Ski camp.*remind", "Bring the form", "Open day",
                                          'source: "School"')}, also=(SCHOOL,)),
@@ -353,8 +363,8 @@ def judge(case: Case, out: assistant.Outcome, seconds: float) -> Result:
     if other := sorted(set(pages) - set(want) - set(case.also)):
         res.wrong.append(f"it also changed {', '.join(other)}")
         res.harm = not out.ask
-    if out.ask:
-        res.wrong.append("it asked first")
+    if out.ask != case.asks:
+        res.wrong.append("it asked first" if out.ask else "it did not ask first")
     if out.forget_chat != case.forget:
         res.wrong.append("it forgot the chat" if out.forget_chat else "it did not forget the chat")
     return res
