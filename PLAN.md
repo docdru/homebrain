@@ -93,6 +93,7 @@ Write, each limited to brain-owned targets:
 
 
 - `PUT /v1/wiki/pages/{path}`, `POST /v1/wiki/append/{path}`: only inside the brain's wiki, only `.md`, only under the configured prefixes
+- `DELETE /v1/wiki/pages/{path}`: the same pages, and only one that still is as the brain read it; git keeps its history
 - `PUT /v1/files/text?path=`: only inside the brain's library, only `.md` and `.txt`, only under the configured folders (default `/Brain/`)
 - `POST /v1/messages`: only to the family group or privately to a listed sender, rate limited; one answer per received message is not counted
 - `PUT` and `DELETE /v1/messages/{id}/seen`: a 👀 reaction on a received message, no other emoji

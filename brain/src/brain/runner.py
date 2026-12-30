@@ -30,6 +30,10 @@ ALIVE_SECONDS = 10
 STUCK_SECONDS = 60
 
 
+NOT_SENT = ("There was a problem with sending my answer. If you don't see it: what you asked for "
+            "may be done already, so please look before you ask again.")
+
+
 def brief_due(now: datetime, settings: Settings, last: str | None) -> str | None:
     """'send', 'skip' (missed the cut-off) or None."""
     today = now.date().isoformat()
@@ -103,22 +107,28 @@ class Runner:
             to = None if msg.in_group else (msg.sender_id or None)
             try:
                 reply = await chat.handle(msg, self.gw, self.llm, self.settings, self.store)
-                if reply:
-                    # The work is done by now, so no reply may be too long to send.
-                    reply = changes.fit([reply], self.settings.people)
-                    await self.gw.send(people.to_display(reply, self.settings.people), to=to,
-                                       in_reply_to=msg.id)
             except Exception as exc:  # noqa: BLE001 - one bad message must not stop the loop
                 log.warning("message %s: %s", msg.id, exc)
-                try:
-                    await self.gw.send(failure_reply(exc), to=to, in_reply_to=msg.id)
-                except Exception as exc2:  # noqa: BLE001
-                    log.warning("could not report the failure of message %s: %s", msg.id, exc2)
+                reply = failure_reply(exc)
+            if reply:
+                await self._answer(reply, to, msg.id)
             self.store.set("inbox_after", str(msg.id))
         chat.prune_history(self.store, datetime.now(self.settings.tz))
         prune_dates(self.store, datetime.now(self.settings.tz))
         papers.prune(self.store, datetime.now(self.settings.tz))
         changes.prune(self.store, datetime.now(self.settings.tz))
+
+    async def _answer(self, reply: str, to: str | None, message_id: int) -> None:
+        """The work is done by now. So no reply may be too long to send, and a reply that can't be
+        sent doesn't mean that the work failed."""
+        reply = people.to_display(changes.fit([reply], self.settings.people),
+                                  self.settings.people)
+        for text in (reply, NOT_SENT):  # not the same again: it may have arrived all the same
+            try:
+                await self.gw.send(text, to=to, in_reply_to=message_id)
+                return
+            except Exception as exc:  # noqa: BLE001 - one bad message must not stop the loop
+                log.warning("could not send the answer to message %s: %s", message_id, exc)
 
     def working(self) -> bool:
         """The main loop has done its first full round and is not stuck since."""

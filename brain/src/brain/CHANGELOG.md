@@ -6,6 +6,9 @@ say, no code or setup details, one line each, no names or other private details.
 day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
 ## 2026-12-30
+- I can delete a whole page of mine now, such as a set of dates you no longer need. In our private chat, just say so. I ask first, and "undo" brings it back.
+- "undo" of something that started a new page now also takes that page away.
+- When Signal is slow, I no longer say that something did not work when it did.
 - When you merge sets of dates, single entries keep their text unless you ask me to change it.
 
 ## 2026-12-29

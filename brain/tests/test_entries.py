@@ -105,7 +105,7 @@ async def test_important_moves_a_date_out_of_optional(fake, say, change):  # noq
     [d] = parse_page(IMPORTANT, fake.pages[IMPORTANT]).dates
     assert d.line == f"- {day(30)}: Spring concert (remind: {day(29)} 18:00)"
     await say("undo")
-    assert fake.pages[OPTIONAL] == before[OPTIONAL] and not fake.pages[IMPORTANT].strip()
+    assert fake.pages[OPTIONAL] == before[OPTIONAL] and IMPORTANT not in fake.pages
 
 
 async def test_it_asks_if_the_words_fit_two(fake, say, change):  # noqa: F811
@@ -216,7 +216,7 @@ async def test_renaming_a_set(fake, say):  # noqa: F811
     assert parse_page(SCHOOL, fake.pages[SCHOOL]).dates == []
     await say("undo")
     assert fake.pages[SCHOOL] == before[SCHOOL]
-    assert not fake.pages["Notes/Dates/School 2027.md"].strip()
+    assert "Notes/Dates/School 2027.md" not in fake.pages
 
 
 # --- lists ------------------------------------------------------------------------------------
@@ -267,7 +267,7 @@ async def test_two_wishes_for_one_list_are_one_undo(fake, say, shown):  # noqa: 
     reply = await say("the form as a date, the rest too")
     assert reply.count("Saved") == 2
     await say("undo")
-    assert {p: t for p, t in fake.pages.items() if t.strip()} == before
+    assert fake.pages == before
 
 
 async def test_unclear_or_no(fake, say, shown):  # noqa: F811
@@ -297,7 +297,7 @@ async def test_some_of_a_calendar_file(fake, say):  # noqa: F811
     assert "Saved 2 dates" in reply and "Glass" not in fake.pages[page]
     assert f"- {day(7)}: Paper (remind: {day(7)} 07:00)" in fake.pages[page]
     await say("undo")
-    assert not fake.pages[page].strip()
+    assert page not in fake.pages
 
 
 # --- documents --------------------------------------------------------------------------------

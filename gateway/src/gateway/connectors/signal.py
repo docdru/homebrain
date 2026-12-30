@@ -58,6 +58,8 @@ class NoText(Exception):
 MAX_FILES = 10
 MAX_DOCUMENT_BYTES = 25 * 1024 * 1024
 PDF_SECONDS = 30
+# Signal can be slow to answer, and often still sends the message after that.
+SEND_TIMEOUT = httpx.Timeout(30, read=120)
 # Fewer letters than this is a scan with a stamp on it, or a page that needs JavaScript.
 MIN_LETTERS = 20
 CALENDAR_NAME = re.compile(r"\.(ics|ical|ifb|icalendar)$", re.IGNORECASE)
@@ -217,7 +219,7 @@ class SignalConnector:
         self._bump(sent + 1)
 
     async def _post(self, text: str, recipient: str) -> None:
-        async with client(transport=self.transport) as http:
+        async with client(timeout=SEND_TIMEOUT, transport=self.transport) as http:
             resp = await http.post(f"{self.base}/v2/send", json={
                 "message": text,
                 "number": self.config.number,

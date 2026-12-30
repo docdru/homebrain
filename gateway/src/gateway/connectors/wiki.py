@@ -146,18 +146,25 @@ class WikiConnector:
         self._git("pull", "--rebase", "--quiet", "origin", self.config.branch)
         self._last_pull = time.monotonic()
 
-    def _replace(self, rel: str, full: Path, content: str, message: str, replaces: str) -> None:
-        """Write a page only if it still is what the brain read. An edit that arrives while this
-        is pushed counts too, so nothing is merged into it."""
+    def _replace(self, rel: str, full: Path, content: str | None, message: str,
+                 replaces: str) -> None:
+        """Write a page, or delete it if `content` is None, only if it still is what the brain
+        read. An edit that arrives while this is pushed counts too, so nothing is merged into
+        it."""
         for attempt in range(3):
             self._pull(True)
             current = full.read_text(encoding="utf-8") if full.is_file() else None
-            if current is None or hashlib.sha256(current.encode()).hexdigest() != replaces:
+            if hashlib.sha256((current or "").encode()).hexdigest() != replaces or (
+                    current is None and content is None):
                 raise PageChanged(rel)
             if current == content:
                 return
             before = self._git("rev-parse", "HEAD").strip()
-            full.write_text(content, encoding="utf-8")
+            if content is None:
+                full.unlink()
+            else:
+                full.parent.mkdir(parents=True, exist_ok=True)
+                full.write_text(content, encoding="utf-8")
             try:
                 self._commit_and_push(rel, message, retry=False)
                 return
@@ -264,7 +271,7 @@ class WikiConnector:
 
     async def write(self, path: str, content: str, message: str | None,
                     replaces: str | None = None) -> str:
-        """`replaces`: the SHA-256 of the page this is a change to."""
+        """`replaces`: the SHA-256 of the page this is a change to, or of "" for a new page."""
         rel, full = self._page(path)
         if not self.writable(rel):
             raise PathRefused(f"the brain may not write {rel!r}")
@@ -281,6 +288,18 @@ class WikiConnector:
             full.parent.mkdir(parents=True, exist_ok=True)
             full.write_text(content, encoding="utf-8")
             await asyncio.to_thread(self._commit_and_push, rel, message or f"Update {rel}")
+        return rel
+
+    async def delete(self, path: str, message: str | None, replaces: str) -> str:
+        """Its history stays in git. `replaces`: the SHA-256 of the page as it was read."""
+        rel, full = self._page(path)
+        if not self.writable(rel):
+            raise PathRefused(f"the brain may not delete {rel!r}")
+        if full != self.dir.resolve() / rel:  # a link to another page
+            raise PathRefused(f"not a page of its own: {rel!r}")
+        async with self._lock:
+            await asyncio.to_thread(self._replace, rel, full, None, message or f"Delete {rel}",
+                                    replaces)
         return rel
 
     async def append(self, path: str, text: str, message: str | None) -> str:

@@ -991,7 +991,8 @@ _RENAMED = re.compile(r"---\ntype: dates\n---\n\n# [^\n]*\n\n[^\n]* renamed this
 
 async def renaming_said(words: str, msg: InboundMessage, gw: Gateway, llm: Llm,
                         settings: Settings, now: datetime) -> tuple[str, changes.Change | None]:
-    """A new name for a set: its text moves to a new page, because pages can't be deleted."""
+    """A new name for a set: its text moves to a new page. The old one stays and
+    says so, because of links to it."""
     sets = await load(gw, settings)
     full = [s for s in sets if s.dates]
     if not full:

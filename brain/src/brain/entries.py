@@ -298,7 +298,8 @@ class _Pages:
         return gone
 
     def text(self, page: str) -> str:
-        return "\n".join(r for r in self.of(page) if r is not None)
+        # Without text, the page would be deleted.
+        return "\n".join(r for r in self.of(page) if r is not None) or "\n"
 
     def changed(self) -> list[changes.Page]:
         return [changes.Page(page=p, before=self.before[p], after=after)

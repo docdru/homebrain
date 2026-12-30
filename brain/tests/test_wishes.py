@@ -33,7 +33,7 @@ async def test_a_note_and_a_todo_are_saved_at_once_and_undone_together(fake, say
     assert fake.pages[INBOX].rstrip().endswith("· Alex: the ladder is at Sam's")
     assert fake.pages[TODOS].endswith("- [ ] buy milk and eggs\n")  # as they wrote it
     assert "Undone" in await say(group("Brain, undo"))
-    assert fake.pages[TODOS] == before[TODOS] and not fake.pages[INBOX].strip()
+    assert fake.pages[TODOS] == before[TODOS] and INBOX not in fake.pages
     assert "nothing to undo" in await say(group("Brain, undo"))
 
 

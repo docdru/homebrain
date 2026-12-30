@@ -19,7 +19,7 @@ def authelia_headers(config: AccessConfig, secrets: Secrets, behind: bool) -> di
     return {"Proxy-Authorization": basic(user, password)}
 
 
-def client(timeout: float = 30, transport: httpx.AsyncBaseTransport | None = None,
+def client(timeout: float | httpx.Timeout = 30, transport: httpx.AsyncBaseTransport | None = None,
            ) -> httpx.AsyncClient:
     # No redirects: a redirect could point the gateway at a host nobody allowed.
     return httpx.AsyncClient(timeout=timeout, follow_redirects=False, transport=transport)
