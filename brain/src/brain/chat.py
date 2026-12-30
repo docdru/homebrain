@@ -4,7 +4,7 @@ Short commands are parsed by code. For anything else said to the brain, one mode
 is wanted from a closed list and code does it (understand.py, wishes.py). Questions get an answer
 that the model writes from a facts block, with no tools. When the family turned on "answer all",
 other group messages that are not for someone else get one too (see audience.py), but can't save or
-change anything. With BRAIN_FREE_STEPS, private chats go another way for all that is not simple
+change anything without a yes. With BRAIN_FREE_STEPS, all that is not simple goes another way
 (free.py).
 """
 
@@ -87,7 +87,7 @@ These short forms always work:
   write to each other; answer by name (or antworte nur mit Namen) to stop. Now: {mode}
 • changelog (or änderungsprotokoll) to see my new features"""
 
-# In a private chat with the free steps.
+# Where the free steps are on.
 ASKS_FIRST = """I save what you ask me to and show it to you; before I
 change or remove something, I ask. undo"""
 SAYS_WHAT = """I do what you ask with my own pages and show you
@@ -312,6 +312,8 @@ def _forgotten(msg: InboundMessage) -> str:
 def _forget(store: Store, msg: InboundMessage) -> None:
     """What was said in this chat, this message included."""
     store.delete(_conversation(msg))
+    if msg.in_group:
+        audience.forget_heard(store)
     changes.drop(store, msg)
     store.set(_forgotten(msg), "1")
 
@@ -347,6 +349,12 @@ async def _handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings
                                settings.people)
         changes.drop(store, msg)
         return "OK, I changed nothing."
+    if cmd and cmd.kind == "question" and not msg.files and (
+            no := free.not_theirs(cmd.text, msg, settings, store, recent(store, msg, now), now)
+            ) and not (
+            dates.offers(store, msg, now) or papers.pending(store, msg, now)):
+        await gw.seen(msg.id)
+        return no
     if (cmd is None or cmd.kind == "question") and not msg.files and (
             cmd is not None or not msg.to_members) and (
             m := dates.WANT.match((cmd.text if cmd else msg.text).strip())):
@@ -444,6 +452,9 @@ async def _handle(msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings
     return reply or None
 
 
+NOT_ANSWERED = "I could not answer your question just now. Please ask it again."
+
+
 async def _wished(cmd: Command, shared: list[papers.Shared], msg: InboundMessage, gw: Gateway,
                   llm: Llm, settings: Settings, store: Store, now: datetime
                   ) -> tuple[list[str], str | None]:
@@ -473,7 +484,8 @@ async def _wished(cmd: Command, shared: list[papers.Shared], msg: InboundMessage
     first: list[str] = []
     question = None
     if is_free and not (got and free.is_simple(got, cmd.text, where, before)):
-        did = await free.work(cmd.text, got, before, msg, gw, llm, settings, now)
+        did = await free.work(cmd.text, got, before, msg, gw, llm, settings, now,
+                              where.heard)
         if did is None and got is None:
             return [wishes.NOT_UNDERSTOOD], None
         if did and did.forget_chat:
@@ -503,8 +515,48 @@ async def _wished(cmd: Command, shared: list[papers.Shared], msg: InboundMessage
             if not parts and not question:
                 raise
             log.warning("message %s, the question in it: %s", msg.id, type(exc).__name__)
-            parts.append("I could not answer your question just now. Please ask it again.")
+            parts.append(NOT_ANSWERED)
     return parts, question
+
+
+async def _took_up(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm, settings: Settings,
+                   store: Store, now: datetime) -> str | None:
+    """A group message without the brain's name that asks it to do something with its pages. It
+    works that out, but asks before it changes anything. None if it is nothing like that."""
+    before = recent(store, msg, now)
+    earlier = [t["text"][:TURN_CHARS] for t in before if t["who"] == msg.sender]
+    where = await wishes.situation(msg, earlier, gw, settings, store, now, addressed=False)
+    try:
+        got = await understand(cmd.text, where, llm)
+    except LlmError:
+        return None
+    if not free.takes_up(got, cmd.text, msg, before):
+        return None
+    # It takes a while, so they should see that it works on it. A question has the 👀 already.
+    mark = not audience.is_question(cmd.text)
+    if mark:
+        await gw.seen(msg.id)
+    parts: list[str] = []
+    question = None
+    try:
+        did = await free.work(cmd.text, got, before, msg, gw, llm, settings, now, where.heard,
+                              overheard=True)
+        # Forgetting the chat can't be undone, so that needs the name.
+        if did and did.say is not None and not did.forget_chat:
+            parts, question = await free.carry_out(did, msg, gw, settings, store, now)
+    finally:
+        if mark and not parts and not question:  # it says nothing, or failed
+            await gw.seen(msg.id, remove=True)
+    if not parts and not question:
+        return None
+    if any(a.do in free.READS for a in free.rest(got).actions):
+        try:
+            parts.append(await _answer(cmd, msg, gw, llm, settings, store, now, already="\n".join(
+                filter(None, [*parts, question]))) or "")
+        except Exception as exc:  # noqa: BLE001 - a "yes" may wait, so they must see the question
+            log.warning("message %s, the question in it: %s", msg.id, type(exc).__name__)
+            parts.append(NOT_ANSWERED)
+    return changes.fit(parts, settings.people, question)
 
 
 def _answered_change(cmd: Command | None, msg: InboundMessage, store: Store, now: datetime
@@ -606,7 +658,9 @@ async def _overheard(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
     if question:
         await gw.seen(msg.id)
     try:
-        reply = await _answer(cmd, msg, gw, llm, settings, store, now, overheard=True)
+        reply = (await _took_up(cmd, msg, gw, llm, settings, store, now)
+                 if free.on(settings, msg) else None)
+        reply = reply or await _answer(cmd, msg, gw, llm, settings, store, now, overheard=True)
     except Exception as exc:
         if question:
             raise
@@ -617,7 +671,8 @@ async def _overheard(cmd: Command, msg: InboundMessage, gw: Gateway, llm: Llm,
             await gw.seen(msg.id, remove=True)
         audience.note(store, msg, [], now)
         return None
-    remember(store, msg, reply, now)
+    if not free.on(settings, msg):  # `handle` does it then
+        remember(store, msg, reply, now)
     return reply
 
 

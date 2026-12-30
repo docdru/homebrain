@@ -144,6 +144,10 @@ def note(store: Store, msg: InboundMessage, to: list[str], now: datetime) -> Non
     store.set(_HEARD, json.dumps(turns[-HEARD_TURNS:]))
 
 
+def forget_heard(store: Store) -> None:
+    store.delete(_HEARD)
+
+
 def recent(store: Store, now: datetime) -> list[str]:
     return [f"{h['who']}{' to ' + ', '.join(h['to']) if h['to'] else ''}: {h['text']}"
             for h in _heard(store, now)]

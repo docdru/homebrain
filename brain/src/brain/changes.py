@@ -56,6 +56,8 @@ class Change(BaseModel):
     done: str
     # Not on a page: whether to answer everything in the group.
     answer_all: bool | None = None
+    # Who was asked about it, once somebody was.
+    asker: str = ""
     # When something else from the same message was saved at once. "undo" then takes back both.
     follows: float | None = None
     # The model proposed new entries from the whole message (rework.py).
@@ -133,12 +135,21 @@ def ask(store: Store, msg: InboundMessage, change: Change, question: str, people
         return TOO_LONG
     if follows and (done := _done(store, msg)):
         change = change.model_copy(update={"follows": done.t})
+    change = change.model_copy(update={"asker": msg.sender})
     store.set(ASKED_PREFIX + _chat(msg), change.model_dump_json())
     return question
 
 
 def asked(store: Store, msg: InboundMessage, now: datetime) -> Change | None:
     return _get(store, ASKED_PREFIX + _chat(msg), now, ASKED_MINUTES)
+
+
+def asked_someone_else(store: Store, msg: InboundMessage, now: datetime) -> str | None:
+    """Who else in the group has a question about a change to answer, the last one."""
+    mine = ASKED_PREFIX + _chat(msg)
+    others = [c for key in store.keys(f"{ASKED_PREFIX}group:")
+              if key != mine and (c := _get(store, key, now, ASKED_MINUTES))]
+    return max(others, key=lambda c: c.t).asker or None if others else None
 
 
 def drop(store: Store, msg: InboundMessage) -> None:

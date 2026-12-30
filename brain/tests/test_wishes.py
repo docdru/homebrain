@@ -14,8 +14,8 @@ INBOX, TODOS, REMINDERS = "Notes/Inbox.md", "Todos/Family.md", "Notes/Reminders.
 CONVENTIONS = "Notes/Conventions.md"
 
 
-def wants(*actions: tuple[str, str], about=()) -> str:
-    return json.dumps({"for_me": True, "about": list(about),
+def wants(*actions: tuple[str, str], about=(), for_me=True) -> str:
+    return json.dumps({"for_me": for_me, "about": list(about),
                        "actions": [{"do": d, "words": w} for d, w in actions]})
 
 

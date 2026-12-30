@@ -6,6 +6,8 @@ say, no code or setup details, one line each, no names or other private details.
 day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
 ## 2026-12-30
+- In the group, you can now talk to me as freely as in a private chat: say my name or reply to me, ask for several things at once, or go on from what was said. I do it, show exactly what changed, and ask if it is unclear or a lot would be lost. Only the person who asked can say "yes" or "undo".
+- After "answer all", I also take up requests in the group that don't have my name in them. Then I always ask before I change anything.
 - I can delete a whole page of mine now, such as a set of dates you no longer need. In our private chat, just say so. I ask first, and "undo" brings it back.
 - "undo" of something that started a new page now also takes that page away.
 - When Signal is slow, I no longer say that something did not work when it did.
