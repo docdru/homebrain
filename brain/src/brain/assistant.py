@@ -198,6 +198,8 @@ class Copies:
     notes: list[str] = field(default_factory=list)
     # They have to agree first, because the brief would no longer show some dates.
     ask: bool = False
+    # What code did by itself, for the second call.
+    by_code: list[str] = field(default_factory=list)
 
     async def load(self, page: str) -> str:
         if page not in self.now:
@@ -688,7 +690,8 @@ async def _rename(pages: Sequence[str], copies: Copies, settings: Settings) -> s
 
 async def _merge_dates(pages: Sequence[str], copies: Copies, settings: Settings) -> str:
     """All dates of these pages go to the last one."""
-    paths = list(dict.fromkeys(map(_path, pages)))
+    paths = [_path(p) for p in pages]
+    paths = [*dict.fromkeys(p for p in paths if p != paths[-1]), *paths[-1:]]
     if len(paths) < 2:
         return 'Nothing changed: "pages" needs the pages to empty and, last, the one to fill.'
     if wrong := _no_dates_page(paths, copies, settings):
@@ -717,6 +720,8 @@ async def _merge_dates(pages: Sequence[str], copies: Copies, settings: Settings)
     copies.now.update({**new, to: text})
     copies.notes += notes
     copies.ask = copies.ask or hides
+    copies.by_code.append(f"All dates of {', '.join(sources)} are on {to} now, with the notes "
+                          f"below them. {', '.join(sources)} has none any more.")
     return CHANGED + await _look([to, *sources], copies)
 
 
@@ -731,6 +736,8 @@ async def _join_days(pages: Sequence[str], copies: Copies, settings: Settings, n
     if not joined:
         return f"Nothing changed: {paths[0]} has no two entries for the same day and time."
     copies.now[paths[0]] = text
+    copies.by_code.append(f"On {paths[0]}, entries on the same day and time are one entry now, "
+                          "with every word of them. Days that had only one entry are as they were.")
     if mixed:
         copies.notes.append(f"{', '.join(map(dates.fmt, mixed))}: {rework.KINDS}")
     more = (f"Still apart, because of other times or because only some are on the todo list (☑): "
@@ -798,7 +805,6 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
     objected, trace, forget = "", [], False
     did: set[str] = set()
     named = asked = same = told = False
-    by_code: list[str] = []
     by_hand = False
     for n in range(1, MAX_STEPS + 1):
         left = MAX_STEPS - n
@@ -807,12 +813,14 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
             max_tokens=4000)
         trace.append(" ".join([step.do, *step.pages, *(c.page for c in step.changes), step.words]
                               ).strip())
-        if step.do == "other" and not copies.changed() and wants and left and not told:
+        if (step.do in {"other", "done"} and not copies.changed() and wants and left
+                and not told):
             told = True
             trace.append("sent back")
-            talk.append("Your step: other\nSomebody else read this in the message, and it belongs "
-                        f"on your pages: {'; '.join(wants)}. Do it. Only if that is wrong, say "
-                        "other again.")
+            talk.append(f"Your step: {step.do}\nNothing is changed yet. Somebody else "
+                        "read this in the message, and it belongs on your pages: "
+                        f" {'; '.join(wants)}. Do it. Only if that is wrong or "
+                        f"can't be done, say {step.do} again.")
             continue
         if step.do == "other" and not copies.changed():
             return Outcome(None, forget_chat=forget, trace=trace)
@@ -846,15 +854,7 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
                     await _apply(step.changes, copies, settings))
             if step.do not in {"look", "search"} and not what.startswith(CHANGED):
                 trace.append(what.split("\n")[0])
-            elif step.do == "merge_dates":
-                *old, to = map(_path, step.pages)
-                by_code.append(f"All dates of {', '.join(old)} are on {to} now, with the notes "
-                               f"below them. {', '.join(old)} has none any more.")
-            elif step.do == "join_days":
-                by_code.append(f"On {_path(step.pages[0])}, entries on the same day and time are "
-                               "one entry now, with every word of them. Days that had only one "
-                               "entry are as they were.")
-            elif step.do not in {"look", "search"} and mine not in did:
+            elif step.do in {"change", "rename"} and mine not in did:
                 by_hand = True
             did.add(mine)
             talk.append(f"Your step: {mine}\n{what}")
@@ -890,7 +890,7 @@ async def work(request: str, sender: str, wiki: Wiki, llm: Llm, settings: Settin
         verdict = Verdict(fits=True)
         if not only_adds(pages):
             try:
-                verdict = await check(request, pages, llm, by_code, by_hand)
+                verdict = await check(request, pages, llm, copies.by_code, by_hand)
             except LlmError:
                 log.warning("the check of a change gave no usable answer")
                 verdict = Verdict(fits=False, wrong="I could not check it.")

@@ -503,13 +503,22 @@ async def test_joining_different_kinds_is_said(fake, llm, settings):
     assert "Sat 17 Apr 2027: Where the old ones were of different kinds" in out.change.done
 
 
-async def test_what_the_quick_step_found_is_not_left_undone(fake, work):
+@pytest.mark.parametrize("first", [step("other"), step("done", say="Fine."), step("done")])
+async def test_what_the_quick_step_found_is_not_left_undone(fake, work, first):
     add = edit(TODOS, ("add", -1, "- [ ] eggs"))
-    out = await work("eggs on the list", step("other"), add, DONE, wants=['todo "eggs"'])
+    out = await work("eggs on the list", first, add, DONE, wants=['todo "eggs"'])
     assert 'belongs on your pages: todo "eggs"' in fake.llm_calls[1]["messages"][1]["content"]
     assert "- [ ] eggs" in out.change.pages[0].after
     out = await work("eggs on the list", step("other"), step("other"), wants=['todo "eggs"'])
     assert out.say is None and out.change is None
+
+
+async def test_a_page_named_twice_is_filled_and_not_emptied(fake, work):
+    out = await work("x", step("merge_dates", pages=[SCHOOL, CAMP, SCHOOL]), DONE, FITS)
+    asked = fake.llm_calls[-1]["messages"][1]["content"]
+    assert f"All dates of {CAMP} are on {SCHOOL} now" in asked
+    after = {p.page: p.after for p in out.change.pages}
+    assert "Zirkus" in after[SCHOOL] and "Ski camp" in after[SCHOOL] and "2027-0" not in after[CAMP]
 
 
 async def test_lines_changed_by_hand_are_checked_line_by_line(fake, work):
