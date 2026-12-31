@@ -42,3 +42,22 @@ async def test_check_model_shows_why_the_gateway_refused(settings, capsys):
     assert await check_model(settings, gw) == 1
     assert "HTTP 401" in capsys.readouterr().out
     await gw.close()
+
+
+async def test_requests_show_the_token(tmp_path, monkeypatch):
+    seen = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("Authorization"))
+        return httpx.Response(200, json={"messages": []})
+
+    token = tmp_path / "token"
+    monkeypatch.setenv("HOMEBRAIN_TOKEN", str(token))
+    gw = Gateway("http://gateway", transport=httpx.MockTransport(answer))
+    await gw.inbox(0)
+    token.write_text("one\n")
+    await gw.inbox(0)
+    token.write_text("two")
+    await gw.inbox(0)
+    await gw.close()
+    assert seen == [None, "Bearer one", "Bearer two"]

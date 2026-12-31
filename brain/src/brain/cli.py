@@ -56,12 +56,29 @@ async def _run(settings: Settings) -> None:
         await gw.close()
 
 
+async def _token_works(settings: Settings) -> bool:
+    gw = Gateway(settings.gateway_url)
+    try:
+        await gw.capabilities()
+        return True
+    except httpx.HTTPError:
+        return False
+    finally:
+        await gw.close()
+
+
 def check_isolation(settings: Settings) -> int:
-    """The brain must reach the gateway and nothing else."""
+    """The brain must reach the gateway and nothing else, and nobody else may use the gateway."""
     ok = True
     try:
         httpx.get(f"{settings.gateway_url}/healthz", timeout=5).raise_for_status()
         print("ok    gateway reachable")
+        open_to_all = httpx.get(f"{settings.gateway_url}/v1/capabilities", timeout=5
+                                ).status_code != 401
+        for good, text in ((asyncio.run(_token_works(settings)), "the gateway accepts the brain"),
+                           (not open_to_all, "the gateway refuses callers without the token")):
+            print(f"{'ok   ' if good else 'FAIL '} {text}")
+            ok = ok and good
     except httpx.HTTPError as exc:
         print(f"FAIL  gateway not reachable: {exc}")
         ok = False

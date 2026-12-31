@@ -5,6 +5,9 @@ read-only sharing (group members can write), so this is what makes calendar acce
 by construction.
 """
 
+import asyncio
+import logging
+import time
 from datetime import UTC, date, datetime, timedelta
 from xml.etree import ElementTree
 
@@ -15,13 +18,24 @@ from homebrain_contracts import Event
 
 from ..config import AccessConfig, CalendarConfig, Secrets
 from ..http import authelia_headers, basic, client
+from .repeats import RepeatRefused, check_family
+
+log = logging.getLogger(__name__)
 
 NS = {"d": "DAV:", "c": "urn:ietf:params:xml:ns:caldav"}
+
+MAX_EVENTS = 2000
+# For one calendar. A question to the brain waits for it.
+EXPAND_SECONDS = 20
 
 READ_METHODS = frozenset({"PROPFIND", "REPORT", "GET"})
 
 
 class WriteRefused(Exception):
+    pass
+
+
+class CalendarTooLarge(Exception):
     pass
 
 
@@ -65,9 +79,20 @@ def parse_multistatus(xml_text: str) -> list[str]:
 
 def expand(cal: CalendarConfig, ics_items: list[str], start: datetime,
            end: datetime) -> list[Event]:
+    """What is on between the two. An entry that repeats too often counts only on its first date."""
     events: list[Event] = []
+    refused = 0
+    give_up = time.monotonic() + EXPAND_SECONDS
     for item in ics_items:
+        if time.monotonic() > give_up:
+            raise CalendarTooLarge("the repeating entries take too long to work out")
         parsed = icalendar.Calendar.from_ical(item)
+        for entry in parsed.walk("VEVENT"):
+            try:
+                check_family(entry, end.date())
+            except RepeatRefused:
+                del entry["RRULE"]
+                refused += 1
         for comp in recurring_ical_events.of(parsed).between(start, end):
             if comp.name != "VEVENT":
                 continue
@@ -89,6 +114,11 @@ def expand(cal: CalendarConfig, ics_items: list[str], start: datetime,
                 description=(None if "description" in cal.hide_fields
                              else _opt(comp.get("DESCRIPTION"))),
             ))
+            if len(events) > MAX_EVENTS:
+                raise CalendarTooLarge("too many entries for these days")
+    if refused:
+        log.warning("calendar %s: %d entries repeat too often; only their first date counts",
+                    cal.id, refused)
     return events
 
 
@@ -126,7 +156,8 @@ class CalendarConnector:
             if resp.status_code != 207:
                 raise httpx.HTTPStatusError(f"calendar {cal_id}: HTTP {resp.status_code}",
                                             request=resp.request, response=resp)
-            out.extend(expand(cal, parse_multistatus(resp.text), start, end))
+            out.extend(await asyncio.to_thread(
+                lambda c=cal, text=resp.text: expand(c, parse_multistatus(text), start, end)))
         out.sort(key=_sort_key)
         return out
 

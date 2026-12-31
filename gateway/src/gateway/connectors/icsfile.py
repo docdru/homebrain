@@ -10,6 +10,8 @@ import icalendar
 import recurring_ical_events
 from homebrain_contracts import SharedDate, SharedDates
 
+from .repeats import check_shared
+
 MAX_BYTES = 512 * 1024
 MAX_ENTRIES = 2000
 MAX_SERIES = 100
@@ -17,9 +19,6 @@ MAX_DATES = 500
 MAX_ALARMS = 3
 # Repeating dates are written out this far ahead: a yearly file shared months early still fits.
 AHEAD = timedelta(days=550)
-# Rules that could expand to millions of dates.
-TOO_FREQUENT = {"SECONDLY", "MINUTELY", "HOURLY"}
-TOO_FINE = ("BYSECOND", "BYMINUTE", "BYHOUR")
 
 DATE_FIELDS = {"DTSTART", "DTEND", "DURATION", "RRULE", "RDATE", "EXDATE", "RECURRENCE-ID"}
 
@@ -41,14 +40,6 @@ def _day(when: date | datetime) -> date:
 
 def _text(value: object, limit: int = 200) -> str:
     return " ".join(str(value).split())[:limit] if value is not None else ""
-
-
-def _check_rules(comp: icalendar.Event) -> None:
-    rules = comp.get("RRULE")
-    for rule in rules if isinstance(rules, list) else [rules] if rules else []:
-        freq = {str(f).upper() for f in rule.get("FREQ", [])}
-        if freq & TOO_FREQUENT or any(rule.get(key) for key in TOO_FINE):
-            raise ValueError("repeats too often")
 
 
 def _alarms(comp: icalendar.Event, start: date | datetime, end: date | datetime | None,
@@ -88,7 +79,7 @@ def _expand(entries: list[icalendar.Event], start: date, end: date
     for comp in entries:
         if any(str(name).upper() in DATE_FIELDS for name, _ in comp.errors):
             raise ValueError("unreadable field")
-        _check_rules(comp)
+        check_shared(comp)
     one = icalendar.Calendar()
     for comp in entries:
         one.add_component(comp)

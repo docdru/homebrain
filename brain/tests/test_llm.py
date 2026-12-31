@@ -65,3 +65,12 @@ async def test_the_retry_after_invalid_json_is_worded_differently(gw, fake):
     with pytest.raises(LlmError) as caught:
         await Llm(gw, "m").structured("sys", "hi", Which)
     assert caught.value.raw == '{"numbers": [7, 7, ' and "7, 7" not in str(caught.value)
+
+
+async def test_a_used_up_day_is_named():
+    gw = Gateway("http://gateway", transport=httpx.MockTransport(
+        lambda _: httpx.Response(429, headers={"Retry-After": "40000"})))
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        await Llm(gw, "m").text("sys", "hi")
+    assert "for today" in failure_reply(caught.value)
+    await gw.close()

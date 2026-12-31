@@ -42,6 +42,17 @@ jobs:
         run: docker compose -f compose.yaml -f compose.build.yaml -f compose.ci.yaml up -d --build --wait gateway brain
       - name: the brain reaches the gateway and nothing else
         run: docker compose -f compose.yaml -f compose.build.yaml -f compose.ci.yaml exec -T brain brain check-isolation
+      - name: the gateway listens on the brain's network only
+        run: |
+          docker run --rm --network homebrain_egress_net homebrain-brain python -c '
+          import socket
+          address = socket.gethostbyname("gateway")
+          try:
+              socket.create_connection((address, 8000), timeout=3)
+          except OSError:
+              print("not reachable from the other network")
+          else:
+              raise SystemExit("reachable from the other network")'
       - name: the brain's network has no address on the host
         # Read from the host's bridge: "docker network inspect" can list a gateway that isn't there.
         run: |

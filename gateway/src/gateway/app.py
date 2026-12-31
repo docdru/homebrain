@@ -1,16 +1,20 @@
 """The gateway's HTTP API. Only the routes below exist; everything else is a 404."""
 
 import asyncio
+import hmac
+import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import httpx
-from fastapi import Body, FastAPI, HTTPException, Query, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from homebrain_contracts import (
     Birthdays,
     Capabilities,
@@ -51,10 +55,12 @@ from .connectors.wiki import (
     WikiError,
     WikiLoginError,
 )
+from .limits import DailyCount
 
 log = logging.getLogger(__name__)
 
 MAX_RANGE = timedelta(days=62)
+MAX_LLM_BYTES = 10 * 1024 * 1024
 LLM_FIELDS = {"model", "messages", "temperature", "max_tokens", "response_format", "top_p",
               "seed", "stop", "reasoning_effort"}
 REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high"}
@@ -66,9 +72,26 @@ def _rate_limit(resp: httpx.Response) -> dict[str, str]:
             if re.fullmatch(r"[0-9]{1,6}", value := resp.headers.get(name, ""))}
 
 
-def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
+async def _body(request: Request, limit: int) -> bytes | None:
+    """None if it is longer than the limit, without reading on."""
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > limit:
+            return None
+    return bytes(data)
+
+
+def _until_midnight() -> int:
+    now = datetime.now()
+    return int((datetime.combine(now.date() + timedelta(days=1), time.min) - now
+                ).total_seconds()) + 1
+
+
+def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path, token: str,
                transport: httpx.AsyncBaseTransport | None = None,
                listen_signal: bool = True) -> FastAPI:
+    """`token`: what every caller has to show, on every route but /healthz."""
     audit = AuditLog(data_dir / "audit" / "audit.jsonl")
     calendars = CalendarConnector(config, secrets, transport)
     contacts = ContactsConnector(config, secrets, transport)
@@ -101,6 +124,22 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
     app = FastAPI(title="Home Brain gateway", lifespan=lifespan, docs_url=None, redoc_url=None,
                   openapi_url=None)
     app.state.signal = signal
+    llm_calls = DailyCount(data_dir / "llm" / "calls.json")
+    expected = f"Bearer {token}".encode()
+    refused_at = float("-inf")
+
+    @app.middleware("http")
+    async def only_the_brain(request: Request,
+                             call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        nonlocal refused_at
+        shown = request.headers.get("Authorization", "").encode()
+        if request.url.path == "/healthz" or hmac.compare_digest(shown, expected):
+            return await call_next(request)
+        if monotonic() - refused_at > 60:  # so that nobody can fill the log
+            refused_at = monotonic()
+            audit.record("access", False, reason="no valid token")
+            log.warning("refused a caller without a valid token")
+        return JSONResponse({"detail": "no valid token"}, status_code=401)
 
     def deny(action: str, status: int, reason: str, **detail: object) -> HTTPException:
         audit.record(action, False, reason=reason, **detail)
@@ -169,7 +208,8 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
 
     @app.get("/v1/birthdays")
     async def birthdays(to: str | None = Query(default=None, max_length=80)) -> Birthdays:
-        """What may be told to the family group, or with `to` (a sender_id) to that person."""
+        """What may be told to the family group, or with `to` (a sender_id) to that person. That a
+        private answer stays private is up to the brain (SECURITY.md)."""
         action = "contacts.birthdays"
         if not config.contacts:
             raise deny(action, 404, "no contacts configured")
@@ -525,18 +565,35 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path,
     # --- model --------------------------------------------------------------------------
 
     @app.post("/v1/llm/chat/completions")
-    async def llm(response: Response,
-                  body: dict[str, Any] = Body(...)) -> dict[str, Any]:  # noqa: B008
+    async def llm(request: Request, response: Response) -> dict[str, Any]:
         action = "llm.chat"
         if config.llm is None:
             raise deny(action, 404, "no model configured")
+        raw = await _body(request, MAX_LLM_BYTES)
+        if raw is None:
+            raise deny(action, 413, "the question is too large")
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            raise deny(action, 422, "not a JSON object")
         model = body.get("model")
         if model not in config.llm.models:
             raise deny(action, 403, "model not allowed", model=str(model)[:80])
         payload = {k: v for k, v in body.items() if k in LLM_FIELDS}
         if payload.get("reasoning_effort", "none") not in REASONING_EFFORTS:
             raise deny(action, 400, "reasoning_effort not allowed")
+        asked = payload.get("max_tokens", config.llm.max_tokens)
+        if type(asked) is not int or asked < 1:
+            raise deny(action, 400, "max_tokens not allowed")
+        payload["max_tokens"] = min(asked, config.llm.max_tokens)
         payload["stream"] = False
+        if llm_calls.today() >= config.llm.max_calls_per_day:
+            refused = deny(action, 429, "daily limit of model calls reached")
+            refused.headers = {"Retry-After": str(_until_midnight())}
+            raise refused
+        llm_calls.add()
         try:
             async with httpx.AsyncClient(timeout=config.llm.timeout_seconds,
                                          transport=transport) as http:

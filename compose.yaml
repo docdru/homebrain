@@ -19,13 +19,25 @@ services:
     environment:
       TZ: ${BRAIN_TZ:-UTC}
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      # Listen on the brain's network only. The name exists only there.
+      HOMEBRAIN_BIND: gateway-for-brain
     volumes:
       - ./config/access.yaml:/config/access.yaml:ro
       - ./secrets:/run/secrets:ro
       # Here and below: a folder instead of the volume, if .env sets one (docs/setup-server.md,
       # parts 4 and 5).
       - ${GATEWAY_DATA:-gateway_data}:/data
-    networks: [brain_net, egress_net]
+      # The gateway makes a token here, and answers only who shows it.
+      - brain_token:/run/homebrain
+    networks:
+      brain_net: {aliases: [gateway-for-brain]}
+      signal_net: {}
+      egress_net: {}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://gateway-for-brain:8000/healthz', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
     extra_hosts: ["host.docker.internal:host-gateway"]
 
   brain:
@@ -54,6 +66,7 @@ services:
       SHARED_DUE: ${SHARED_DUE:-all}
     volumes:
       - ${BRAIN_DATA:-brain_data}:/data
+      - brain_token:/run/homebrain:ro
     networks: [brain_net]
     depends_on:
       gateway: {condition: service_healthy}
@@ -64,9 +77,13 @@ services:
     restart: unless-stopped
     environment:
       MODE: json-rpc
+      # Not needed, and kept on the disk otherwise. The gateway deletes received files.
+      JSON_RPC_IGNORE_STORIES: "true"
+      JSON_RPC_IGNORE_AVATARS: "true"
+      JSON_RPC_IGNORE_STICKERS: "true"
     volumes:
       - ${SIGNAL_DATA:-signal_data}:/home/.local/share/signal-cli
-    networks: [egress_net]
+    networks: [signal_net]
 
 networks:
   # No route out: the brain can reach the gateway and nothing else.
@@ -76,9 +93,15 @@ networks:
     # too. Needs Docker 28 or newer.
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
+  # Signal and the gateway only. The bridge has a fixed name for a firewall rule
+  # (docs/setup-server.md, part 4).
+  signal_net:
+    driver_opts:
+      com.docker.network.bridge.name: hb-signal
   egress_net: {}
 
 volumes:
   gateway_data:
   brain_data:
   signal_data:
+  brain_token:

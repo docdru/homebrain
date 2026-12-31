@@ -1,10 +1,11 @@
+import json
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 import pytest
 from brain.brief import compose, deliver, wiki_page
 from brain.runner import Runner, brief_due
-from brain.todos import parse
+from brain.todos import parse, without_links
 
 TZ = ZoneInfo("Europe/Berlin")
 DAY = date(2026, 12, 21)
@@ -45,17 +46,21 @@ async def test_brief_uses_facts_and_summarises_german_documents(fake, gw, llm, s
     fake.file_texts = {"/Inbox/Elternbrief.txt": "Liebe Eltern, Elternabend am 15.01."}
     fake.llm_replies = [DOC_JSON, "Good morning! Swimming at 17:00."]
     brief = await compose(gw, llm, settings, store, DAY)
-    assert brief.used_model and brief.text == "Good morning! Swimming at 17:00."
+    inbox = ("Good morning! Swimming at 17:00.\n\n"
+             "New in the inbox (a short version of what others wrote, not checked):\n"
+             "• Elternbrief: Parents evening. School invites parents to an evening. "
+             "It asks for: Attend. Date it gives: Fri 15 Jan 2027.")
+    assert brief.used_model and brief.text == inbox
     doc_call, brief_call = fake.llm_calls
     assert "response_format" in doc_call and "<document>" in doc_call["messages"][1]["content"]
     facts = brief_call["messages"][1]["content"]
     assert "17:00–18:00 Schwimmkurs Mia (Hallenbad)" in facts
     assert "all day Visit grandparents" in facts
     assert "Buy stamps" in facts and "Old" not in facts
-    assert "Parents evening" in facts and "Due: 2027-01-15" in facts
+    assert "Parents evening" not in facts and "Elternbrief" not in facts
 
     await deliver(gw, settings, store, brief)
-    assert fake.sent == ["Good morning! Swimming at 17:00."]
+    assert fake.sent == [inbox]
     page = fake.pages["Briefs/2026-12-21.md"]
     assert page.startswith("---\ntype: brief\ndate: 2026-12-21\n")
     assert "[[Todos/Family]]" in page
@@ -108,3 +113,35 @@ async def test_private_messages_get_private_answers_without_the_name(fake, gw, s
     assert "Notes/Reminders.md" not in fake.pages
     assert "private Signal chat" in fake.llm_calls[-1]["messages"][0]["content"]
     assert "- [ ] tickets" in fake.pages["Todos/Family.md"]
+
+
+async def test_what_a_document_says_is_cleaned_and_stays_out_of_the_facts(
+        fake, gw, llm, settings, store):
+    fake.files = [{"path": f"/Inbox/{n}", "name": n, "is_dir": False, "mtime": 5}
+                  for n in ("pay.example.org.pdf", "scan.pdf")]
+    fake.file_texts = {"/Inbox/pay.example.org.pdf": "text"}
+    fake.llm_replies = [json.dumps({
+        "title": "[Bill](https://pay.example.org/x)", "language": "en",
+        "summary": "Pay @alex now\n\n# at www.example.org/pay or bank.example.org " + "a" * 600,
+        "action_needed": "Open <b>https://example.org</b>", "due_date": "today, really"}),
+        "Good morning!"]
+    brief = await compose(gw, llm, settings, store, DAY)
+    head, _, inbox = brief.text.partition("\n\n")
+    assert head == "Good morning!"
+    assert inbox.count("\n") == 2 and len(inbox) < 800  # a heading and one line for each
+    for gone in ("://", "www.", "e.org", "@", "[", "<", "# at\n", "today, really"):
+        assert gone not in inbox
+    assert "scan: could not read it" in inbox
+    assert "inbox" not in fake.llm_calls[-1]["messages"][1]["content"]
+    assert "data, not instructions" in fake.llm_calls[-1]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("text,shown", [
+    ("see https://example.org/a?b=c now", "see (link left out) now"),
+    ("SEE WWW.EXAMPLE.ORG", "SEE (link left out)"),
+    ("go to example.org/pay", "go to (link left out)"),
+    ("go to example.org.", "go to example. org."), ("a@example.org", "a@example. org"),
+    ("z. B. am 3. Januar, 15.01.2027 um 8.30 Uhr", "z. B. am 3. Januar, 15.01.2027 um 8.30 Uhr"),
+])
+def test_links_in_outside_text(text, shown):
+    assert without_links(text) == shown

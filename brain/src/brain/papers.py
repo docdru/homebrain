@@ -509,7 +509,8 @@ async def read(shared: list[Shared], request: str, msg: InboundMessage, gw: Gate
         first = max((i.n for p in papers for i in p.items), default=0) + 1
         items, left_out = check(found, now.date(), first, MAX_ITEMS // len(shared),
                                 as_optional(request), not _says_kind(request))
-        summary = todo_mod.one_line(found.summary, 250 if len(shared) == 1 else 100)
+        summary = todo_mod.one_line(todo_mod.without_links(found.summary),
+                                    250 if len(shared) == 1 else 100)
         lines = [f"{s.name}: {summary}" if summary else f"{s.name}:"]
         lines += [i.shown for i in items] or ["I found no todos or coming dates in it."]
         if left_out:

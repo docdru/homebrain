@@ -7,7 +7,7 @@ from gateway.app import create_app
 from gateway.config import AccessConfig, Secrets
 from gateway.connectors import weblink
 from gateway.connectors.weblink import LinkReader, LinkRefused, find_links, own_hosts, page_text
-from gw_helpers import GROUP_ID, GROUP_INTERNAL
+from gw_helpers import GROUP_ID, GROUP_INTERNAL, HEADERS, TOKEN
 
 LETTER = "Dear parents, please return the form by 15 January."
 PUBLIC = "93.184.215.14"
@@ -71,9 +71,9 @@ def config(**signal) -> AccessConfig:
 @pytest.fixture
 def make(web, tmp_path):
     def _make(**signal) -> TestClient:
-        app = create_app(config(**signal), Secrets(tmp_path), tmp_path / "data",
+        app = create_app(config(**signal), Secrets(tmp_path), tmp_path / "data", TOKEN,
                          httpx.MockTransport(web.handler), listen_signal=False)
-        client = TestClient(app)
+        client = TestClient(app, headers=HEADERS)
         client.signal = app.state.signal
         return client
     return _make
