@@ -8,7 +8,7 @@ from gateway.config import AccessConfig, ConfigError, Secrets, check_secrets
 from gateway.connectors.contacts import parse_birthday
 from gateway.connectors.signal import SignalConnector
 from gw_fakes import Upstreams, vcard
-from gw_helpers import GROUP_ID
+from gw_helpers import GROUP_ID, HEADERS, TOKEN
 
 ALEX_UUID = "00000000-0000-4000-8000-000000000001"
 ALEX, ALEX_NUMBER, SAM = (SignalConnector.sender_id(k) for k in (
@@ -36,9 +36,9 @@ def upstreams() -> Upstreams:
 
 @pytest.fixture
 def api(tmp_path, secrets_dir, upstreams):
-    app = create_app(make_config(), Secrets(secrets_dir), tmp_path / "data",
+    app = create_app(make_config(), Secrets(secrets_dir), tmp_path / "data", TOKEN,
                      transport=httpx.MockTransport(upstreams.handler), listen_signal=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=HEADERS) as client:
         yield client
 
 
@@ -101,17 +101,17 @@ def test_capabilities_name_the_private_reader_once_by_uuid(api):
 
 
 def test_no_contacts_configured(tmp_path, secrets_dir):
-    app = create_app(make_config(contacts=[]), Secrets(secrets_dir), tmp_path / "data",
+    app = create_app(make_config(contacts=[]), Secrets(secrets_dir), tmp_path / "data", TOKEN,
                      listen_signal=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=HEADERS) as client:
         assert client.get("/v1/birthdays").status_code == 404
 
 
 def test_a_server_error_is_reported_without_details(tmp_path, secrets_dir):
-    app = create_app(make_config(), Secrets(secrets_dir), tmp_path / "data",
+    app = create_app(make_config(), Secrets(secrets_dir), tmp_path / "data", TOKEN,
                      transport=httpx.MockTransport(lambda r: httpx.Response(401)),
                      listen_signal=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=HEADERS) as client:
         resp = client.get("/v1/birthdays")
     assert resp.status_code == 502
     assert resp.json()["detail"] == "contacts.birthdays: upstream error"

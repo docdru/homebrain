@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 from gateway.app import create_app
 from gateway.config import AccessConfig, ConfigError, Secrets, check_secrets
 from gateway.connectors.shopping import ShoppingConnector, ShoppingError
+from gw_helpers import HEADERS
+from gw_helpers import TOKEN as BRAIN_TOKEN
 
 TOKEN = "shop-token-for-tests-only"  # noqa: S105 - invented
 URL = "https://shop.example.org/api/mcp"
@@ -57,9 +59,9 @@ def secrets(secrets_dir) -> Secrets:
 
 @pytest.fixture
 def api(tmp_path, secrets, shop_app):
-    app = create_app(make_config(), secrets, tmp_path / "data",
+    app = create_app(make_config(), secrets, tmp_path / "data", BRAIN_TOKEN,
                      transport=httpx.MockTransport(shop_app), listen_signal=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=HEADERS) as client:
         yield client
 
 
@@ -125,8 +127,8 @@ def test_failures_say_why_in_the_log_only(api, shop_app, caplog, answer, detail,
 
 
 def test_not_configured(tmp_path, secrets):
-    app = create_app(AccessConfig(), secrets, tmp_path / "data", listen_signal=False)
-    with TestClient(app) as client:
+    app = create_app(AccessConfig(), secrets, tmp_path / "data", BRAIN_TOKEN, listen_signal=False)
+    with TestClient(app, headers=HEADERS) as client:
         assert client.get("/v1/shopping/list").status_code == 404
         assert client.get("/v1/capabilities").json()["shopping"] is False
 

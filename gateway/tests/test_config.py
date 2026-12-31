@@ -9,6 +9,7 @@ from gateway.config import (
     check_secrets,
     is_safe_relative_path,
     load_config,
+    warnings,
 )
 
 
@@ -180,3 +181,27 @@ def test_llm_key_is_optional(tmp_path):
     (tmp_path / "llm").write_text("s3cr3t\n")
     check_secrets(AccessConfig(llm=LlmConfig(url="https://llm.example.org/v1", models=["m"],
                                              credential="llm")), Secrets(tmp_path))
+
+
+@pytest.mark.parametrize("url,allow,ok", [
+    ("https://dav.example.org/", False, True), ("http://dav.example.org/", False, False),
+    ("http://dav:8000/", True, True), ("dav.example.org", True, False)])
+def test_passwords_travel_encrypted(secrets_dir, url, allow, ok):
+    server = {"url": url, "allow_http": allow, "credential": "rustical"}
+    for raw in ({"calendars": [server | {"id": "a"}]}, {"files": server | {"library": "x"}},
+                {"contacts": [server | {"id": "a", "visible_to": "family"}]}):
+        cfg = AccessConfig.model_validate(raw)
+        if ok:
+            check_secrets(cfg, Secrets(secrets_dir))
+        else:
+            with pytest.raises(ConfigError, match="https://"):
+                check_secrets(cfg, Secrets(secrets_dir))
+
+
+def test_phone_numbers_as_senders_get_a_warning():
+    uuid = "00000000-0000-4000-8000-000000000001"
+    signal = {"number": "+10000000000", "group_id": "A" * 43 + "="}
+    both = AccessConfig(signal=signal | {"senders": {"+10000000001": "Alex", uuid: "Alex"}})
+    [warning] = warnings(both)
+    assert "1 of the entries" in warning and "+1" not in warning and "Alex" not in warning
+    assert warnings(AccessConfig(signal=signal | {"senders": {uuid: "Alex"}})) == []

@@ -69,8 +69,8 @@ Why OrbStack: it uses the least memory and CPU of the three on Apple silicon, st
 | Service | What it does | Networks | Holds secrets |
 |---|---|---|---|
 | `brain` | Scheduler, morning brief, chat commands, its state in SQLite | `brain_net` only (`internal: true`) | none |
-| `gateway` | The only door. Typed API, access rules, credentials, audit log, LLM proxy | `brain_net` + `egress_net` | all |
-| `signal` | `bbernhard/signal-cli-rest-api` in `json-rpc` mode with the brain's number | `egress_net` | Signal keys (own volume) |
+| `gateway` | The only door. Typed API, access rules, credentials, audit log, LLM proxy. Listens on `brain_net` only | `brain_net` + `signal_net` + `egress_net` | all |
+| `signal` | `bbernhard/signal-cli-rest-api` in `json-rpc` mode with the brain's number | `signal_net`, with the gateway alone | Signal keys (own volume) |
 | `ollama` | Model server. Native on the Mac; a Compose service on the later box | host (Mac) or `egress_net` (box) | none |
 
 ### Gateway API (MVP)
@@ -100,7 +100,7 @@ Write, each limited to brain-owned targets:
 
 Model: `POST /v1/llm/chat/completions`, a pass-through to an OpenAI-compatible API (Ollama, or a hosted provider) with a model allowlist. The gateway adds the provider's API key; the brain never sees it.
 
-Housekeeping: `GET /v1/capabilities` and `GET /healthz`.
+Housekeeping: `GET /v1/capabilities` and `GET /healthz`. Every route but the last needs the token that the gateway makes at its first start and shares with the brain.
 
 ### Access rules
 
@@ -120,7 +120,7 @@ GitQuire stores each wiki in a git repository on Forgejo and pulls about every 3
 
 Principle: **code gathers the facts, the model only writes and interprets.**
 
-- **Morning brief**: code fetches today's and tomorrow's events, open todos from the wiki, and new documents in the shared Seafile inbox folder. Each new document is summarised in English by a separate model call that gets no tools and must return a fixed JSON shape (quarantined reading). The model then writes the brief from the facts. If the model fails, a plain facts-only brief is sent instead. The brief goes to the group and is saved as `Briefs/YYYY-MM-DD.md` in the wiki.
+- **Morning brief**: code fetches today's and tomorrow's events, open todos from the wiki, and new documents in the shared Seafile inbox folder. Each new document is summarised in English by a separate model call that gets no tools and must return a fixed JSON shape (quarantined reading). The model then writes the brief from the other facts, and code puts the summaries below it, marked as not checked. If the model fails, a plain facts-only brief is sent instead. The brief goes to the group and is saved as `Briefs/YYYY-MM-DD.md` in the wiki.
 - **Chat**: short commands, parsed by code, in the family group, in English or German: `note: …` / `notiz: …`, `todo: …` / `aufgabe: …`, `todos`, `remind: …` / `erinnere uns: …`, `reminders`, `cancel reminder N`, `brief`, `help`.
 - **Reminders**: action items in the brain's wiki (`- [ ] order the gift (Alex) due: 2026-12-26 at: 09:00` on `Notes/Reminders.md`), which GitQuire lists by due date and the family can edit or tick off. Every minute the brain posts open items on that page that are due, once each, with catch-up after sleep. For `remind: …`, the model only reads the title, date and time out of that one message; code checks them (not in the past, at most a year ahead) and writes the line, and the reply states the date so a misreading is caught at once. A message addressed to the brain by name gets an answer written from a facts block (next 7 days, open todos). Reminders, notes and todos can also be asked for in free wording, see the next point.
 - **Free wording**: a message said to the brain that is no short command goes through one small model call (`understand.py`). It sees the message, facts from code (is a list waiting, was something shared) and what family members wrote just before, but no documents, titles, wiki lines or earlier answers. It picks up to three things from a closed list. Code (`wishes.py`) then checks and does them: text is saved only if it is in the message exactly like that, new notes, todos and reminders at once, everything that changes or removes something and every fact only after a yes from the same person in the same chat. What the yes does is worked out before the question, without the model. `undo` takes back what one message did, for 30 minutes, if nobody has edited the page since. When something that is already there is meant (an entry, a set, a document, or lines of a list the brain showed), a second narrow call sees the titles and returns only numbers, fixed choices and new values. Code changes only those lines (`entries.py`, `listreplies.py`). Ticking off, important or optional, and a reminder on a date are done at once if the words clearly name one entry and no other; code checks that. An open deadline that is made important goes on the todo list. If the model gives no usable answer, the brain says so and guesses nothing. Group messages that are not said to the brain never get this step, so they change nothing.

@@ -5,6 +5,10 @@ questions from them, so write them as the brain speaking to the family: what the
 say, no code or setup details, one line each, no names or other private details. The date is the
 day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
+## 2026-12-31
+- New documents in the inbox now have a part of their own at the end of the morning brief, in short and without links. I mark them as not checked, because others wrote them.
+- I keep files you share in Signal for a day. To ask about one later, please share it again.
+
 ## 2026-12-30
 - In the group, you can now talk to me as freely as in a private chat: say my name or reply to me, ask for several things at once, or go on from what was said. I do it, show exactly what changed, and ask if it is unclear or a lot would be lost. Only the person who asked can say "yes" or "undo".
 - After "answer all", I also take up requests in the group that don't have my name in them. Then I always ask before I change anything.

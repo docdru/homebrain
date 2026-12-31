@@ -34,6 +34,8 @@ class CalendarConfig(Strict):
     # Secret file holding "user:app-token" for the DAV server.
     credential: str
     hide_fields: list[Literal["description", "location"]] = []
+    # Only for a server on the same Docker network: the password then travels unencrypted.
+    allow_http: bool = False
     behind_authelia: bool = False
 
 
@@ -47,6 +49,8 @@ class ContactsConfig(Strict):
     # "family": may appear in the group, the brief and its wiki page. A list of names (as in
     # signal.senders): only in those people's private chats with the brain.
     visible_to: Literal["family"] | list[str]
+    # Only for a server on the same Docker network: the password then travels unencrypted.
+    allow_http: bool = False
     behind_authelia: bool = False
 
 
@@ -107,6 +111,8 @@ class FilesConfig(Strict):
     # The brain's own library (repo id).
     library: str
     writable_dirs: list[str] = ["/Brain/"]
+    # Only for a server on the same Docker network: the password then travels unencrypted.
+    allow_http: bool = False
     behind_authelia: bool = False
 
     @field_validator("writable_dirs")
@@ -215,6 +221,10 @@ class LlmConfig(Strict):
     credential: str | None = None
     # Thinking models on a laptop can take minutes for one answer.
     timeout_seconds: float = 900
+    # Limits on what a mistake can cost. A call over the first is refused until midnight; one that
+    # asks for a longer answer than the second gets that much.
+    max_calls_per_day: int = Field(default=3000, ge=1)
+    max_tokens: int = Field(default=32768, ge=1)
 
     @property
     def chat_url(self) -> str:
@@ -334,6 +344,14 @@ def load_config(path: Path) -> AccessConfig:
         raise ConfigError(str(exc)) from exc
 
 
+def warnings(config: AccessConfig) -> list[str]:
+    """What works but is better changed. Goes to the log, so without names and numbers."""
+    numbers = sum(key.startswith("+") for key in config.signal.senders) if config.signal else 0
+    return [f"signal.senders: {numbers} of the entries are phone numbers. A number can get a new "
+            "owner, a Signal account id (UUID) can't. Please list only UUIDs "
+            "(docs/setup-signal.md)"] if numbers else []
+
+
 def private_values(config: AccessConfig) -> list[str]:
     """What must not show up in a log: every address, and the Signal number, group and senders."""
     def addresses(value: object) -> Iterator[str]:
@@ -350,6 +368,14 @@ def private_values(config: AccessConfig) -> list[str]:
     if config.signal:
         found += [config.signal.number, config.signal.group_id, *config.signal.senders]
     return found
+
+
+def _check_encrypted(label: str, server: CalendarConfig | ContactsConfig | FilesConfig) -> None:
+    url = server.url.lower()
+    if url.startswith("https://") or (server.allow_http and url.startswith("http://")):
+        return
+    raise ConfigError(f"{label}: url must use https://, or the password is sent unencrypted "
+                      "(allow_http: true permits http:// for a server on the same Docker network)")
 
 
 def _check_wiki(label: str, wiki: WikiConfig, config: AccessConfig, secrets: Secrets) -> None:
@@ -377,6 +403,7 @@ def _check_contacts(config: AccessConfig, secrets: Secrets) -> None:
         raise ConfigError("contacts ids must be unique")
     for book in config.contacts:
         label = f"contacts {book.id!r}"
+        _check_encrypted(label, book)
         secrets.user_and_password(book.credential)
         if book.behind_authelia and not config.authelia:
             raise ConfigError(f"{label} is behind Authelia but no authelia credential is set")
@@ -416,11 +443,13 @@ def check_secrets(config: AccessConfig, secrets: Secrets) -> None:
     if config.authelia:
         secrets.user_and_password(config.authelia.credential)
     for cal in config.calendars:
+        _check_encrypted(f"calendar {cal.id!r}", cal)
         secrets.user_and_password(cal.credential)
         if cal.behind_authelia and not config.authelia:
             raise ConfigError(f"calendar {cal.id!r} is behind Authelia but no authelia credential")
     _check_contacts(config, secrets)
     if config.files:
+        _check_encrypted("files", config.files)
         secrets.user_and_password(config.files.credential)
         if config.files.behind_authelia and not config.authelia:
             raise ConfigError("files are behind Authelia but no authelia credential is set")

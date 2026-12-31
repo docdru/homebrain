@@ -14,7 +14,7 @@ from .birthdays import Reminders as BirthdayReminders
 from .brief import compose, deliver
 from .dates import prune as prune_dates
 from .dates import send_due as send_due_dates
-from .gateway_client import Gateway, PageChanged, llm_refused
+from .gateway_client import Gateway, PageChanged, llm_refused, retry_after
 from .llm import Llm
 from .settings import Settings
 from .store import Store
@@ -47,7 +47,9 @@ def failure_reply(exc: Exception) -> str:
     the reason is in its log."""
     if isinstance(exc, PageChanged):
         return "Someone edited that wiki page just now, so I changed nothing. Please try again."
-    if llm_refused(exc):
+    if refused := llm_refused(exc):
+        if (retry_after(refused) or 0) > 3600:
+            return "I have used up my language model for today, so that did not work."
         return ("I have asked my language model too often just now, so that did not work. "
                 "Please try again in a minute.")
     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 502:

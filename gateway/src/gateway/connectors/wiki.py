@@ -14,6 +14,7 @@ import re
 import subprocess
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
 from ..config import AccessConfig, ConfigError, Secrets, WikiConfig, is_safe_relative_path
@@ -153,6 +154,7 @@ class WikiConnector:
         it."""
         for attempt in range(3):
             self._pull(True)
+            self._no_links(rel)
             current = full.read_text(encoding="utf-8") if full.is_file() else None
             if hashlib.sha256((current or "").encode()).hexdigest() != replaces or (
                     current is None and content is None):
@@ -199,10 +201,37 @@ class WikiConnector:
             rel += ".md"
         if not is_safe_relative_path(rel):
             raise PathRefused(f"unsafe wiki path: {path!r}")
-        full = (self.dir / rel).resolve()
-        if not full.is_relative_to(self.dir.resolve()):
-            raise PathRefused(f"path leaves the wiki: {path!r}")
-        return rel, full
+        return rel, self.dir / rel
+
+    def _no_links(self, rel: str) -> None:
+        """Call this after pulling and before opening a page: neither the page nor a folder on the
+        way to it may be a link, which could lead anywhere."""
+        path = self.dir
+        for part in PurePosixPath(rel).parts:
+            path = path / part
+            if path.is_symlink():
+                raise PathRefused("not a page of its own")
+
+    def _files(self, prefix: str = "") -> list[str]:
+        """The Markdown pages in the clone, brought up to date."""
+        self._pull()
+        found = []
+        out = self._git("ls-files", "-z", "--", f"{prefix}*.md" if prefix else "*.md")
+        for rel in sorted(p for p in out.split("\0") if p and is_safe_relative_path(p)):
+            try:
+                self._no_links(rel)
+            except PathRefused:
+                continue
+            if (self.dir / rel).is_file():
+                found.append(rel)
+        return found
+
+    def _texts(self, exclude: str | None = None) -> Iterator[tuple[str, str]]:
+        """Every page with its text. Hold the lock until the last one, so that no pull changes
+        what was checked."""
+        for rel in self._files():
+            if not (exclude and rel.startswith(exclude)):
+                yield rel, (self.dir / rel).read_text(encoding="utf-8", errors="replace")
 
     def writable(self, rel: str) -> bool:
         if self.read_only:
@@ -215,6 +244,7 @@ class WikiConnector:
         rel, full = self._page(path)
         async with self._lock:
             await asyncio.to_thread(self._pull)
+            self._no_links(rel)
             if not full.is_file():
                 return None
             return rel, full.read_text(encoding="utf-8", errors="replace")[:MAX_PAGE_BYTES]
@@ -223,20 +253,19 @@ class WikiConnector:
         if prefix and not is_safe_relative_path(prefix.rstrip("/")):
             raise PathRefused(f"unsafe prefix: {prefix!r}")
         async with self._lock:
-            await asyncio.to_thread(self._pull)
-            out = self._git("ls-files", "-z", "--", f"{prefix}*.md" if prefix else "*.md")
-        return sorted(p for p in out.split("\0") if p and is_safe_relative_path(p))
+            return await asyncio.to_thread(self._files, prefix)
 
     async def search(self, query: str, limit: int = 30,
                      exclude: str | None = None) -> list[tuple[str, str]]:
         needle = query.strip().lower()
         if not needle:
             return []
+        async with self._lock:
+            return await asyncio.to_thread(self._search, needle, limit, exclude)
+
+    def _search(self, needle: str, limit: int, exclude: str | None) -> list[tuple[str, str]]:
         hits: list[tuple[str, str]] = []
-        for rel in await self.list_pages():
-            if exclude and rel.startswith(exclude):
-                continue
-            text = (self.dir / rel).read_text(encoding="utf-8", errors="replace")
+        for rel, text in self._texts(exclude):
             for line in text.splitlines():
                 if needle in line.lower():
                     hits.append((rel, line.strip()[:300]))
@@ -247,9 +276,12 @@ class WikiConnector:
     async def open_tasks(self, limit: int = 1000) -> list[tuple[str, str]]:
         """Every open '- [ ]' line on every page, outside code blocks, and the comment lines
         of pages that have open items (they can say when a checklist matters)."""
+        async with self._lock:
+            return await asyncio.to_thread(self._open_tasks, limit)
+
+    def _open_tasks(self, limit: int) -> list[tuple[str, str]]:
         hits: list[tuple[str, str]] = []
-        for rel in await self.list_pages():
-            text = (self.dir / rel).read_text(encoding="utf-8", errors="replace")
+        for rel, text in self._texts():
             in_fence = False
             tasks: list[str] = []
             comments: list[str] = []
@@ -285,6 +317,7 @@ class WikiConnector:
                                         message or f"Update {rel}", replaces)
                 return rel
             await asyncio.to_thread(self._pull, True)
+            self._no_links(rel)
             full.parent.mkdir(parents=True, exist_ok=True)
             full.write_text(content, encoding="utf-8")
             await asyncio.to_thread(self._commit_and_push, rel, message or f"Update {rel}")
@@ -295,8 +328,6 @@ class WikiConnector:
         rel, full = self._page(path)
         if not self.writable(rel):
             raise PathRefused(f"the brain may not delete {rel!r}")
-        if full != self.dir.resolve() / rel:  # a link to another page
-            raise PathRefused(f"not a page of its own: {rel!r}")
         async with self._lock:
             await asyncio.to_thread(self._replace, rel, full, None, message or f"Delete {rel}",
                                     replaces)
@@ -308,6 +339,7 @@ class WikiConnector:
             raise PathRefused(f"the brain may not write {rel!r}")
         async with self._lock:
             await asyncio.to_thread(self._pull, True)
+            self._no_links(rel)
             existing = full.read_text(encoding="utf-8") if full.is_file() else ""
             if existing and not existing.endswith("\n"):
                 existing += "\n"

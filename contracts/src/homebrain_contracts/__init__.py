@@ -10,6 +10,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field
 
+# Where both containers find the token the brain shows the gateway.
+TOKEN_FILE = "/run/homebrain/token"  # noqa: S105 - a path
+
 _DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 

@@ -104,6 +104,7 @@ Each line should start with `ok` (or `skip` for pictures, if you set no image mo
 | HTTP 404 | wrong base URL or product ID, or an unknown model name |
 | HTTP 400 or 422 | the provider refuses a field. Set `BRAIN_REASONING=` (empty) in `.env` and test again |
 | HTTP 429 | too many requests; wait a minute |
+| daily limit of model calls | `max_calls_per_day` under `llm` in `access.yaml` is used up until midnight |
 | empty model response, thinking | the model thinks first; raise `BRAIN_THINK_TOKENS` |
 | invalid structured output | the model or provider does not follow the JSON format; try another model |
 | pictures: wrong date | the model can't see pictures; choose another `BRAIN_IMAGE_MODEL` |
@@ -315,7 +316,23 @@ remove the Mac's three volumes or folders and copy them back the same way in the
 - **A local model later:** point `llm` in `access.yaml` back to Ollama, remove `credential`, and
   change `BRAIN_MODEL`. Part 3 works for moving to a box at home, too.
 
+### Close Signal's API to other programs on the server
+
+Signal's container has an API without a login. Other containers can't reach it, and nothing outside
+the server can. If other services run on the server too, close it to them as well, as root:
+
+```sh
+iptables -I OUTPUT -o hb-signal -p tcp --dport 8080 -j REJECT
+```
+
+The gateway still reaches Signal, because traffic between containers does not pass this rule. It is gone
+after a restart of the server, so add it to the server's own firewall setup. While you register a
+number ([setup-signal.md](setup-signal.md)), take it out: the same command with `-D` instead of `-I`.
+
 ### Folders instead of Docker volumes
+
+A fourth volume, `homebrain_brain_token`, holds only the token between gateway and brain. It needs no
+backup: the gateway makes a new one if it is gone.
 
 The data is in three Docker volumes, unless `.env` names a folder:
 

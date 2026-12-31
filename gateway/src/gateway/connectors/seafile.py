@@ -5,13 +5,12 @@ Seafile's API and clients do not work through Authelia's login page. When Seafil
 Authelia with header auth, the brain's Authelia credentials go in Proxy-Authorization.
 """
 
-import io
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
 import httpx
-from pypdf import PdfReader
 
+from .. import pdftext
 from ..config import AccessConfig, FilesConfig, Secrets, is_safe_relative_path
 from ..http import authelia_headers, client
 
@@ -40,22 +39,17 @@ def normalize(path: str) -> str:
     return "/" + inner + ("/" if p.endswith("/") and inner else "")
 
 
-def extract_text(name: str, data: bytes) -> tuple[str, bool]:
+async def extract_text(name: str, data: bytes) -> tuple[str, bool]:
     """Text of a document and whether extraction was possible."""
     suffix = PurePosixPath(name).suffix.lower()
     if suffix in TEXT_SUFFIXES:
         return data.decode("utf-8", errors="replace"), True
     if suffix == ".pdf":
         try:
-            reader = PdfReader(io.BytesIO(data))
-            parts: list[str] = []
-            for page in reader.pages:
-                parts.append(page.extract_text() or "")
-                if sum(len(x) for x in parts) > MAX_TEXT_CHARS:
-                    break
-            return "\n".join(parts), True
-        except Exception:  # noqa: BLE001 - a broken PDF is just unreadable
-            return "", False
+            text = await pdftext.read(data, MAX_TEXT_CHARS)
+        except pdftext.PdfTooSlow:
+            text = None
+        return text or "", text is not None
     return "", False
 
 
@@ -136,7 +130,7 @@ class SeafileConnector:
                     buf.extend(chunk)
                     if len(buf) > MAX_DOWNLOAD_BYTES:
                         raise FilesError("file too large")
-        text, extracted = extract_text(p, bytes(buf))
+        text, extracted = await extract_text(p, bytes(buf))
         truncated = len(text) > MAX_TEXT_CHARS
         return p, text[:MAX_TEXT_CHARS], truncated, extracted
 

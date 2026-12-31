@@ -1,4 +1,5 @@
 import hashlib
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from fastapi.testclient import TestClient
 from gateway.app import create_app
 from gateway.config import AccessConfig, Secrets
 from gw_fakes import Upstreams
-from gw_helpers import GROUP_ID, GROUP_INTERNAL, git
+from gw_helpers import GROUP_ID, GROUP_INTERNAL, HEADERS, TOKEN, git
 
 
 @pytest.fixture
@@ -43,9 +44,9 @@ def make_config(wiki_remote: Path | None = None, authelia: bool = True,
 @pytest.fixture
 def api(tmp_path, secrets_dir, upstreams, wiki_remote, family_remote):
     app = create_app(make_config(wiki_remote, family_remote=family_remote), Secrets(secrets_dir),
-                     tmp_path / "data",
+                     tmp_path / "data", TOKEN,
                      transport=httpx.MockTransport(upstreams.handler), listen_signal=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=HEADERS) as client:
         client.app_state = app.state  # type: ignore[attr-defined]
         yield client
 
@@ -413,7 +414,8 @@ def llm_api(tmp_path, llm: dict, handler):
     (tmp_path / "llm").write_text("s3cr3t\n")
     return TestClient(create_app(
         AccessConfig.model_validate({"llm": {"models": ["m"], **llm}}), Secrets(tmp_path),
-        tmp_path / "data", transport=httpx.MockTransport(handler), listen_signal=False))
+        tmp_path / "data", TOKEN, transport=httpx.MockTransport(handler), listen_signal=False),
+        headers=HEADERS)
 
 
 def test_llm_key_goes_to_the_provider_only_when_configured(tmp_path):
@@ -537,3 +539,86 @@ def test_a_refused_wiki_login_tells_the_brain_only_that(api, monkeypatch):
     resp = api.get("/v1/wiki/pages/Todos/Family.md")
     assert resp.status_code == 502
     assert resp.json()["detail"] == "wiki.read: login failed"
+
+
+@pytest.mark.parametrize("headers", [{"Authorization": ""}, {"Authorization": "Bearer wrong"}])
+@pytest.mark.parametrize("path", ["/v1/capabilities", "/v1/messages/inbox", "/nope"])
+def test_every_route_needs_the_token(api, path, headers):
+    assert api.get(path, headers=headers).status_code == 401
+    assert api.post("/v1/messages", json={"text": "x"}, headers=headers).status_code == 401
+    assert api.get("/healthz", headers=headers).status_code == 200
+
+
+def test_refused_callers_do_not_fill_the_audit_log(api, tmp_path):
+    for _ in range(5):
+        api.get("/v1/capabilities", headers={"Authorization": ""})
+    assert (tmp_path / "data" / "audit" / "audit.jsonl").read_text().count('"access"') == 1
+
+
+def stored(upstreams: Upstreams) -> set[str]:
+    return set(upstreams.attachments)
+
+
+async def test_files_of_dropped_messages_are_deleted(api, upstreams):
+    signal = api.app_state.signal
+    upstreams.attachments |= {"a1.ics": b"x", "thumb": b"x", "keep.ics": b"x"}
+    await signal.handle(with_file("+10000000001", "keep.ics"))
+    dropped = with_file("+19999999999")
+    dropped["envelope"]["dataMessage"]["quote"] = {"attachments": [
+        {"thumbnail": {"contentType": "image/jpeg", "id": "thumb"}},
+        {"contentType": "text/calendar", "id": "keep.ics"}]}
+    await signal.handle(dropped)
+    assert stored(upstreams) == {"keep.ics"}
+
+
+async def test_stored_files_go_after_a_day(api, upstreams, monkeypatch):
+    signal = api.app_state.signal
+    upstreams.attachments |= {"a1.ics": soon_ics(), "older": b"x"}
+    msg = signal.accept(with_file("+10000000001"))
+    await signal.clean_files()
+    assert stored(upstreams) == {"a1.ics", "older"}  # "older" may belong to a message on its way
+    upstreams.attachments["new"] = b"x"
+    await signal.clean_files()
+    assert stored(upstreams) == {"a1.ics", "new"}
+    assert api.get(f"/v1/messages/{msg.id}/files/0/dates").status_code == 200
+    signal._origins[msg.id].received -= 25 * 3600
+    await signal.clean_files()
+    assert api.get(f"/v1/messages/{msg.id}/files/0/dates").status_code == 404
+    await signal.clean_files()
+    assert stored(upstreams) == set()
+
+
+async def test_no_answer_from_signal_does_not_stop_receiving(api, upstreams, monkeypatch):
+    def down(_: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down")
+
+    signal = api.app_state.signal
+    monkeypatch.setattr(signal, "transport", httpx.MockTransport(down))
+    await signal.handle(with_file("+19999999999"))
+    await signal.handle(envelope("+10000000001", "still here"))
+    assert signal.inbox[-1].text == "still here"
+
+
+def test_llm_limits(tmp_path):
+    seen = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": []})
+
+    url = "/v1/llm/chat/completions"
+    with llm_api(tmp_path, {"max_calls_per_day": 3, "max_tokens": 500}, answer) as client:
+        assert client.post(url, json={"model": "m", "max_tokens": 9000}).status_code == 200
+        assert client.post(url, json={"model": "m", "max_tokens": 20}).status_code == 200
+        assert client.post(url, json={"model": "m"}).status_code == 200
+        assert [b["max_tokens"] for b in seen] == [500, 20, 500]
+        for bad in ("9", -1, True, None):
+            assert client.post(url, json={"model": "m", "max_tokens": bad}).status_code == 400
+        assert client.post(url, content=b"x" * (10 * 1024 * 1024 + 1)).status_code == 413
+        assert client.post(url, content=b"[]").status_code == 422
+        over = client.post(url, json={"model": "m"})
+        assert over.status_code == 429 and int(over.headers["Retry-After"]) > 0
+    assert len(seen) == 3
+    with llm_api(tmp_path, {"max_calls_per_day": 3}, answer) as client:  # a restart changes nothing
+        assert client.post(url, json={"model": "m"}).status_code == 429
+    assert "daily limit" in (tmp_path / "data" / "audit" / "audit.jsonl").read_text()

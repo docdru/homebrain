@@ -67,6 +67,17 @@ def fmt(day: date) -> str:
     return day.strftime("%a %d %b")
 
 
+# With "://" or "www.", or a name with a path. "z. B." and "3.Januar" are none.
+_LINK = re.compile(r"(?:\b[a-z][a-z0-9+.-]*://|\bwww\.)\S+|\b(?:[\w-]+\.)+[^\W\d_]{2,}/\S*",
+                   re.IGNORECASE)
+_BARE_NAME = re.compile(r"(?<=\w)[.\u3002\uff0e\uff61](?=[^\W\d_]{2})")
+
+
+def without_links(text: str) -> str:
+    """Text from outside, with nothing in it that a phone would make a link of."""
+    return _BARE_NAME.sub(". ", _LINK.sub("(link left out)", text))
+
+
 def one_line(text: str, limit: int = 500) -> str:
     """User text made safe to put on one Markdown line."""
     flat = " ".join(text.split())

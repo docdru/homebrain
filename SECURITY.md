@@ -4,17 +4,33 @@ Home Brain is built so that a confused or manipulated model can do very little h
 holds no credentials and can reach only the gateway, and the gateway offers a short list of
 typed routes that read family calendars, birthdays and the shopping list and write only to the
 brain's own wiki, its own file library and the family group chat. Of files shared in Signal, only
-calendar files, PDFs and pictures from listed senders are read, and nothing from them is kept until
-the person who asked confirms. The gateway also opens web pages, but only ones a listed sender
+calendar files, PDFs and pictures from listed senders are read, and nothing from them is written to
+the wiki until the person who asked confirms. Signal stores the files it receives; the gateway
+deletes them after a day, and those of messages it does not accept at once. The gateway also opens web pages, but only ones a listed sender
 linked to, only on public addresses (checked for every redirect), never on the machine that runs
-the family's services, and without any login. Photos and scanned PDFs are opened in the brain, not
-in the gateway, because the brain has no credentials and no way out; they are redrawn without
-metadata before the model sees them. Text and pictures from outside go to the model in a call that
-can only return text or a list for the family to confirm. What a family member wants is read from
+the family's services, and without any login. The gateway reads the text of a PDF in a process of its
+own, with a limit on time and memory. Photos and scanned PDFs are opened in the brain, not in the
+gateway, because the brain has no credentials and no way out; they are redrawn without metadata
+before the model sees them. Text and pictures from outside go to the model in a call that
+can only return text or a list for the family to confirm. What is new in the file library's inbox
+gets a short version under the morning brief, without links and marked as not checked; the model that
+writes the brief does not see it. What a family member wants is read from
 their own message in a call that never sees such text and can only pick from a closed list; code
 does it, asks before it changes or removes anything, and can undo it. With a hosted model, the provider sees
 the text of every question to the model, and the photos and scans it is asked to read;
-its API key stays in the gateway. See PLAN.md, sections 3 and 8.
+its API key stays in the gateway, which also limits the calls a day. See PLAN.md, sections 3 and 8.
+
+The gateway listens only on the network it shares with the brain, and answers only who shows a token
+that the two share through a volume of their own. Signal is on a network with the gateway alone.
+
+## Known limits
+
+- **The brain keeps private birthdays private, not the gateway.** An address book with names under
+  `visible_to` is for those people's private chats. The gateway hands its birthdays to the brain for
+  that, and can't tell what the brain then does with them.
+- **Signal's own API has no login.** Other containers can't reach it, but programs on the same
+  machine can, unless its firewall stops them (docs/setup-server.md, part 4).
+- **A phone number under `senders` goes with the number**, also to a new owner. List account ids (UUIDs).
 
 ## Reporting a problem
 

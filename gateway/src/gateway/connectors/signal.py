@@ -16,8 +16,7 @@ import logging
 import re
 import time
 from collections import deque
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
@@ -26,10 +25,12 @@ import httpx
 import websockets
 from homebrain_contracts import InboundMessage, SharedFile, SharedText
 
+from .. import pdftext
 from ..audit import AuditLog
 from ..config import SignalConfig, normalize_group_id
 from ..http import client
-from .seafile import MAX_TEXT_CHARS, extract_text
+from ..limits import DailyCount
+from .seafile import MAX_TEXT_CHARS
 from .weblink import LinkReader, LinkRefused, find_links, is_readable, page_text
 
 log = logging.getLogger(__name__)
@@ -56,8 +57,11 @@ class NoText(Exception):
 
 
 MAX_FILES = 10
+# Signal keeps received files until they are deleted. The brain may read one again for a later
+# question, so they stay for a day.
+KEEP_FILES = 24 * 3600
+CLEAN_SECONDS = 3600
 MAX_DOCUMENT_BYTES = 25 * 1024 * 1024
-PDF_SECONDS = 30
 # Signal can be slow to answer, and often still sends the message after that.
 SEND_TIMEOUT = httpx.Timeout(30, read=120)
 # Fewer letters than this is a scan with a stamp on it, or a page that needs JavaScript.
@@ -89,6 +93,19 @@ def attachments(data: dict[str, object]) -> list[tuple[str, SharedFile]]:
     return out[:MAX_FILES]
 
 
+def stored_files(value: object) -> set[str]:
+    """The id of every file anywhere in an envelope: attachments, previews, quoted pictures."""
+    if isinstance(value, list):
+        return {key for item in value for key in stored_files(item)}
+    if not isinstance(value, dict):
+        return set()
+    found = {key for item in value.values() for key in stored_files(item)}
+    key = value.get("id")
+    if "contentType" in value and isinstance(key, str) and ATTACHMENT_ID.fullmatch(key):
+        found.add(key)
+    return found
+
+
 def is_picture(data: bytes) -> bool:
     return data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")) or (
         data[:4] == b"RIFF" and data[8:12] == b"WEBP")
@@ -96,11 +113,10 @@ def is_picture(data: bytes) -> bool:
 
 async def pdf_text(data: bytes) -> SharedText:
     try:
-        text, readable = await asyncio.wait_for(
-            asyncio.to_thread(extract_text, "shared.pdf", data), PDF_SECONDS)
-    except TimeoutError as exc:
+        text = await pdftext.read(data, MAX_TEXT_CHARS)
+    except pdftext.PdfTooSlow as exc:
         raise NoText("it takes too long to read") from exc
-    if not readable:
+    if text is None:
         raise NoText("it is damaged, protected with a password or not a PDF")
     if sum(c.isalpha() for c in text) < MIN_LETTERS:
         return SharedText(text="", scan=True)
@@ -120,6 +136,7 @@ class Origin:
     answered: bool = False
     seen: bool = False
     unseen: bool = False
+    received: float = field(default_factory=time.monotonic)
 
 
 def replace_mentions(text: str, found: list[tuple[int, int, str]]) -> str:
@@ -146,28 +163,18 @@ class SignalConnector:
         self.transport = transport
         self.base = config.url.rstrip("/")
         self.group_internal = internal_group_id(config.group_id)
-        self.state_file = state_dir / "signal-sent.json"
-        state_dir.mkdir(parents=True, exist_ok=True)
+        self.sent = DailyCount(state_dir / "signal-sent.json")
         self.inbox: deque[InboundMessage] = deque(maxlen=500)
         # Message id -> attachment ids, for the messages in the inbox. They stay in here.
         self._attachments: dict[int, list[str]] = {}
+        # Stored files that belonged to no message in the inbox at the last look.
+        self._unclaimed: set[str] = set()
         self._origins: dict[int, Origin] = {}
         # Ids grow across restarts, so the brain's 'after' cursor never skips new messages.
         self._next_id = int(time.time() * 1000)
-        self._task: asyncio.Task[None] | None = None
+        self._tasks: list[asyncio.Task[None]] = []
 
     # --- sending ------------------------------------------------------------------------
-
-    def _sent_today(self) -> int:
-        try:
-            data = json.loads(self.state_file.read_text())
-        except (OSError, ValueError):
-            return 0
-        return int(data.get("count", 0)) if data.get("date") == date.today().isoformat() else 0
-
-    def _bump(self, count: int) -> None:
-        self.state_file.write_text(json.dumps({"date": date.today().isoformat(),
-                                               "count": count}))
 
     @staticmethod
     def sender_id(key: str) -> str:
@@ -212,11 +219,10 @@ class SignalConnector:
                 origin.answered = False
                 raise
             return
-        sent = self._sent_today()
-        if sent >= self.config.max_per_day:
+        if self.sent.today() >= self.config.max_per_day:
             raise SendRefused("daily message limit reached")
         await self._post(text, recipient)
-        self._bump(sent + 1)
+        self.sent.add()
 
     async def _post(self, text: str, recipient: str) -> None:
         async with client(timeout=SEND_TIMEOUT, transport=self.transport) as http:
@@ -258,8 +264,8 @@ class SignalConnector:
     def _known_sender(self, env: dict[str, object]) -> str | None:
         """The allowlist key for the sender. The UUID comes first: with Signal's phone number
         privacy, incoming messages often carry no number."""
-        for field in ("sourceUuid", "sourceNumber", "source"):
-            value = env.get(field)
+        for name in ("sourceUuid", "sourceNumber", "source"):
+            value = env.get(name)
             if not isinstance(value, str) or not value:
                 continue
             key = value if value.startswith("+") else value.lower()
@@ -412,6 +418,8 @@ class SignalConnector:
                           truncated=len(text) > MAX_TEXT_CHARS)
 
     async def _attachment(self, message_id: int, index: int, max_bytes: int) -> bytes:
+        if message_id not in self._attachments:
+            raise FileUnavailable("the file is no longer there")
         key = self._attachments[message_id][index]
         data = bytearray()
         async with client(transport=self.transport) as http, http.stream(
@@ -424,6 +432,50 @@ class SignalConnector:
                 if len(data) > max_bytes:
                     raise FileTooLarge("the file is too large")
         return bytes(data)
+
+    # --- stored files -------------------------------------------------------------------
+
+    async def handle(self, payload: dict[str, object]) -> None:
+        """Signal stores the files of every message, also of those that are dropped here."""
+        if self.accept(payload) is None:
+            await self._delete_files(stored_files(payload))
+
+    async def _delete_files(self, keys: set[str]) -> None:
+        kept = {k for keys in self._attachments.values() for k in keys}
+        async with client(transport=self.transport) as http:
+            for key in keys - kept:
+                try:
+                    resp = await http.delete(
+                        f"{self.base}/v1/attachments/{quote(key, safe='')}")
+                except httpx.HTTPError as exc:  # clean_files() tries again
+                    log.warning("signal: a stored file was not deleted: %s", type(exc).__name__)
+                    return
+                if resp.status_code >= 400 and resp.status_code != 404:
+                    log.warning("signal: a stored file was not deleted: HTTP %s",
+                                resp.status_code)
+
+    async def clean_files(self) -> None:
+        """Delete the files of messages older than KEEP_FILES, and those that belong to no message
+        in the inbox. The second only at the next look: a message can still be on its way."""
+        old = time.monotonic() - KEEP_FILES
+        self._attachments = {i: k for i, k in self._attachments.items()
+                             if self._origins[i].received > old}
+        async with client(transport=self.transport) as http:
+            resp = await http.get(f"{self.base}/v1/attachments")
+        resp.raise_for_status()
+        kept = {k for keys in self._attachments.values() for k in keys}
+        unclaimed = {k for k in resp.json() or []
+                     if isinstance(k, str) and ATTACHMENT_ID.fullmatch(k)} - kept
+        await self._delete_files(unclaimed & self._unclaimed)
+        self._unclaimed = unclaimed
+
+    async def _keep_clean(self) -> None:
+        while True:
+            try:
+                await self.clean_files()
+            except Exception as exc:  # noqa: BLE001 - try again next time
+                log.warning("signal: could not clean up stored files: %s", type(exc).__name__)
+            await asyncio.sleep(CLEAN_SECONDS)
 
     async def _listen(self) -> None:
         ws_base = self.base.replace("http://", "ws://", 1).replace("https://", "wss://", 1)
@@ -439,7 +491,7 @@ class SignalConnector:
                         except ValueError:
                             continue
                         if isinstance(payload, dict):
-                            self.accept(payload)
+                            await self.handle(payload)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - keep listening whatever happens
@@ -448,14 +500,12 @@ class SignalConnector:
             delay = min(delay * 2, 60)
 
     def start(self) -> None:
-        if self._task is None:
-            self._task = asyncio.create_task(self._listen())
+        if not self._tasks:
+            self._tasks = [asyncio.create_task(self._listen()),
+                           asyncio.create_task(self._keep_clean())]
 
     async def stop(self) -> None:
-        if self._task:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-            self._task = None
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks = []

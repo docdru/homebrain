@@ -2,11 +2,15 @@
 
 import hashlib
 import logging
+import os
 import time
+from collections.abc import Iterator
 from datetime import datetime
+from pathlib import Path
 
 import httpx
 from homebrain_contracts import (
+    TOKEN_FILE,
     Birthdays,
     Capabilities,
     Event,
@@ -50,6 +54,24 @@ def retry_after(resp: httpx.Response) -> int | None:
     return int(value) if value.isdecimal() else None
 
 
+class _Token(httpx.Auth):
+    """Shows the gateway that it is the brain. Read each time, because it can be made anew."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.missing = False
+
+    def auth_flow(self, request: httpx.Request) -> Iterator[httpx.Request]:
+        try:
+            request.headers["Authorization"] = f"Bearer {self.path.read_text().strip()}"
+            self.missing = False
+        except OSError as exc:
+            if not self.missing:  # once is enough; the gateway refuses the request
+                log.warning("no token for the gateway: %s", exc.strerror)
+            self.missing = True
+        yield request
+
+
 class _Watched(httpx.AsyncClient):
     """Knows whether a request is open and when the last one ended. Every request has a time limit,
     so an open one is no sign of being stuck, even if a slow model takes minutes."""
@@ -72,7 +94,9 @@ WRITE_SECONDS = 150
 
 class Gateway:
     def __init__(self, base_url: str, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        self.http = _Watched(base_url=base_url.rstrip("/"), timeout=60, transport=transport)
+        token = _Token(Path(os.environ.get("HOMEBRAIN_TOKEN", TOKEN_FILE)))
+        self.http = _Watched(base_url=base_url.rstrip("/"), timeout=60, transport=transport,
+                             auth=token)
         # Of its own, so that the health check doesn't count as work.
         self._probe = httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=5,
                                         transport=transport)

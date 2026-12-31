@@ -14,7 +14,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git openssh-client \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --create-home --home-dir /home/gateway gateway \
- && mkdir -p /data /config && chown 10001:10001 /data
+ && mkdir -p /data /config /run/homebrain && chown 10001:10001 /data /run/homebrain
 COPY --from=build /app/.venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1
 USER 10001:10001

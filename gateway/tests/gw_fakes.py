@@ -84,6 +84,11 @@ class Upstreams:
             return httpx.Response(207, text=multistatus(ICS))
         if host == "files.example.org":
             return self._seafile(request, path)
+        if host == "signal" and path == "/v1/attachments":
+            return httpx.Response(200, json=list(self.attachments))
+        if host == "signal" and request.method == "DELETE" and path.startswith("/v1/attachments/"):
+            gone = self.attachments.pop(path.removeprefix("/v1/attachments/"), None)
+            return httpx.Response(404 if gone is None else 204)
         if host == "signal" and path.startswith("/v1/attachments/"):
             data = self.attachments.get(path.removeprefix("/v1/attachments/"))
             return httpx.Response(404) if data is None else httpx.Response(200, content=data)

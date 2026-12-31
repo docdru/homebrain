@@ -65,7 +65,8 @@ def test_endless_series_stop_and_say_so():
 
 
 @pytest.mark.parametrize("rule", ["FREQ=SECONDLY", "FREQ=HOURLY", "FREQ=DAILY;BYSECOND=1,2,3",
-                                  "FREQ=DAILY;BYHOUR=1,2,3;BYMINUTE=1,2"])
+                                  "FREQ=DAILY;BYHOUR=1,2,3;BYMINUTE=1,2",
+                                  "FREQ=DAILY;INTERVAL=0"])
 def test_rules_that_would_explode_are_refused_quickly(rule):
     began = time.monotonic()
     found = parse(ics(f"UID:a\nDTSTART:20270101T000000Z\nRRULE:{rule}\nSUMMARY:x"), TODAY)
