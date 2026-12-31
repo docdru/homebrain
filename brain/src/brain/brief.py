@@ -14,6 +14,10 @@ from .store import Store
 log = logging.getLogger(__name__)
 
 MAX_BRIEF_CHARS = 3000
+# One Signal message holds 4000 characters. The rest is for the line that says it is late.
+MAX_SENT = 3900
+# At least this much of it is for new documents, if they need it: enough for one.
+DOCUMENTS_ROOM = 800
 
 BRIEF_SYSTEM = """You write the morning brief for a family, sent to their Signal group.
 Write in English. Use only the facts given; never add events, times or tasks.
@@ -33,6 +37,29 @@ class Brief:
     facts_text: str
     used_model: bool
     facts: Facts
+    # All of it, for the wiki page, if `text` had to be shortened for one message.
+    full_text: str = ""
+
+
+def _cut(text: str, limit: int, note: str) -> str:
+    """The first lines that fit, and `note` if that is not all of them."""
+    if len(text) <= limit:
+        return text
+    kept = text[:limit - len(note) - 1]
+    if "\n" in kept:
+        kept = kept[:kept.rindex("\n")]
+    return f"{kept.rstrip()}\n{note}"
+
+
+def one_message(text: str, documents: str, names: dict[str, str]) -> str:
+    """The brief with the new documents below it, short enough to send with the family's names in
+    place of their logins."""
+    text, documents = people.to_display(text, names), people.to_display(documents, names)
+    if not documents:
+        return _cut(text, MAX_SENT, "… (shortened)")
+    text = _cut(text, MAX_SENT - 2 - min(len(documents), DOCUMENTS_ROOM), "… (shortened)")
+    return f"{text}\n\n" + _cut(documents, MAX_SENT - 2 - len(text),
+                                "• … and more documents, please look in the inbox")
 
 
 def fallback_text(facts_text: str, day: date) -> str:
@@ -52,8 +79,11 @@ async def compose(gw: Gateway, llm: Llm, settings: Settings, store: Store, day: 
         log.warning("brief model call failed, sending facts only: %s", exc)
         text, used_model = fallback_text(facts_text, day), False
     if documents := documents_text(facts):
-        text += f"\n\n{documents}"
-    return Brief(day=day, text=text, facts_text=facts_text, used_model=used_model, facts=facts)
+        full = f"{text}\n\n{documents}"
+    else:
+        full = text
+    return Brief(day=day, text=one_message(text, documents, settings.people),
+                 facts_text=facts_text, used_model=used_model, facts=facts, full_text=full)
 
 
 def wiki_page(brief: Brief, settings: Settings) -> str:
@@ -65,7 +95,7 @@ def wiki_page(brief: Brief, settings: Settings) -> str:
         f"written_by: {'model' if brief.used_model else 'facts only'}\n"
         "---\n\n"
         f"# Brief {brief.day.isoformat()}\n\n"
-        f"{brief.text}\n\n"
+        f"{brief.full_text or brief.text}\n\n"
         "## Facts used\n\n"
         "```text\n"
         f"{brief.facts_text.replace('```', "'''")}\n"

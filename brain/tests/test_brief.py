@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
@@ -145,3 +146,27 @@ async def test_what_a_document_says_is_cleaned_and_stays_out_of_the_facts(
 ])
 def test_links_in_outside_text(text, shown):
     assert without_links(text) == shown
+
+
+@pytest.mark.parametrize("model_fails", [False, True])
+async def test_the_longest_brief_still_fits_one_message(
+        fake, gw, llm, settings, store, model_fails):
+    long_name = "Alexandra Example"
+    settings = replace(settings, people={long_name: "al"})
+    fake.pages["Todos/Family.md"] = "\n".join(f"- [ ] {n} {'t' * 400}" for n in range(15))
+    fake.files = [{"path": f"/Inbox/{n}{'n' * 80}.pdf", "name": f"{n}.pdf", "is_dir": False,
+                   "mtime": 5} for n in range(5)]
+    fake.file_texts = {f["path"]: "text" for f in fake.files}
+    document = json.dumps({"title": "t" * 200, "language": "en", "summary": "s" * 800,
+                           "action_needed": "a" * 300, "due_date": "2027-01-15"})
+    brief_text = ("@al has 9 " * 299 + "x\n" * 10)[:2999] + "x"
+    too_long = "x" * 3001  # refused, so the facts are sent
+    fake.llm_replies = [document] * 5 + [too_long if model_fails else brief_text]
+    brief = await compose(gw, llm, settings, store, DAY)
+    assert brief.used_model is not model_fails
+    brief.text = "(Sent late, the computer was asleep.)\n\n" + brief.text
+    await deliver(gw, settings, store, brief)
+    [sent] = fake.sent
+    assert len(sent) <= 4000
+    assert "• 0nnn" in sent and sent.endswith("and more documents, please look in the inbox")
+    assert "• 4nnn" in fake.pages["Briefs/2026-12-21.md"]
