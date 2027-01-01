@@ -8,8 +8,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
+from homebrain_contracts import InboundMessage, wiki_chat_address
 
-from . import changes, chat, papers, people, reminders
+from . import changes, chat, papers, people, reminders, wikichat
 from .birthdays import Reminders as BirthdayReminders
 from .brief import compose, deliver
 from .dates import prune as prune_dates
@@ -63,6 +64,13 @@ def failure_reply(exc: Exception) -> str:
     return "Sorry, that did not work. Try again later."
 
 
+def answer_to(msg: InboundMessage) -> str | None:
+    """An answer goes where the message came from, and nowhere else. None: the family group."""
+    if msg.wiki_chat:
+        return wiki_chat_address(msg.wiki_chat)
+    return None if msg.in_group else (msg.sender_id or None)
+
+
 class Runner:
     def __init__(self, settings: Settings, gw: Gateway, store: Store) -> None:
         self.settings = settings
@@ -105,10 +113,10 @@ class Runner:
     async def tick_chat(self) -> None:
         after = int(self.store.get("inbox_after", "0") or 0)
         for msg in await self.gw.inbox(after):
-            # A private message gets a private answer.
-            to = None if msg.in_group else (msg.sender_id or None)
+            to = answer_to(msg)
             try:
-                reply = await chat.handle(msg, self.gw, self.llm, self.settings, self.store)
+                handle = wikichat.handle if msg.wiki_chat else chat.handle
+                reply = await handle(msg, self.gw, self.llm, self.settings, self.store)
             except Exception as exc:  # noqa: BLE001 - one bad message must not stop the loop
                 log.warning("message %s: %s", msg.id, exc)
                 reply = failure_reply(exc)
@@ -119,6 +127,7 @@ class Runner:
         prune_dates(self.store, datetime.now(self.settings.tz))
         papers.prune(self.store, datetime.now(self.settings.tz))
         changes.prune(self.store, datetime.now(self.settings.tz))
+        wikichat.prune(self.store, datetime.now(self.settings.tz))
 
     async def _answer(self, reply: str, to: str | None, message_id: int) -> None:
         """The work is done by now. So no reply may be too long to send, and a reply that can't be

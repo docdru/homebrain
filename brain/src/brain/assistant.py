@@ -263,14 +263,15 @@ def _edited(text: str, edits: Sequence[Edit]) -> str:
     return "\n".join(out) + "\n" if out else ""
 
 
-def _numbered(text: str) -> str:
+def _numbered(text: str, start: int = 1) -> str:
+    """From line `start` on, as much as fits."""
     rows = text.rstrip("\n").split("\n") if text.strip() else []
     if not rows:
         return "(empty)"
     out, size = [], 0
-    for n, row in enumerate(rows, 1):
+    for n, row in enumerate(rows[start - 1:], start):
         size += len(row) + 6
-        if size > MAX_PAGE:
+        if size > MAX_PAGE and out:
             out.append(f"… and {len(rows) - n + 1} more lines")
             break
         out.append(f"{n}: {row}")

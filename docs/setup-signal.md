@@ -166,3 +166,43 @@ chat only, and needs no name prefix there ("what's on tomorrow?"). It sees the s
 the group, and what it does is the same: `todo:` and `note:` go to the family pages, and
 reminders are posted in the family group. Set `direct_messages: false` in `access.yaml` to turn
 private chats off. Messages from people not listed are dropped, in the group and 1:1.
+
+## A chat about one wiki
+
+The brain can have a separate Signal group about one wiki, for example your own notes. There it
+searches the wiki and answers questions from it, and it can change any page. It explains what it
+would do and shows the exact changes, and writes them only after a "yes". Instead of "yes", say what
+should be different. `undo` takes the last change back for half an hour; older versions are in the
+page's history. `more` shows the rest of something long, and `clear the chat` makes it forget what
+you wrote. Otherwise it remembers the chat, and a change that waits, for 12 hours.
+
+Nothing from this wiki is used in the family group, in private chats or in the brief, and this group
+sees no calendar, todos or notes of the family. With a hosted model, the provider sees the pages the
+brain reads for you.
+
+1. In Forgejo, add the brain's user to the wiki's repository with Write access, and make sure its
+   token covers the repository. If a token can't be changed, make a new one that covers all its
+   repositories, or one for this wiki alone in a secret file of its own.
+2. In Signal, make a new group with the brain's number in it. Everyone in the group can read its
+   answers.
+3. Find the group's id:
+
+   ```sh
+   docker compose exec gateway python -m gateway.groups
+   ```
+
+   If the group says "invited, not in it yet", accept the invitation with the id it shows:
+
+   ```sh
+   docker compose exec gateway python -m gateway.groups --join 'group.…'
+   ```
+
+4. Add a `wiki_chats` entry to `config/access.yaml`, as in `config/access.example.yaml`. The wiki must
+   not be listed under `wiki` or `shared_wikis` too. Then start again, so that the new file is read:
+
+   ```sh
+   docker compose down && docker compose up -d
+   ```
+
+5. Write `help` in the new group. No name is needed there. It stays quiet only when you mention
+   someone else or reply to them.

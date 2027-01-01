@@ -156,6 +156,8 @@ class WikiList(BaseModel):
 class WikiHit(BaseModel):
     path: str
     line: str
+    # Where on the page it is, from 1. Only the search of a wiki chat says so.
+    number: int | None = None
 
 
 class WikiSearchResult(BaseModel):
@@ -240,7 +242,11 @@ class InboundMessage(BaseModel):
     # The message was longer than this text.
     truncated: bool = False
     timestamp: int
+    # Posted in the family group.
     in_group: bool
+    # The id of the wiki chat it was posted in: a group of its own about one wiki. Empty for the
+    # family group and private chats.
+    wiki_chat: str = ""
     # Opaque, stable id of the sender for a private reply (not a phone number or UUID).
     sender_id: str = ""
     # With files, the text may be empty.
@@ -256,6 +262,14 @@ class InboundMessage(BaseModel):
     to_members: list[str] = []
 
 
+WIKI_CHAT = "wiki-chat:"
+
+
+def wiki_chat_address(wiki_chat: str) -> str:
+    """Where an answer in a wiki chat goes. No sender_id looks like this."""
+    return f"{WIKI_CHAT}{wiki_chat}"
+
+
 class Inbox(BaseModel):
     messages: list[InboundMessage]
 
@@ -263,7 +277,8 @@ class Inbox(BaseModel):
 class OutboundMessage(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     # None: the family group. Otherwise the sender_id of an inbound message, for a private
-    # reply; the gateway maps it back to that person and refuses anything else.
+    # reply, or wiki_chat_address() of a wiki chat; the gateway maps it back to that person or
+    # group and refuses anything else.
     to: str | None = Field(default=None, min_length=1, max_length=80)
     # The id of the inbound message this answers. One answer per message is not counted against
     # the daily limit, so a busy chat can't use up the messages reserved for reminders.

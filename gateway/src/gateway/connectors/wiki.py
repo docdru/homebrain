@@ -1,4 +1,4 @@
-"""The brain's own GitQuire wiki, through git.
+"""The brain's own GitQuire wiki, and the others it may use, through git.
 
 GitQuire keeps each wiki in a git repository on its Git host (Forgejo) and pulls about every
 30 seconds, so pages pushed here appear in the wiki shortly after. The gateway clones only the
@@ -9,6 +9,7 @@ written into the clone's config or shown in a process list.
 
 import asyncio
 import hashlib
+import math
 import os
 import re
 import subprocess
@@ -49,14 +50,26 @@ class PageChanged(Exception):
     """The page is not what the brain read any more, so its change was not written."""
 
 
+def _around(row: str, words: set[str], size: int = 300) -> str:
+    """The part of a long line where the first of the words is."""
+    row = row.strip()
+    at = min((i for w in words if (i := row.casefold().find(w)) >= 0), default=0)
+    start = max(0, at - size // 3) if len(row) > size else 0
+    return ("…" if start else "") + row[start:start + size] + ("…" if start + size < len(row)
+                                                               else "")
+
+
 class WikiConnector:
     def __init__(self, access: AccessConfig, secrets: Secrets, workdir: Path,
-                 config: WikiConfig | None = None, read_only: bool = False) -> None:
+                 config: WikiConfig | None = None, read_only: bool = False,
+                 every_page: bool = False) -> None:
+        """`every_page`: the brain may write all pages, not only those under writable_prefixes."""
         wiki = config or access.wiki
         assert wiki is not None
         self.access = access
         self.config: WikiConfig = wiki
         self.read_only = read_only
+        self.every_page = every_page
         self.secrets = secrets
         self.dir = workdir
         self._lock = asyncio.Lock()
@@ -236,7 +249,7 @@ class WikiConnector:
     def writable(self, rel: str) -> bool:
         if self.read_only:
             return False
-        return any(rel.startswith(p) for p in self.config.writable_prefixes)
+        return self.every_page or any(rel.startswith(p) for p in self.config.writable_prefixes)
 
     # --- API ----------------------------------------------------------------------------
 
@@ -272,6 +285,42 @@ class WikiConnector:
                     if len(hits) >= limit:
                         return hits
         return hits
+
+    async def find(self, query: str, pages: int = 15, lines: int = 4
+                   ) -> list[tuple[str, int, str]]:
+        """The pages that fit these words best, each with its best lines: (page, line number,
+        line). Rare words count more, and words in the page's name double. A page found only by
+        its name has one empty line 0."""
+        words = set(re.findall(r"\w+", query.casefold()))
+        words = {w for w in words if len(w) > 2} or words
+        if not words:
+            return []
+        async with self._lock:
+            return await asyncio.to_thread(self._find, words, pages, lines)
+
+    def _find(self, words: set[str], pages: int, lines: int) -> list[tuple[str, int, str]]:
+        found: list[tuple[str, set[str], list[tuple[int, str, set[str]]]]] = []
+        total = 0
+        for rel, text in self._texts():
+            total += 1
+            name = rel.casefold()
+            rows = [(n, row, has) for n, row in enumerate(text.splitlines(), 1)
+                    if (has := {w for w in words if w in row.casefold()})]
+            if rows or any(w in name for w in words):
+                found.append((rel, {w for w in words if w in name}, rows))
+        on = {w: sum(w in name or any(w in has for _, _, has in rows) for _, name, rows in found)
+              for w in words}
+        worth = {w: math.log(1 + total / n) for w, n in on.items() if n}
+
+        def score(has: set[str]) -> float:
+            return sum(worth[w] for w in has)
+
+        found.sort(key=lambda f: -score(f[1]) - score(f[1].union(*(has for _, _, has in f[2]))))
+        out: list[tuple[str, int, str]] = []
+        for rel, _, rows in found[:pages]:
+            best = sorted(sorted(rows, key=lambda r: -score(r[2]))[:lines])
+            out += [(rel, n, _around(row, has)) for n, row, has in best] or [(rel, 0, "")]
+        return out
 
     async def open_tasks(self, limit: int = 1000) -> list[tuple[str, str]]:
         """Every open '- [ ]' line on every page, outside code blocks, and the comment lines

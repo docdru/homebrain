@@ -53,6 +53,20 @@ shared_wikis:
     branch: main
     credential: forgejo
 
+# A Signal group of its own about one wiki. There the brain searches the wiki and answers questions,
+# and changes any page of it, but only after it showed the changes and got a "yes". Nothing from
+# this wiki appears in the family group or private chats, and that group sees nothing of theirs.
+# Setup: docs/setup-signal.md, "A chat about one wiki".
+# wiki_chats:
+#   - id: my-wiki                    # a label you choose
+#     group_id: "group.BBBB…"        # docker compose exec gateway python -m gateway.groups
+#     people: [Parent A]             # names in signal.senders; only they are listened to there
+#     repo: https://git.example.org/parent-a/my-wiki.git   # not one of the wikis above
+#     branch: main
+#     credential: forgejo            # the brain's token needs write access to this repository too
+#     author_name: Hausgeist
+#     author_email: hausgeist@noreply.git.example.org
+
 files:
   # The brain's own Seafile library, shared with the family.
   url: https://files.example.org

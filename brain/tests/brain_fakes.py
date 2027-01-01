@@ -64,10 +64,39 @@ class FakeGateway:
     shared_texts: dict[tuple[int, str, int], str | dict | None] = field(default_factory=dict)
     shared_content: dict[tuple[int, str, int], bytes] = field(default_factory=dict)
     shared_pages: dict[str, dict[str, str]] = field(default_factory=dict)
+    # The wikis of wiki chats, by chat.
+    chat_pages: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def chat_wiki(self, request: httpx.Request, body: dict) -> httpx.Response:
+        _, _, _, chat, what, *rest = request.url.path.split("/", 5)
+        pages, page = self.chat_pages[chat], "".join(rest)
+        if what == "list":
+            return httpx.Response(200, json={"paths": sorted(pages)})
+        if what == "find":
+            words = request.url.params["q"].lower().split()
+            return httpx.Response(200, json={"hits": [
+                {"path": p, "line": line, "number": n} for p, text in pages.items()
+                for n, line in enumerate(text.splitlines(), 1)
+                if any(w in line.lower() for w in words)]})
+        if request.method != "GET":
+            if body["replaces"] != hashlib.sha256(pages.get(page, "").encode()).hexdigest():
+                return httpx.Response(409)
+            if page in self.broken_pages:
+                return httpx.Response(502, json={"detail": "chat_wiki.write: upstream error"})
+            if request.method == "DELETE":
+                del pages[page]
+            else:
+                pages[page] = body["content"]
+            return httpx.Response(200, json={"path": page})
+        if page not in pages:
+            return httpx.Response(404)
+        return httpx.Response(200, json={"path": page, "content": pages[page]})
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path, method = request.url.path, request.method
         body = json.loads(request.content) if request.content else {}
+        if path.startswith("/v1/wiki-chats/"):
+            return self.chat_wiki(request, body)
         if path == "/v1/calendar/events":
             return httpx.Response(200, json={"events": self.events})
         if path == "/v1/birthdays":
