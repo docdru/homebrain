@@ -3,7 +3,8 @@
 Home Brain is built so that a confused or manipulated model can do very little harm: the brain
 holds no credentials and can reach only the gateway, and the gateway offers a short list of
 typed routes that read family calendars, birthdays and the shopping list and write only to the
-brain's own wiki, its own file library and the family group chat. Of files shared in Signal, only
+brain's own wiki, its own file library and the family group chat, and to the wiki of a wiki chat
+if you set one up (see below). Of files shared in Signal, only
 calendar files, PDFs and pictures from listed senders are read, and nothing from them is written to
 the wiki until the person who asked confirms. Signal stores the files it receives; the gateway
 deletes them after a day, and those of messages it does not accept at once. The gateway also opens web pages, but only ones a listed sender
@@ -23,8 +24,18 @@ its API key stays in the gateway, which also limits the calls a day. See PLAN.md
 The gateway listens only on the network it shares with the brain, and answers only who shows a token
 that the two share through a volume of their own. Signal is on a network with the gateway alone.
 
+A wiki chat (`wiki_chats` in `access.yaml`) is a Signal group about one wiki, and there the model is
+freer: it decides itself what to read and which pages to change. The gateway keeps the two sides
+apart where it can: it listens there only to the people listed for it, answers go only to that group,
+and a wiki listed there can't also be the brain's own or a shared one. The model can only draft a
+change. The brain's code shows the difference and writes it after a plain "yes" from one of these
+people, and the gateway refuses it if a page has changed since. The gateway can't see whether there
+was a "yes", so a brain that was taken over could write to that wiki; git keeps every older version.
+
 ## Known limits
 
+- **Everyone in the Signal group of a wiki chat can read the answers**, also those who are not listed
+  under `people`. Signal decides who is in the group, not the gateway.
 - **The brain keeps private birthdays private, not the gateway.** An address book with names under
   `visible_to` is for those people's private chats. The gateway hands its birthdays to the brain for
   that, and can't tell what the brain then does with them.

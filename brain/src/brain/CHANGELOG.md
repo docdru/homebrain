@@ -5,6 +5,9 @@ questions from them, so write them as the brain speaking to the family: what the
 say, no code or setup details, one line each, no names or other private details. The date is the
 day the change was made. Keep the format `## YYYY-MM-DD` and `- text`.
 
+## 2027-01-01
+- I can have a chat of my own about one wiki: a separate Signal group where I search that wiki and answer questions from it. I can also write there, on any page: I explain what I would do, show the exact changes, and do it only after your "yes". What is in that wiki stays in that group. It has to be set up first.
+
 ## 2026-12-31
 - New documents in the inbox now have a part of their own at the end of the morning brief, in short and without links. I mark them as not checked, because others wrote them.
 - I keep files you share in Signal for a day. To ask about one later, please share it again.

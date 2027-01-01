@@ -1,5 +1,6 @@
 """The brain's only connection to the world."""
 
+import copy
 import hashlib
 import logging
 import os
@@ -7,6 +8,8 @@ import time
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
+from typing import Self
+from urllib.parse import quote
 
 import httpx
 from homebrain_contracts import (
@@ -102,6 +105,18 @@ class Gateway:
                                         transport=transport)
         # How many requests the model server says it allows, once it has answered.
         self.llm_limit: int | None = None
+        # Where the wiki_… calls go: the brain's own wiki.
+        self.wiki_root = "/v1/wiki"
+
+    def for_wiki_chat(self, wiki_chat: str) -> Self:
+        """The same connection, with the wiki of that chat in place of the brain's own."""
+        other = copy.copy(self)
+        other.wiki_root = f"/v1/wiki-chats/{wiki_chat}"
+        return other
+
+    def _page(self, path: str) -> str:
+        # Any page name has to arrive whole, also one with "?" or "#" in it.
+        return f"{self.wiki_root}/pages/{quote(path)}"
 
     async def close(self) -> None:
         await self.http.aclose()
@@ -151,7 +166,7 @@ class Gateway:
         return KnownItems.model_validate((await self._get("/v1/shopping/items", q=query)).json())
 
     async def wiki_page(self, path: str) -> str | None:
-        resp = await self.http.get(f"/v1/wiki/pages/{path}")
+        resp = await self.http.get(self._page(path))
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
@@ -163,9 +178,14 @@ class Gateway:
     async def wiki_search(self, query: str, shared: str | None = None,
                           exclude: str | None = None) -> list[WikiHit]:
         """`exclude` leaves out pages under a prefix of the brain's own wiki."""
-        route = f"/v1/shared-wikis/{shared}/search" if shared else "/v1/wiki/search"
+        route = f"/v1/shared-wikis/{shared}/search" if shared else f"{self.wiki_root}/search"
         return WikiSearchResult.model_validate((
             await self._get(route, q=query, exclude=None if shared else exclude)).json()).hits
+
+    async def wiki_find(self, words: str) -> list[WikiHit]:
+        """The pages that fit best, with lines. Only for the wiki of a wiki chat."""
+        return WikiSearchResult.model_validate(
+            (await self._get(f"{self.wiki_root}/find", q=words)).json()).hits
 
     async def shared_list(self, wiki: str) -> list[str]:
         return WikiList.model_validate(
@@ -184,8 +204,8 @@ class Gateway:
         return WikiSearchResult.model_validate(resp.json()).hits
 
     async def wiki_list(self, prefix: str = "") -> list[str]:
-        return WikiList.model_validate((await self._get("/v1/wiki/list", prefix=prefix)).json()
-                                       ).paths
+        return WikiList.model_validate(
+            (await self._get(f"{self.wiki_root}/list", prefix=prefix or None)).json()).paths
 
     async def wiki_write(self, path: str, content: str, message: str,
                          replaces: str | None = None) -> None:
@@ -194,14 +214,14 @@ class Gateway:
         body = {"content": content, "message": message}
         if replaces is not None:
             body["replaces"] = hashlib.sha256(replaces.encode()).hexdigest()
-        resp = await self.http.put(f"/v1/wiki/pages/{path}", json=body, timeout=WRITE_SECONDS)
+        resp = await self.http.put(self._page(path), json=body, timeout=WRITE_SECONDS)
         if resp.status_code == 409:
             raise PageChanged(path)
         resp.raise_for_status()
 
     async def wiki_delete(self, path: str, message: str, replaces: str) -> None:
         """`replaces`: the page's text as it was read; PageChanged if it is different now."""
-        resp = await self.http.request("DELETE", f"/v1/wiki/pages/{path}", json={
+        resp = await self.http.request("DELETE", self._page(path), json={
             "message": message, "replaces": hashlib.sha256(replaces.encode()).hexdigest()},
             timeout=WRITE_SECONDS)
         if resp.status_code == 409:
@@ -209,7 +229,7 @@ class Gateway:
         resp.raise_for_status()
 
     async def wiki_append(self, path: str, text: str, message: str) -> None:
-        resp = await self.http.post(f"/v1/wiki/append/{path}",
+        resp = await self.http.post(f"{self.wiki_root}/append/{quote(path)}",
                                     json={"text": text, "message": message},
                                     timeout=WRITE_SECONDS)
         resp.raise_for_status()
@@ -252,7 +272,8 @@ class Gateway:
 
     async def send(self, text: str, to: str | None = None,
                    in_reply_to: int | None = None) -> None:
-        """To the family group, or privately to one family member (their sender_id). If Signal
+        """To the family group, or to a wiki chat (wiki_chat_address), or privately to one family
+        member (their sender_id). If Signal
         doesn't answer in time, the message counts as sent: it often still is."""
         body: dict[str, object] = {"text": text}
         if to:

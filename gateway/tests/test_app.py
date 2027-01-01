@@ -59,12 +59,14 @@ def test_routes_are_the_documented_ones(api):
                     if m not in {"GET", "HEAD"})
     assert writes == [
         ("DELETE", "/v1/messages/{message_id}/seen"),
+        ("DELETE", "/v1/wiki-chats/{chat_id}/pages/{path:path}"),
         ("DELETE", "/v1/wiki/pages/{path:path}"),
         ("POST", "/v1/llm/chat/completions"),
         ("POST", "/v1/messages"),
         ("POST", "/v1/wiki/append/{path:path}"),
         ("PUT", "/v1/files/text"),
         ("PUT", "/v1/messages/{message_id}/seen"),
+        ("PUT", "/v1/wiki-chats/{chat_id}/pages/{path:path}"),
         ("PUT", "/v1/wiki/pages/{path:path}"),
     ]
 
@@ -132,7 +134,7 @@ def test_wiki_read_write_append(api, wiki_remote, tmp_path):
     paths = api.get("/v1/wiki/list").json()["paths"]
     assert "Briefs/2026-12-21.md" in paths
     hits = api.get("/v1/wiki/search", params={"q": "milk"}).json()["hits"]
-    assert hits == [{"path": "Todos/Family.md", "line": "- [ ] Milk"}]
+    assert hits == [{"path": "Todos/Family.md", "line": "- [ ] Milk", "number": None}]
     # The pushes reached the remote.
     check = tmp_path / "check"
     git("clone", str(wiki_remote), str(check), cwd=tmp_path)

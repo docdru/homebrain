@@ -104,6 +104,32 @@ class SharedWikiConfig(Strict):
                           behind_authelia=self.behind_authelia, writable_prefixes=[])
 
 
+class WikiChatConfig(SharedWikiConfig):
+    """A Signal group about one wiki, which the brain may read and, after a yes there, change.
+
+    Nothing from this wiki is used outside that group, and the group can't see anything else. Give
+    the brain's user Write access on the repository, and add it to a token of the brain.
+    """
+
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=40)
+    # As signal.group_id, of the other group.
+    group_id: str
+    # Names from signal.senders. Only they are listened to there, and each can say yes to a change.
+    # Everyone who is in the group can read the answers.
+    people: list[str] = Field(min_length=1)
+    author_name: str = "Home Brain"
+    author_email: str = "homebrain@noreply.example.org"
+
+    @field_validator("group_id")
+    @classmethod
+    def _group_id(cls, value: str) -> str:
+        return normalize_group_id(value)
+
+    def as_wiki(self) -> WikiConfig:
+        return super().as_wiki().model_copy(update={
+            "author_name": self.author_name, "author_email": self.author_email})
+
+
 class FilesConfig(Strict):
     url: str
     # Secret file holding "user:password" for Seafile's own login, or "token:<api token>".
@@ -237,6 +263,7 @@ class AccessConfig(Strict):
     contacts: list[ContactsConfig] = []
     wiki: WikiConfig | None = None
     shared_wikis: list[SharedWikiConfig] = []
+    wiki_chats: list[WikiChatConfig] = []
     files: FilesConfig | None = None
     signal: SignalConfig | None = None
     shopping: ShoppingConfig | None = None
@@ -367,7 +394,7 @@ def private_values(config: AccessConfig) -> list[str]:
     found = list(addresses(config.model_dump()))
     if config.signal:
         found += [config.signal.number, config.signal.group_id, *config.signal.senders]
-    return found
+    return found + [c.group_id for c in config.wiki_chats]
 
 
 def _check_encrypted(label: str, server: CalendarConfig | ContactsConfig | FilesConfig) -> None:
@@ -395,6 +422,33 @@ def _check_wiki(label: str, wiki: WikiConfig, config: AccessConfig, secrets: Sec
         secrets.get(wiki.known_hosts)
     if wiki.behind_authelia and not config.authelia:
         raise ConfigError(f"{label} is behind Authelia but no authelia credential is set")
+
+
+def _plain_repo(repo: str) -> str:
+    return repo.casefold().rstrip("/").removesuffix(".git")
+
+
+def _check_wiki_chats(config: AccessConfig) -> None:
+    chats = config.wiki_chats
+    if not chats:
+        return
+    if not config.signal:
+        raise ConfigError("wiki_chats need signal")
+    groups = [config.signal.group_id, *(c.group_id for c in chats)]
+    if len(groups) != len(set(groups)):
+        raise ConfigError("each wiki chat needs a Signal group of its own, not the family group")
+    repos = [_plain_repo(c.repo) for c in chats]
+    for what, values in (("ids", [c.id for c in chats]), ("repos", repos)):
+        if len(values) != len(set(values)):
+            raise ConfigError(f"wiki chat {what} must be unique")
+    others = {_plain_repo(w.repo) for w in [*config.shared_wikis, config.wiki] if w}
+    for chat in chats:
+        if _plain_repo(chat.repo) in others:
+            raise ConfigError(f"wiki chat {chat.id!r}: its wiki is also under wiki or "
+                              "shared_wikis, so the family group would see it; list it only once")
+        if not set(chat.people) <= set(config.signal.senders.values()):
+            raise ConfigError(f"wiki chat {chat.id!r}: people has a name that is not in "
+                              "signal.senders")
 
 
 def _check_contacts(config: AccessConfig, secrets: Secrets) -> None:
@@ -454,7 +508,8 @@ def check_secrets(config: AccessConfig, secrets: Secrets) -> None:
         if config.files.behind_authelia and not config.authelia:
             raise ConfigError("files are behind Authelia but no authelia credential is set")
     wikis = ([("wiki", config.wiki)] if config.wiki else []) + [
-        (f"shared wiki {w.id!r}", w.as_wiki()) for w in config.shared_wikis]
+        (f"shared wiki {w.id!r}", w.as_wiki()) for w in config.shared_wikis] + [
+        (f"wiki chat {w.id!r}", w.as_wiki()) for w in config.wiki_chats]
     for label, wiki in wikis:
         _check_wiki(label, wiki, config, secrets)
     shared_ids = [w.id for w in config.shared_wikis]
@@ -462,6 +517,7 @@ def check_secrets(config: AccessConfig, secrets: Secrets) -> None:
         raise ConfigError("shared wiki ids must be unique")
     if config.wiki and any(w.repo == config.wiki.repo for w in config.shared_wikis):
         raise ConfigError("the brain's own wiki cannot also be a shared wiki")
+    _check_wiki_chats(config)
     ids = [c.id for c in config.calendars]
     if len(ids) != len(set(ids)):
         raise ConfigError("calendar ids must be unique")

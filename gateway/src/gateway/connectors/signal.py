@@ -1,11 +1,11 @@
 """Signal through signal-cli-rest-api in json-rpc mode.
 
-Sending goes to the family group, or privately to one allowlisted family member, with a daily
-cap; one answer to each message received is not counted. A received message can also get a 👀
-reaction, and no other. Receiving keeps only messages from allowlisted family members, posted in
-that group or (with direct_messages) sent to the brain 1:1; everything else is dropped. Of
-attached files the brain learns the name; only calendar files, PDFs and pictures are ever fetched,
-when it asks for one.
+Sending goes to the family group, to the group of a wiki chat, or privately to one allowlisted
+family member, with a daily cap; one answer to each message received is not counted. A received
+message can also get a 👀 reaction, and no other. Receiving keeps only messages from allowlisted
+family members, posted in that group, sent to the brain 1:1 (with direct_messages), or posted in a
+wiki chat by one of its people; everything else is dropped. Of attached files the brain learns the
+name; only calendar files, PDFs and pictures are ever fetched, when it asks for one.
 """
 
 import asyncio
@@ -16,6 +16,7 @@ import logging
 import re
 import time
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -23,11 +24,11 @@ from urllib.parse import quote
 
 import httpx
 import websockets
-from homebrain_contracts import InboundMessage, SharedFile, SharedText
+from homebrain_contracts import WIKI_CHAT, InboundMessage, SharedFile, SharedText
 
 from .. import pdftext
 from ..audit import AuditLog
-from ..config import SignalConfig, normalize_group_id
+from ..config import SignalConfig, WikiChatConfig, normalize_group_id
 from ..http import client
 from ..limits import DailyCount
 from .seafile import MAX_TEXT_CHARS
@@ -132,7 +133,7 @@ class Origin:
 
     sender: str  # the allowlist key
     timestamp: int
-    in_group: bool
+    chat: str  # where an answer goes: a group, or the sender
     answered: bool = False
     seen: bool = False
     unseen: bool = False
@@ -156,13 +157,15 @@ def internal_group_id(group_id: str) -> str:
 class SignalConnector:
     def __init__(self, config: SignalConfig, state_dir: Path, audit: AuditLog,
                  transport: httpx.AsyncBaseTransport | None = None,
-                 links: LinkReader | None = None) -> None:
+                 links: LinkReader | None = None,
+                 wiki_chats: Sequence[WikiChatConfig] = ()) -> None:
         self.config = config
         self.links = links if config.read_links else None
         self.audit = audit
         self.transport = transport
         self.base = config.url.rstrip("/")
         self.group_internal = internal_group_id(config.group_id)
+        self.wiki_chats = {internal_group_id(c.group_id): c for c in wiki_chats}
         self.sent = DailyCount(state_dir / "signal-sent.json")
         self.inbox: deque[InboundMessage] = deque(maxlen=500)
         # Message id -> attachment ids, for the messages in the inbox. They stay in here.
@@ -182,9 +185,15 @@ class SignalConnector:
         return "s-" + hashlib.sha256(key.encode()).hexdigest()[:16]
 
     def recipient(self, to: str | None) -> str:
-        """The group, or the one allowlisted sender whose sender_id this is."""
+        """The family group, a wiki chat, or the one allowlisted sender with this sender_id."""
         if to is None:
             return self.config.group_id
+        for chat in self.wiki_chats.values():
+            if to == WIKI_CHAT + chat.id:
+                return chat.group_id
+        return self._sender(to)
+
+    def _sender(self, to: str) -> str:
         if not self.config.direct_messages:
             raise RecipientRefused("direct messages are off")
         for key in self.config.senders:
@@ -194,7 +203,7 @@ class SignalConnector:
 
     def person(self, to: str) -> str:
         """The display name of the allowlisted sender whose sender_id this is."""
-        return self.config.senders[self.recipient(to)]
+        return self.config.senders[self._sender(to)]
 
     def id_of(self, person: str) -> str:
         """The sender_id to reach a person at. Their UUID comes before their number."""
@@ -206,8 +215,7 @@ class SignalConnector:
         origin = self._origins.get(message_id) if message_id is not None else None
         if origin is None or origin.answered:
             return None
-        chat = self.config.group_id if origin.in_group else origin.sender
-        return origin if recipient == chat else None
+        return origin if recipient == origin.chat else None
 
     async def send(self, text: str, recipient: str, in_reply_to: int | None = None) -> None:
         """Send to a recipient from recipient()."""
@@ -247,7 +255,7 @@ class SignalConnector:
                 "DELETE" if remove else "POST",
                 f"{self.base}/v1/reactions/{quote(self.config.number)}", json={
                     "reaction": SEEN,
-                    "recipient": self.config.group_id if origin.in_group else origin.sender,
+                    "recipient": origin.chat,
                     "target_author": origin.sender,
                     "timestamp": origin.timestamp,
                 })
@@ -336,13 +344,19 @@ class SignalConnector:
         if group_id is None and not self.config.direct_messages:
             self.audit.record("signal.receive", False, reason="direct messages are off")
             return None
-        if group_id is not None and group_id != self.group_internal:
+        wiki_chat = self.wiki_chats.get(group_id) if isinstance(group_id, str) else None
+        if group_id is not None and group_id != self.group_internal and not wiki_chat:
             self.audit.record("signal.receive", False, reason="not the family group")
             return None
+        if wiki_chat and self.config.senders[sender] not in wiki_chat.people:
+            self.audit.record("signal.receive", False, reason="not listed for this wiki chat")
+            return None
+        in_group = group_id is not None and not wiki_chat
         msg = InboundMessage(id=self._next_id, sender=self.config.senders[sender],
                              text=text[:MAX_TEXT_CHARS], truncated=len(text) > MAX_TEXT_CHARS,
                              timestamp=int(env.get("timestamp") or time.time() * 1000),
-                             in_group=group_id is not None, sender_id=self.sender_id(sender),
+                             in_group=in_group, wiki_chat=wiki_chat.id if wiki_chat else "",
+                             sender_id=self.sender_id(sender),
                              files=[f for _, f in files],
                              links=(find_links(text[:MAX_TEXT_CHARS], self.links.own)
                                     if self.links else []),
@@ -351,7 +365,8 @@ class SignalConnector:
         self.inbox.append(msg)
         if files:
             self._attachments[msg.id] = [key for key, _ in files]
-        self._origins[msg.id] = Origin(sender, msg.timestamp, msg.in_group)
+        self._origins[msg.id] = Origin(sender, msg.timestamp, (
+            wiki_chat.group_id if wiki_chat else self.config.group_id if in_group else sender))
         oldest = self.inbox[0].id
         self._origins = {i: o for i, o in self._origins.items() if i >= oldest}
         self._attachments = {i: k for i, k in self._attachments.items() if i >= oldest}

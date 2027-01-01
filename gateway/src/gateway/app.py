@@ -100,11 +100,15 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path, token: st
         w.id: WikiConnector(config, secrets, data_dir / "shared-wikis" / w.id, w.as_wiki(),
                             read_only=True)
         for w in config.shared_wikis}
+    chat_wikis = {
+        c.id: WikiConnector(config, secrets, data_dir / "chat-wikis" / c.id, c.as_wiki(),
+                            every_page=True)
+        for c in config.wiki_chats}
     files = SeafileConnector(config, secrets, transport) if config.files else None
     shopping = (ShoppingConnector(config.shopping, secrets, transport)
                 if config.shopping else None)
     signal = (SignalConnector(config.signal, data_dir / "signal", audit, transport,
-                              LinkReader(config, transport))
+                              LinkReader(config, transport), config.wiki_chats)
               if config.signal else None)
 
     llm_headers = ({"Authorization": f"Bearer {secrets.api_key(config.llm.credential)}"}
@@ -403,6 +407,81 @@ def create_app(config: AccessConfig, secrets: Secrets, data_dir: Path, token: st
             raise HTTPException(404, "no such page")
         audit.record(action, True, wiki=wiki_id, path=found[0])
         return WikiPage(path=found[0], content=found[1])
+
+    # --- the wikis of wiki chats: every page can change, but only as the brain last read it ----
+
+    def need_chat_wiki(action: str, chat_id: str) -> WikiConnector:
+        if chat_id not in chat_wikis:
+            raise deny(action, 404, "no such wiki chat", wiki=chat_id[:40])
+        return chat_wikis[chat_id]
+
+    @app.get("/v1/wiki-chats/{chat_id}/list")
+    async def chat_wiki_list(chat_id: str) -> WikiList:
+        action = "chat_wiki.list"
+        w = need_chat_wiki(action, chat_id)
+        try:
+            paths = await w.list_pages()
+        except WikiError as exc:
+            raise upstream_failed(action, exc) from exc
+        audit.record(action, True, wiki=chat_id, count=len(paths))
+        return WikiList(paths=paths)
+
+    @app.get("/v1/wiki-chats/{chat_id}/find")
+    async def chat_wiki_find(chat_id: str,
+                             q: str = Query(min_length=1, max_length=500)) -> WikiSearchResult:
+        """The pages that fit these words best come first."""
+        action = "chat_wiki.find"
+        w = need_chat_wiki(action, chat_id)
+        try:
+            hits = await w.find(q)
+        except WikiError as exc:
+            raise upstream_failed(action, exc) from exc
+        audit.record(action, True, wiki=chat_id, count=len(hits))
+        return WikiSearchResult(hits=[WikiHit(path=p, number=n, line=line) for p, n, line in hits])
+
+    @app.get("/v1/wiki-chats/{chat_id}/pages/{path:path}")
+    async def chat_wiki_read(chat_id: str, path: str) -> WikiPage:
+        action = "chat_wiki.read"
+        w = need_chat_wiki(action, chat_id)
+        try:
+            found = await w.read(path)
+        except PathRefused as exc:
+            raise deny(action, 403, str(exc)) from exc
+        except WikiError as exc:
+            raise upstream_failed(action, exc) from exc
+        if found is None:
+            raise HTTPException(404, "no such page")
+        audit.record(action, True, wiki=chat_id, path=found[0])
+        return WikiPage(path=found[0], content=found[1])
+
+    async def change_chat_wiki(action: str, chat_id: str, path: str,
+                               change: Callable[[WikiConnector], Awaitable[str]]
+                               ) -> dict[str, str]:
+        w = need_chat_wiki(action, chat_id)
+        try:
+            rel = await change(w)
+        except PathRefused as exc:
+            raise deny(action, 403, str(exc), wiki=chat_id, path=path) from exc
+        except PageChanged as exc:
+            raise deny(action, 409, "the page has changed", wiki=chat_id, path=path) from exc
+        except WikiError as exc:
+            raise upstream_failed(action, exc) from exc
+        audit.record(action, True, wiki=chat_id, path=rel)
+        return {"path": rel}
+
+    @app.put("/v1/wiki-chats/{chat_id}/pages/{path:path}")
+    async def chat_wiki_write(chat_id: str, path: str, body: WikiPageWrite) -> dict[str, str]:
+        action = "chat_wiki.write"
+        if not (replaces := body.replaces):
+            raise deny(action, 400, "replaces is needed", wiki=chat_id[:40])
+        return await change_chat_wiki(
+            action, chat_id, path, lambda w: w.write(path, body.content, body.message, replaces))
+
+    @app.delete("/v1/wiki-chats/{chat_id}/pages/{path:path}")
+    async def chat_wiki_delete(chat_id: str, path: str, body: WikiPageDelete) -> dict[str, str]:
+        return await change_chat_wiki(
+            "chat_wiki.delete", chat_id, path,
+            lambda w: w.delete(path, body.message, body.replaces))
 
     # --- files --------------------------------------------------------------------------
 

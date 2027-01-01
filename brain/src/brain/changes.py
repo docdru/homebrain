@@ -115,7 +115,10 @@ def with_line(before: str, line: str) -> str:
 
 
 def _chat(msg: InboundMessage) -> str:
-    """Only the person who asked can say yes or undo it, in the same chat."""
+    """Only the person who asked can say yes or undo it, in the same chat. In a wiki chat, each of
+    its people can."""
+    if msg.wiki_chat:
+        return f"wiki-chat:{msg.wiki_chat}"
     return f"{'group' if msg.in_group else 'private'}:{msg.sender_id or msg.sender}"
 
 
