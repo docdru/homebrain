@@ -1,5 +1,5 @@
 # Build context: the repository root.
-FROM python:3.13-slim AS build
+FROM python:3.15-slim AS build
 RUN pip install --no-cache-dir uv==0.11.32
 ENV UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
@@ -9,7 +9,7 @@ COPY gateway gateway
 COPY brain/pyproject.toml brain/pyproject.toml
 RUN mkdir -p brain/src/brain && uv sync --frozen --no-dev --no-editable --package gateway
 
-FROM python:3.13-slim
+FROM python:3.15-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git openssh-client \
  && rm -rf /var/lib/apt/lists/* \
